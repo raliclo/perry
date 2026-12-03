@@ -20,7 +20,7 @@ impl WasmModuleEmitter {
         let params_str = params.join(", ");
 
         self.js_preallocated.borrow_mut().clear();
-        let mut body = String::new();
+        let mut body = format!("    const __strict = {};\n", u8::from(func.is_strict));
         let scoped_names = scoped_js::scoped_js_names(&func.body);
         if !scoped_names.is_empty() {
             body.push_str(&format!(
@@ -820,7 +820,7 @@ impl WasmModuleEmitter {
                 // Object, then value, each evaluated once: the value is both stored and
                 // the expression's result, and may have side effects.
                 format!(
-                    "((__o, __v) => (toJsValue(__o)[{}] = toJsValue(__v), __v))({}, {})",
+                    "((__o, __v) => (__memDispatch.class_set_field(toJsValue(__o), {}, toJsValue(__v), __strict), __v))({}, {})",
                     js_string_literal(property),
                     obj,
                     val
@@ -1205,8 +1205,8 @@ impl WasmModuleEmitter {
                 let idx = self.emit_js_expr(index, locals);
                 let val = self.emit_js_expr(value, locals);
                 format!(
-                    "(toJsValue({})[__hostKey(toJsValue({}))] = toJsValue({}), {})",
-                    obj, idx, val, val
+                    "((__o, __k, __v) => (__memDispatch.object_set_dynamic(toJsValue(__o), toJsValue(__k), toJsValue(__v), __strict), __v))({}, {}, {})",
+                    obj, idx, val
                 )
             }
             Expr::IndexUpdate {
@@ -1228,18 +1228,24 @@ impl WasmModuleEmitter {
                     *strict,
                 )
             }
-            // #5016: `obj.prop = v` / `obj[i] = v` lower to PutValueSet. In the
-            // JS fallback both are plain `obj[key] = val`; return the RHS value.
+            // `obj.prop = v` / `obj[i] = v` lower to PutValueSet with the reference's strictness.
             Expr::PutValueSet {
-                target, key, value, ..
+                target,
+                key,
+                value,
+                strict,
+                ..
             } => {
                 let obj = self.emit_js_expr(target, locals);
                 let k = self.emit_js_expr(key, locals);
                 let val = self.emit_js_expr(value, locals);
                 // Target, key, then value, each evaluated once (see PropertySet).
                 format!(
-                    "((__o, __k, __v) => (toJsValue(__o)[__hostKey(toJsValue(__k))] = toJsValue(__v), __v))({}, {}, {})",
-                    obj, k, val
+                    "((__o, __k, __v) => (__memDispatch.object_set_dynamic(toJsValue(__o), toJsValue(__k), toJsValue(__v), {}), __v))({}, {}, {})",
+                    u8::from(*strict),
+                    obj,
+                    k,
+                    val
                 )
             }
             Expr::ArrayPush {
@@ -1340,7 +1346,7 @@ impl WasmModuleEmitter {
                 index,
                 value,
             } => format!(
-                "(__memDispatch.uint8array_set({}), u64ToF64(TAG_UNDEFINED))",
+                "(__memDispatch.uint8array_set({}, __strict), u64ToF64(TAG_UNDEFINED))",
                 host_args(&[array, index, value].map(|e| self.emit_js_expr(e, locals)))
             ),
             Expr::TypedArrayNew { kind, arg } => {
@@ -1789,15 +1795,17 @@ impl WasmModuleEmitter {
                 Expr::PropertyGet {
                     object, property, ..
                 } => format!(
-                    "fromJsValue(delete toJsValue({})[{}])",
+                    "fromJsValue(__memDispatch.object_delete(toJsValue({}), {}, __strict))",
                     self.emit_js_expr(object, locals),
                     js_string_literal(property)
                 ),
-                Expr::IndexGet { object, index, .. } => format!(
-                    "fromJsValue(delete toJsValue({})[__hostKey(toJsValue({}))])",
-                    self.emit_js_expr(object, locals),
-                    self.emit_js_expr(index, locals)
-                ),
+                Expr::IndexGet { object, index, .. } | Expr::RegionOut { object, index, .. } => {
+                    format!(
+                        "fromJsValue(__memDispatch.object_delete_dynamic(toJsValue({}), toJsValue({}), __strict))",
+                        self.emit_js_expr(object, locals),
+                        self.emit_js_expr(index, locals)
+                    )
+                }
                 other => format!("({}, u64ToF64(TAG_TRUE))", self.emit_js_expr(other, locals)),
             },
             // The iteration nodes beside the iterator-record intrinsics call the bridges
