@@ -170,6 +170,87 @@ function getString(val) {
 let wasmMemory = null;
 let wasmInstance = null;
 
+// Single source of truth for exception state and mirrored Wasm globals
+// (`__perry_has_exc`, `__perry_arg_sp`). Refreshes lazily when `wasmInstance`
+// changes so direct `WebAssembly.instantiate` callers stay in sync with
+// `bootPerryWasm`.
+let tryDepth = 0;
+const NO_EXCEPTION = Symbol('no exception');
+let currentException = NO_EXCEPTION;
+let __cachedGlobalsInstance = null;
+let __excFlagGlobal = null;
+let __argSpGlobal = null;
+
+function __refreshWasmGlobals() {
+  if (__cachedGlobalsInstance !== wasmInstance) {
+    __cachedGlobalsInstance = wasmInstance;
+    const exports = wasmInstance && wasmInstance.exports;
+    __excFlagGlobal = exports && exports.__perry_has_exc ? exports.__perry_has_exc : null;
+    __argSpGlobal = exports && exports.__perry_arg_sp ? exports.__perry_arg_sp : null;
+  }
+}
+
+function __syncExcFlag() {
+  __refreshWasmGlobals();
+  if (__excFlagGlobal) {
+    __excFlagGlobal.value = currentException !== NO_EXCEPTION ? 1 : 0;
+  }
+}
+
+function __hasException() {
+  return currentException !== NO_EXCEPTION ? 1 : 0;
+}
+
+function __setException(error) {
+  currentException = error;
+  __syncExcFlag();
+}
+
+function __clearException() {
+  currentException = NO_EXCEPTION;
+  __syncExcFlag();
+}
+
+function __takeException(fallback = undefined) {
+  const err = currentException;
+  currentException = NO_EXCEPTION;
+  __syncExcFlag();
+  return err !== NO_EXCEPTION ? err : fallback;
+}
+
+function __captureException(error) {
+  if (tryDepth === 0) throw error;
+  __setException(error);
+}
+
+function __getArgSp() {
+  __refreshWasmGlobals();
+  return __argSpGlobal ? __argSpGlobal.value : 0x10000;
+}
+
+function __setArgSp(sp) {
+  __refreshWasmGlobals();
+  if (__argSpGlobal) __argSpGlobal.value = sp;
+}
+
+function __runWasmBoundary(invoke) {
+  const savedSp = __getArgSp();
+  const savedExc = currentException;
+  if (savedExc !== NO_EXCEPTION) __clearException();
+  try {
+    const result = invoke();
+    __memDispatch.propagate_exception(true);
+    if (savedExc !== NO_EXCEPTION) __setException(savedExc);
+    return result;
+  } catch (error) {
+    __setArgSp(savedSp);
+    if (savedExc !== NO_EXCEPTION && currentException === NO_EXCEPTION && tryDepth > 0) {
+      __setException(savedExc);
+    }
+    throw error;
+  }
+}
+
 // Expose NaN-box conversion for FFI bridge (bloom_glue.js etc.)
 // These allow external code to convert between Perry's NaN-boxed i64 values and JS values.
 globalThis.__perryToJsValue = function(nanboxedF64) { return toJsValue(nanboxedF64); };
@@ -863,7 +944,7 @@ function buildImports() {
           const s = getString(str);
           return fromJsValue(JSON.parse(s));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -992,7 +1073,7 @@ function buildImports() {
           const f = getString(flags);
           return nanboxPointer(allocHandle(new RegExp(p, f)));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -1030,13 +1111,9 @@ function buildImports() {
 
       try_start: () => { tryDepth++; },
       try_end: () => { if (tryDepth > 0) tryDepth--; },
-      throw_value: (val) => { currentException = val; },
-      has_exception: () => currentException !== NO_EXCEPTION ? 1 : 0,
-      get_exception: () => {
-        const e = currentException;
-        currentException = NO_EXCEPTION;
-        return e !== NO_EXCEPTION ? e : u64ToF64(TAG_UNDEFINED);
-      },
+      throw_value: (val) => { __setException(val); },
+      has_exception: () => __hasException(),
+      get_exception: () => __takeException(u64ToF64(TAG_UNDEFINED)),
 
       // ===== Phase 4: URL =====
 
@@ -1044,7 +1121,7 @@ function buildImports() {
         try {
           return nanboxPointer(allocHandle(new URL(getString(urlStr))));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -1477,8 +1554,8 @@ function buildImports() {
             result = __classDispatch(a0, stringTable[id], tail);
           }
         } catch (error) {
-          if (tryDepth === 0) throw error;
-          currentException = error;
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
         }
         // Re-check buffer identity and bounds: callbacks may invoke `memory.grow`.
         __refreshMem();
@@ -1518,8 +1595,8 @@ function buildImports() {
             }
           }
         } catch (error) {
-          if (tryDepth === 0) throw error;
-          currentException = error;
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
           return 0;
         }
       }, { __rawBigint: true }),
@@ -1936,8 +2013,7 @@ function __hostAdder(obj, name) {
   const fn = obj[name];
   if (__isPerryClosure(fn)) {
     return (...args) => {
-      __callClosureMethod(fn, obj, args);
-      __memDispatch.propagate_exception(true);
+      __runWasmBoundary(() => __callClosureMethod(fn, obj, args));
     };
   }
   if (typeof fn !== 'function') throw new TypeError(`'${String(fn)}' returned for property '${name}' of object '#<${obj.constructor.name}>' is not a function`);
@@ -3051,9 +3127,7 @@ const __memDispatch = {
       throw new TypeError(`${what} is not a function`);
     }
     return Array.from(val, (v, i) => {
-      const mapped = __memDispatch.reflect_apply(fn, thisArg, [v, i]);
-      __memDispatch.propagate_exception(true);
-      return mapped;
+      return __runWasmBoundary(() => __memDispatch.reflect_apply(fn, thisArg, [v, i]));
     });
   },
   // `[...source]`: any iterable source (a Set, a Map, an iterator) spreads its values.
@@ -3704,7 +3778,7 @@ const __memDispatch = {
   },
 
   // JSON — args are plain JS values
-  json_parse: (str) => { try { return JSON.parse(String(str)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  json_parse: (str) => { try { return JSON.parse(String(str)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   // A closure value is omitted as a function is, through a `toJSON` its prototype has
   // only meanwhile; a replacer function gets the closure itself.
   json_stringify: (val, replacer, space) => {
@@ -3899,7 +3973,7 @@ const __memDispatch = {
   global_property: (name) => __hostGlobal[name],
 
   // RegExp — args are plain JS values
-  regexp_new: (pattern, flags) => { try { return new RegExp(String(pattern), String(flags)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  regexp_new: (pattern, flags) => { try { return new RegExp(String(pattern), String(flags)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   regexp_test: (re, str) => { if (!(re instanceof RegExp)) return 0; return re.test(String(str)) ? 1 : 0; },
 
   // Globals — args are plain JS values
@@ -3919,19 +3993,17 @@ const __memDispatch = {
   // Try/Catch — args are plain JS values
   try_start: () => { tryDepth++; },
   try_end: () => { if (tryDepth > 0) tryDepth--; },
-  throw_value: (val) => { currentException = val; },
+  throw_value: (val) => { __setException(val); },
   propagate_exception: (callbackBoundary = false) => {
-    if ((callbackBoundary || tryDepth === 0) && currentException !== NO_EXCEPTION) {
-      const error = currentException;
-      currentException = NO_EXCEPTION;
-      throw error;
+    if ((callbackBoundary || tryDepth === 0) && __hasException()) {
+      throw __takeException();
     }
   },
-  has_exception: () => currentException !== NO_EXCEPTION ? 1 : 0,
-  get_exception: () => { const e = currentException; currentException = NO_EXCEPTION; return e !== NO_EXCEPTION ? e : undefined; },
+  has_exception: () => __hasException(),
+  get_exception: () => __takeException(),
 
   // URL — args are plain JS values (u is the URL object itself)
-  url_parse: (urlStr) => { try { return new URL(String(urlStr)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  url_parse: (urlStr) => { try { return new URL(String(urlStr)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   url_get_href: (u) => (u instanceof URL) ? u.href : undefined,
   url_get_pathname: (u) => (u instanceof URL) ? u.pathname : undefined,
   url_get_hostname: (u) => (u instanceof URL) ? u.hostname : undefined,
@@ -4013,12 +4085,12 @@ const __memDispatch = {
   set_timeout: (closure, delay) => {
     if (typeof closure === 'function') return setTimeout(closure, delay);
     if (!closure || typeof closure.funcIdx === 'undefined' || !wasmInstance) return 0;
-    return setTimeout(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) fn(...__padBigintArgs(fn, 0, [...closure.captures], 0, slot)); }, delay);
+    return setTimeout(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) __invokeWasmCallback(fn, slot, ...closure.captures); }, delay);
   },
   set_interval: (closure, delay) => {
     if (typeof closure === 'function') return setInterval(closure, delay);
     if (!closure || typeof closure.funcIdx === 'undefined' || !wasmInstance) return 0;
-    return setInterval(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) fn(...__padBigintArgs(fn, 0, [...closure.captures], 0, slot)); }, delay);
+    return setInterval(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) __invokeWasmCallback(fn, slot, ...closure.captures); }, delay);
   },
   clear_timeout: (id) => { clearTimeout(id); },
   clear_interval: (id) => { clearInterval(id); },
@@ -4074,7 +4146,7 @@ const __memDispatch = {
       if (closure && typeof closure.funcIdx !== 'undefined' && wasmInstance) {
         const slot = closure.funcIdx | 0;
         const fn = wasmInstance.exports.__indirect_function_table?.get(slot);
-        if (fn) return __bitsToJsValue(fn(...__padBigintArgs(fn, 0, [...closure.captures, __jsValueToBits(val)], 0, slot)));
+        if (fn) return __bitsToJsValue(__invokeWasmCallback(fn, slot, ...closure.captures, __jsValueToBits(val)));
       }
       return val;
     });
@@ -4440,11 +4512,6 @@ self.onmessage = async function(e) {
   };
 })();
 
-// Exception state for try/catch bridge
-let tryDepth = 0;
-const NO_EXCEPTION = Symbol('no exception');
-let currentException = NO_EXCEPTION;
-
 // ===== Perry UI Runtime (DOM-based, for --target wasm) =====
 // Ported from perry-codegen-js/web_runtime.js — maps perry/ui widgets to DOM elements.
 
@@ -4471,9 +4538,7 @@ function __invokeConstructor(fn, caps, tableSlot, ...bigintArgs) {
   if (typeof tableSlot !== 'number') {
     throw new TypeError('__invokeWasmCallback/__invokeConstructor: the argument after fn (and caps) is the table slot');
   }
-  const result = fn(...__padBigintArgs(fn, 0, bigintArgs, caps, tableSlot));
-  __memDispatch.propagate_exception(true);
-  return result;
+  return __runWasmBoundary(() => fn(...__padBigintArgs(fn, 0, bigintArgs, caps, tableSlot)));
 }
 
 // Accept a boxed handle or decoded closure; extra arguments are plain JS values.
@@ -4498,7 +4563,7 @@ function callWasmClosure(closureVal, ...extraArgs) {
     const wasmArgs = extraArgs.map(v => __jsValueToBits(v));
     if (fn) {
       const captures = closure.captures || [];
-      const result = fn(...captures, ...__padBigintArgs(fn, captures.length, wasmArgs, 0, slot));
+      const result = __invokeWasmCallback(fn, slot, ...captures, ...wasmArgs);
       return (typeof result === 'bigint') ? __bitsToJsValue(result) : undefined;
     }
   }
@@ -7123,8 +7188,7 @@ function __callHostFunction(fn, args, receiver = undefined) {
   try {
     return __reflectApply(fn, receiver, __classMethodFns.has(fn) ? args : __hostArgs(fn, args, receiver));
   } catch (error) {
-    if (tryDepth === 0) throw error;
-    currentException = error;
+    __captureException(error);
     return undefined;
   }
 }
@@ -7140,8 +7204,7 @@ function __constructHostFunction(fn, args) {
     }
     return Reflect.construct(fn, __perryClassCtors.has(fn) ? args : args.map(__hostCallback));
   } catch (error) {
-    if (tryDepth === 0) throw error;
-    currentException = error;
+    __captureException(error);
     return undefined;
   }
 }
@@ -7181,9 +7244,7 @@ function __hostAccessor(v) {
   let fn = hostAccessors.get(v);
   if (!fn) {
     fn = function (...args) {
-      const result = __callClosureMethod(v, this, args);
-      __memDispatch.propagate_exception(true);
-      return result;
+      return __runWasmBoundary(() => __callClosureMethod(v, this, args));
     };
     hostAccessors.set(v, fn);
     hostAccessorClosures.set(fn, v);
@@ -7284,9 +7345,7 @@ function __hostCallback(value) {
     // Strict, so a host call without a receiver has an undefined `this`.
     hostCallbacks.set(value, __withKindProto(function () {
       'use strict';
-      const result = __callClosureMethod(value, this, [...arguments]);
-      __memDispatch.propagate_exception(true);
-      return result;
+      return __runWasmBoundary(() => __callClosureMethod(value, this, [...arguments]));
     }, __PerryClosure.protoKindOf(value)));
   }
   return hostCallbacks.get(value);
@@ -7507,14 +7566,10 @@ function __jsMethodInvoke(ref, args) {
   if (ref.user) {
     // As __invokeWasmCallback: a compiled method that threw under an enclosing WASM
     // `try` leaves the exception pending; rethrow it here so the async body rejects.
-    const result = __classDispatch(ref.r, ref.m, args);
-    __memDispatch.propagate_exception(true);
-    return result;
+    return __runWasmBoundary(() => __classDispatch(ref.r, ref.m, args));
   }
   if (__isPerryClosure(ref.f)) {
-    const result = __callClosureMethod(ref.f, ref.r, args);
-    __memDispatch.propagate_exception(true);
-    return result;
+    return __runWasmBoundary(() => __callClosureMethod(ref.f, ref.r, args));
   }
   if (typeof ref.f !== 'function') throw new TypeError(String(ref.m) + ' is not a function');
   // A compiled class method takes Perry values, as `reflect_apply` passes them.
@@ -7573,8 +7628,7 @@ function __classDispatch(objVal, mname, rawArgs) {
       if (typeof method === 'function') return __callHostFunction(method, rawArgs, objVal);
       if (__isPerryClosure(method)) return __callClosureMethod(method, objVal, rawArgs);
     } catch (error) {
-      if (tryDepth === 0) throw error;
-      currentException = error;
+      __captureException(error);
       return undefined;
     }
   }
@@ -7775,12 +7829,19 @@ async function bootPerryWasm(wasmBase64, ffiImports) {
   __memFnById = null;
   __i32FnById = null;
   __refreshMem();
-  // Call the entry point
-  if (instance.exports._start) {
-    instance.exports._start();
-    __buildMemDispatchCache();
-  } else if (instance.exports.main) {
-    instance.exports.main();
-    __buildMemDispatchCache();
+  __syncExcFlag();
+  const savedSp = __getArgSp();
+  try {
+    // Call the entry point
+    if (instance.exports._start) {
+      instance.exports._start();
+      __buildMemDispatchCache();
+    } else if (instance.exports.main) {
+      instance.exports.main();
+      __buildMemDispatchCache();
+    }
+  } catch (error) {
+    __setArgSp(savedSp);
+    throw error;
   }
 }

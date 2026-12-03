@@ -6,6 +6,8 @@
 pub(super) struct RuntimeImports {
     pub(super) string_new: u32,
     pub(super) try_end: u32,
+    /// Declared for the ABI only: Wasm reads the exported `__perry_has_exc` global.
+    #[allow(dead_code)]
     pub(super) has_exception: u32,
     pub(super) mem_call: u32,
     pub(super) mem_call_i32: u32,
