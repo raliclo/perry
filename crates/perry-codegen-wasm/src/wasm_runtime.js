@@ -1595,6 +1595,13 @@ function buildImports() {
           }
         });
       }, { __rawBigint: true }),
+      str_nonempty: (id) => {
+        const s = stringTable[id | 0];
+        return s !== undefined && s.length > 0 ? 1 : 0;
+      },
+      handle_is_truthy: (id) => (handleStore.get(id | 0) ? 1 : 0),
+      str_eq_id: (a, b) => (stringTable[a | 0] === stringTable[b | 0] ? 1 : 0),
+      handle_strict_eq: (a, b) => (handleStore.get(a | 0) === handleStore.get(b | 0) ? 1 : 0),
 
       // Async function implementations (merged from generated code)
       ...(typeof __asyncFuncImpls !== 'undefined' ? __asyncFuncImpls : {}),
@@ -1626,6 +1633,7 @@ const __NON_I64_RETURN_IMPORTS = new Set([
   'regexp_test', 'is_nan', 'is_finite', 'has_exception',
   'searchparams_has', 'response_ok', 'buffer_equals', 'buffer_is_buffer',
   'path_is_absolute',
+  'str_nonempty', 'handle_is_truthy', 'str_eq_id', 'handle_strict_eq',
   // f64 return — dummy 0, real result is in WASM memory
   'mem_call',
   // i32-return memory-bridge
