@@ -405,12 +405,16 @@ impl<'a> FuncEmitCtx<'a> {
             // through `object_set_dynamic`. Both return the assigned RHS value
             // to preserve assignment-expression semantics.
             Expr::PutValueSet {
-                target, key, value, ..
+                target,
+                key,
+                value,
+                strict,
+                ..
             } => {
                 if let Expr::String(property) = key.as_ref() {
                     let key_id = self.emitter.intern_string(property);
                     let key_bits = (STRING_TAG << 48) | (key_id as u64);
-                    self.emit_frame_begin(func, 3);
+                    self.emit_frame_begin(func, 4);
                     self.emit_store_arg(func, 0, target);
                     self.emit_store_const(func, 1, f64::from_bits(key_bits));
                     self.emit_expr(func, value);
@@ -422,10 +426,11 @@ impl<'a> FuncEmitCtx<'a> {
                         align: 3,
                         memory_index: 0,
                     }));
-                    self.emit_memcall_void(func, "class_set_field", 3);
+                    self.emit_store_const(func, 3, f64::from(u8::from(*strict)));
+                    self.emit_memcall_void(func, "class_set_field", 4);
                     func.instruction(&Instruction::LocalGet(self.temp_store_local));
                 } else {
-                    self.emit_frame_begin(func, 3);
+                    self.emit_frame_begin(func, 4);
                     self.emit_store_arg(func, 0, target);
                     self.emit_store_arg(func, 1, key);
                     self.emit_expr(func, value);
@@ -437,7 +442,8 @@ impl<'a> FuncEmitCtx<'a> {
                         align: 3,
                         memory_index: 0,
                     }));
-                    self.emit_memcall_void(func, "object_set_dynamic", 3);
+                    self.emit_store_const(func, 3, f64::from(u8::from(*strict)));
+                    self.emit_memcall_void(func, "object_set_dynamic", 4);
                     func.instruction(&Instruction::LocalGet(self.temp_store_local));
                 }
             }
