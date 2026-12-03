@@ -764,6 +764,8 @@ impl WasmModuleEmitter {
         self.num_globals += 1;
         self.has_exc_global = self.num_globals;
         self.num_globals += 1;
+        self.wasm_depth_global = self.num_globals;
+        self.num_globals += 1;
 
         // Build the WASM module
         let mut wasm_module = Module::new();
@@ -1358,7 +1360,10 @@ impl WasmModuleEmitter {
         if self.num_globals > 0 || !rest_param_exports.is_empty() {
             let mut global_section = GlobalSection::new();
             for g in 0..self.num_globals {
-                if g == self.nan_temp_global || g == self.has_exc_global {
+                if g == self.nan_temp_global
+                    || g == self.has_exc_global
+                    || g == self.wasm_depth_global
+                {
                     let init = if g == self.nan_temp_global {
                         0x10000
                     } else {
@@ -1405,6 +1410,11 @@ impl WasmModuleEmitter {
         export_section.export("__indirect_function_table", ExportKind::Table, 0);
         export_section.export("__perry_arg_sp", ExportKind::Global, self.nan_temp_global);
         export_section.export("__perry_has_exc", ExportKind::Global, self.has_exc_global);
+        export_section.export(
+            "__perry_wasm_depth",
+            ExportKind::Global,
+            self.wasm_depth_global,
+        );
         // Export all user functions so async JS code can call them by index.
         for idx in self.num_imports..start_idx {
             export_section.export(&format!("__wasm_func_{}", idx), ExportKind::Func, idx);
