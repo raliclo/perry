@@ -173,6 +173,7 @@ let currentException = NO_EXCEPTION;
 let __cachedGlobalsInstance = null;
 let __excFlagGlobal = null;
 let __argSpGlobal = null;
+let __wasmDepthGlobal = null;
 
 function __refreshWasmGlobals() {
   if (__cachedGlobalsInstance !== wasmInstance) {
@@ -180,6 +181,7 @@ function __refreshWasmGlobals() {
     const exports = wasmInstance && wasmInstance.exports;
     __excFlagGlobal = exports && exports.__perry_has_exc ? exports.__perry_has_exc : null;
     __argSpGlobal = exports && exports.__perry_arg_sp ? exports.__perry_arg_sp : null;
+    __wasmDepthGlobal = exports && exports.__perry_wasm_depth ? exports.__perry_wasm_depth : null;
   }
 }
 
@@ -229,6 +231,9 @@ function __setArgSp(sp) {
 function __runWasmBoundary(invoke) {
   const savedSp = __getArgSp();
   const savedExc = currentException;
+  const depthGlobal = __wasmDepthGlobal;
+  const savedDepth = depthGlobal ? depthGlobal.value : 0;
+  if (savedDepth !== 0) depthGlobal.value = 0;
   if (savedExc !== NO_EXCEPTION) __clearException();
   try {
     const result = invoke();
@@ -241,6 +246,8 @@ function __runWasmBoundary(invoke) {
       __setException(savedExc);
     }
     throw error;
+  } finally {
+    if (savedDepth !== 0) depthGlobal.value = savedDepth;
   }
 }
 
@@ -1507,6 +1514,10 @@ function buildImports() {
           fn = __memDispatch[name] || __perryUiDispatch[name] || null;
         }
         let result;
+        __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
         try {
           if (fn !== null) {
             switch (argc) {
@@ -1531,6 +1542,8 @@ function buildImports() {
         } catch (error) {
           if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
           __setException(error);
+        } finally {
+          if (savedDepth !== 0) depthGlobal.value = savedDepth;
         }
         // Re-check buffer identity and bounds: callbacks may invoke `memory.grow`.
         __refreshMem();
@@ -1556,6 +1569,10 @@ function buildImports() {
           fn = __memDispatch[stringTable[id]] || null;
         }
         if (fn === null) return 0;
+        __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
         try {
           switch (argc) {
             case 0: return fn() | 0;
@@ -1573,6 +1590,8 @@ function buildImports() {
           if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
           __setException(error);
           return 0;
+        } finally {
+          if (savedDepth !== 0) depthGlobal.value = savedDepth;
         }
       }, { __rawBigint: true }),
 
@@ -3612,7 +3631,7 @@ const __memDispatch = {
   try_end: () => { if (tryDepth > 0) tryDepth--; },
   throw_value: (val) => { __setException(val); },
   propagate_exception: (callbackBoundary = false) => {
-    if ((callbackBoundary || tryDepth === 0) && __hasException()) {
+    if (__hasException()) {
       throw __takeException();
     }
   },
