@@ -84,6 +84,8 @@ pub(super) struct WasmModuleEmitter {
     pub(super) num_imports: u32,
     /// Runtime import indices
     pub(super) rt: Option<RuntimeImports>,
+    /// Internal Wasm helper function indices for NaN-box predicates and dynamic `+`
+    pub(super) inline_ops: InlineOps,
     /// Global variable mapping: GlobalId → wasm global index
     pub(super) global_map: BTreeMap<GlobalId, u32>,
     pub(super) num_globals: u32,
@@ -147,6 +149,9 @@ pub(super) struct WasmModuleEmitter {
     /// Set once a body calls either propagate helper; until then the helpers stay empty, so
     /// a module without an unguarded throw path interns no `propagate_exception`.
     pub(super) exc_propagate_used: std::cell::Cell<bool>,
+    /// Set once a body calls `inline_ops.js_add`; until then its body is empty and
+    /// `js_add` is not interned.
+    pub(super) js_add_used: std::cell::Cell<bool>,
     /// Async function names (compiled to JS, not WASM)
     pub(super) async_func_imports: Vec<(String, u32, usize)>, // (name, import_idx, param_count)
     /// Generated JS code for async functions
@@ -234,6 +239,7 @@ impl WasmModuleEmitter {
             func_to_table_idx: BTreeMap::new(),
             num_imports: 0,
             rt: None,
+            inline_ops: InlineOps::default(),
             global_map: BTreeMap::new(),
             num_globals: 0,
             module_let_globals: BTreeMap::new(),
@@ -259,6 +265,7 @@ impl WasmModuleEmitter {
             exc_propagate_void_fn: 0,
             exc_propagate_i64_fn: 0,
             exc_propagate_used: Default::default(),
+            js_add_used: Default::default(),
             async_func_imports: Vec::new(),
             module_func_maps: Vec::new(),
             fn_proto_kinds: BTreeMap::new(),

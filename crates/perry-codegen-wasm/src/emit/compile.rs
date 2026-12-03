@@ -26,6 +26,8 @@ impl WasmModuleEmitter {
         let t_void = self.get_type_idx(vec![], vec![]);
         let t_i32_i32_void = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![]);
         let t_void_i32 = self.get_type_idx(vec![], vec![ValType::I32]);
+        let t_i32_i32 = self.get_type_idx(vec![ValType::I32], vec![ValType::I32]);
+        let t_i32_i32_i32 = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
         let t_mem_call = self.get_type_idx(
             vec![ValType::F64, ValType::F64, ValType::I32],
             vec![ValType::F64],
@@ -48,6 +50,10 @@ impl WasmModuleEmitter {
             has_exception: add_import("has_exception", t_void_i32),
             mem_call: add_import("mem_call", t_mem_call),
             mem_call_i32: add_import("mem_call_i32", t_mem_call_i32),
+            str_nonempty: add_import("str_nonempty", t_i32_i32),
+            handle_is_truthy: add_import("handle_is_truthy", t_i32_i32),
+            str_eq_id: add_import("str_eq_id", t_i32_i32_i32),
+            handle_strict_eq: add_import("handle_strict_eq", t_i32_i32_i32),
         };
         self.num_imports = import_entries.len() as u32;
         self.rt = Some(rt);
@@ -254,6 +260,8 @@ impl WasmModuleEmitter {
         let init_strings_idx = user_func_idx;
         let init_strings_type = t_void;
         user_func_idx += 1;
+        self.inline_ops = InlineOps::reserve(&mut user_func_idx);
+        let inline_op_types = self.inline_op_types();
 
         // Register user functions from all modules (skip async ones).
         // FuncId is only unique within a module, so we build per-module func_maps
@@ -818,6 +826,9 @@ impl WasmModuleEmitter {
         let mut func_section = FunctionSection::new();
         // __init_strings
         func_section.function(init_strings_type);
+        for type_idx in inline_op_types {
+            func_section.function(type_idx);
+        }
         // User functions (skip async — they are imports)
         for (_, module) in modules {
             for func in &module.functions {
@@ -1332,6 +1343,7 @@ impl WasmModuleEmitter {
             compiled_bodies.push(func);
         }
         compiled_bodies.extend(self.exc_propagate_helpers());
+        let inline_op_bodies = self.inline_op_functions();
 
         // --- Memory section ---
         // Every body is compiled, so every string is interned: the table is final.
@@ -1486,6 +1498,9 @@ impl WasmModuleEmitter {
             }
             func.instruction(&Instruction::End);
             code_section.function(&func);
+        }
+        for func in &inline_op_bodies {
+            code_section.function(func);
         }
 
         for func in compiled_bodies {

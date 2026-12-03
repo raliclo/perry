@@ -11,4 +11,9 @@ pub(super) struct RuntimeImports {
     pub(super) has_exception: u32,
     pub(super) mem_call: u32,
     pub(super) mem_call_i32: u32,
+    // Pure-i32 helpers for inline NaN-box predicates (no memory frame, never throw)
+    pub(super) str_nonempty: u32,
+    pub(super) handle_is_truthy: u32,
+    pub(super) str_eq_id: u32,
+    pub(super) handle_strict_eq: u32,
 }

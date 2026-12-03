@@ -1652,3 +1652,6 @@ mod mem_call_fastpath;
 
 #[path = "exception_flag_tests.rs"]
 mod exception_flag;
+
+#[path = "inline_ops_tests.rs"]
+mod inline_ops;
