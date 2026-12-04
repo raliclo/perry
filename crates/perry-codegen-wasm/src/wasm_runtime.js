@@ -1638,6 +1638,50 @@ function buildImports() {
       handle_is_truthy: (id) => (handleStore.get(id | 0) ? 1 : 0),
       str_eq_id: (a, b) => (stringTable[a | 0] === stringTable[b | 0] ? 1 : 0),
       handle_strict_eq: (a, b) => (handleStore.get(a | 0) === handleStore.get(b | 0) ? 1 : 0),
+      // As mem_call: the depth is 0 while JS runs, and a throw becomes the pending
+      // exception that the caller's guard unwinds (#16005).
+      method_get_ref: Object.assign((baseAddr) => {
+        const base = baseAddr | 0;
+        __refreshMem();
+        const obj = __readSlot(base);
+        const name = __readSlot(base + 8);
+        // Inlined `__withZeroWasmDepth`, as in mem_call: no closure on a hot path.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          return __jsMethodGet(obj, name);
+        } catch (error) {
+          __setException(error);
+          return null;
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
+      }, { __rawBigint: true }),
+      method_invoke_ref: Object.assign((ref, argCount, baseAddr, isSpread) => {
+        const argc = argCount | 0;
+        const base = baseAddr | 0;
+        const args = new Array(argc);
+        if (argc > 0) {
+          __refreshMem();
+          for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
+        }
+        let result;
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          const callArgs = isSpread ? (Array.isArray(args[0]) ? args[0] : []) : args;
+          result = __jsMethodInvoke(ref, callArgs);
+        } catch (error) {
+          __setException(error);
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
+        return __jsValueToBits(result);
+      }, { __rawBigint: true }),
 
       // Async function implementations (merged from generated code)
       ...(typeof __asyncFuncImpls !== 'undefined' ? __asyncFuncImpls : {}),
@@ -3347,14 +3391,6 @@ const __memDispatch = {
   },
   // The invocation step of a method call whose callee was already resolved before args.
   method_ref_call: (ref, args) => __jsMethodInvoke(ref, args),
-  // Two-step method call shared with async JS bodies: `method_get` resolves `obj[name]`
-  // directly without allocating a transient ref handle; the caller's Wasm frame holds
-  // `(receiver, name, callee)` across argument evaluation and drops them on unwind.
-  method_get: (obj, name) => __resolveMethod(obj, name).f,
-  method_invoke: (receiver, name, callee, ...args) =>
-    __invokeResolvedMethod(receiver, name, callee, args),
-  method_invoke_spread: (receiver, name, callee, args) =>
-    __invokeResolvedMethod(receiver, name, callee, Array.isArray(args) ? args : []),
 
   // Array higher-order methods — WASM callbacks use i64 (BigInt) params/returns.
   array_map: (arr, cb) => {
@@ -7603,13 +7639,13 @@ function __uiMethodAdapter(name) {
   return adapter;
 }
 
-// Two-step method lookup shared by WASM (`method_get` / `method_invoke`) and async JS
+// Two-step method lookup shared by WASM (`method_get_ref` / `method_invoke_ref`) and async JS
 // bodies so the receiver is checked and the property is read once before arguments are
 // evaluated. User-class methods live on the class prototype (`__classProto`), so one
 // lookup handles own overrides, getters, Proxy traps and inherited class/host methods
 // without probing internal symbols. Only registered UI handles fall back to cached
 // `__uiMethodMap` adapters tracked in `__uiMethodFns`.
-function __resolveMethod(obj, mname) {
+function __jsMethodGet(obj, mname) {
   if (__holdsProperties(mname)) {
     if (obj === null || obj === undefined) __throwNullReceiver(obj, mname);
     mname = __memDispatch.to_property_key(mname);
@@ -7618,14 +7654,9 @@ function __resolveMethod(obj, mname) {
   if (typeof f !== 'function' && !__isPerryClosure(f) && __isUiHandle(obj)
     && __hasOwn(__uiMethodMap, mname)) {
     const uiAdapter = __uiMethodAdapter(mname);
-    if (uiAdapter) return { m: mname, f: uiAdapter };
+    if (uiAdapter) return { r: obj, m: mname, f: uiAdapter };
   }
-  return { m: mname, f };
-}
-
-function __jsMethodGet(obj, mname) {
-  const { m, f } = __resolveMethod(obj, mname);
-  return { r: obj, m, f };
+  return { r: obj, m: mname, f };
 }
 
 // The host array methods, each with how many leading arguments it calls; the rest are data
@@ -7636,7 +7667,10 @@ const __arrayMethodCallbacks = new Map(Object.getOwnPropertyNames(Array.prototyp
   .filter((name) => name !== 'constructor' && typeof Array.prototype[name] === 'function')
   .map((name) => [Array.prototype[name], __arrayCallbackMethods.includes(name) ? 1 : 0]));
 
-function __invokeResolvedMethod(receiver, name, callee, args) {
+function __jsMethodInvoke(ref, args) {
+  const receiver = ref.r;
+  const name = ref.m;
+  const callee = ref.f;
   const uiFn = __uiMethodFns.get(callee);
   if (uiFn) {
     // As __invokeWasmCallback: a compiled method that threw under an enclosing WASM
@@ -7647,8 +7681,7 @@ function __invokeResolvedMethod(receiver, name, callee, args) {
     return __runWasmBoundary(() => __callClosureMethod(callee, receiver, args));
   }
   if (typeof callee !== 'function') {
-    const label = __holdsProperties(name) ? 'method' : String(name);
-    throw new TypeError(label + ' is not a function');
+    throw new TypeError(String(name) + ' is not a function');
   }
   // A compiled class method takes Perry values, as `reflect_apply` passes them.
   if (__classMethodFns.has(callee)) {
@@ -7656,10 +7689,6 @@ function __invokeResolvedMethod(receiver, name, callee, args) {
   }
   const callbacks = __arrayMethodCallbacks.get(callee) ?? args.length;
   return __reflectApply(callee, receiver, __hostArgs(callee, args, receiver, callbacks));
-}
-
-function __jsMethodInvoke(ref, args) {
-  return __invokeResolvedMethod(ref.r, ref.m, ref.f, args);
 }
 
 function __classDispatch(objVal, mname, rawArgs) {

@@ -16,4 +16,6 @@ pub(super) struct RuntimeImports {
     pub(super) handle_is_truthy: u32,
     pub(super) str_eq_id: u32,
     pub(super) handle_strict_eq: u32,
+    pub(super) method_get_ref: u32, // (base_addr) -> externref transient { r, m, f }
+    pub(super) method_invoke_ref: u32, // (ref, arg_count, base_addr, is_spread) -> i64 NaN-boxed result
 }

@@ -28,6 +28,11 @@ impl WasmModuleEmitter {
         let t_void_i32 = self.get_type_idx(vec![], vec![ValType::I32]);
         let t_i32_i32 = self.get_type_idx(vec![ValType::I32], vec![ValType::I32]);
         let t_i32_i32_i32 = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        let t_i32_externref = self.get_type_idx(vec![ValType::I32], vec![ValType::EXTERNREF]);
+        let t_method_invoke_ref = self.get_type_idx(
+            vec![ValType::EXTERNREF, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I64],
+        );
         let t_mem_call = self.get_type_idx(
             vec![ValType::F64, ValType::F64, ValType::I32],
             vec![ValType::F64],
@@ -54,6 +59,10 @@ impl WasmModuleEmitter {
             handle_is_truthy: add_import("handle_is_truthy", t_i32_i32),
             str_eq_id: add_import("str_eq_id", t_i32_i32_i32),
             handle_strict_eq: add_import("handle_strict_eq", t_i32_i32_i32),
+            // (base_addr) -> externref transient method reference
+            method_get_ref: add_import("method_get_ref", t_i32_externref),
+            // (ref, arg_count, base_addr, is_spread) -> i64 result
+            method_invoke_ref: add_import("method_invoke_ref", t_method_invoke_ref),
         };
         self.num_imports = import_entries.len() as u32;
         self.rt = Some(rt);
