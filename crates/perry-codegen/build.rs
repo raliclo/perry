@@ -35,9 +35,24 @@ fn main() {
     println!("cargo:rerun-if-env-changed=LLVM_SYS_221_PREFIX");
     println!("cargo:rerun-if-changed=src/wasm32/target_options.cpp");
     println!("cargo:rerun-if-changed=src/inprocess/unique_sections.cpp");
+    println!("cargo:rustc-check-cfg=cfg(perry_llvm_c_api_only)");
     let wasi = std::env::var_os("CARGO_FEATURE_TARGET_WASI").is_some();
     let inprocess = std::env::var_os("CARGO_FEATURE_LLVM_INPROCESS").is_some();
-    if wasi || inprocess {
+    // An LLVM install that ships only the C API (`include/llvm-c`, `LLVM-C.lib`; the
+    // scoop package is one) cannot compile the C++ adapters. Such a build still
+    // emits wasm and web output; `perry_llvm_c_api_only` makes native emission
+    // refuse instead of silently skipping the section options.
+    let c_api_only = inprocess
+        && !wasi
+        && std::env::var_os("LLVM_SYS_221_PREFIX").is_some_and(|prefix| {
+            !std::path::PathBuf::from(prefix)
+                .join("include/llvm/Target/TargetMachine.h")
+                .is_file()
+        });
+    if c_api_only {
+        println!("cargo:warning=LLVM C++ headers not found: native emission is disabled in this build");
+        println!("cargo:rustc-cfg=perry_llvm_c_api_only");
+    } else if wasi || inprocess {
         let include = if let Some(prefix) = std::env::var_os("LLVM_SYS_221_PREFIX") {
             std::path::PathBuf::from(prefix).join("include")
         } else {

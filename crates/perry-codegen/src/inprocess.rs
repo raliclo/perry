@@ -17,6 +17,8 @@
 
 mod assemble;
 pub(crate) use assemble::assemble_text;
+#[cfg(perry_llvm_c_api_only)]
+mod c_api_only_init;
 mod coff;
 mod cold_paths;
 #[cfg(test)]

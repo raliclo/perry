@@ -107,6 +107,14 @@ pub(super) fn optimize_and_emit(
     // -fdata-sections`), so the link drops every one nothing references (DCE
     // layer 0). wasm-ld already links per function and keeps its own data
     // layout.
+    #[cfg(perry_llvm_c_api_only)]
+    if !effective_target.starts_with("wasm32") || emulated_tls(effective_target) {
+        anyhow::bail!(
+            "this perry was built against an LLVM without C++ headers, so it cannot set \
+             function/data sections or emulated TLS for `{effective_target}`"
+        );
+    }
+    #[cfg(not(perry_llvm_c_api_only))]
     if !effective_target.starts_with("wasm32") {
         unsafe extern "C" {
             fn perry_llvm_unique_sections(machine: *mut core::ffi::c_void);
@@ -115,6 +123,7 @@ pub(super) fn optimize_and_emit(
             perry_llvm_unique_sections(tm.as_mut_ptr().cast());
         }
     }
+    #[cfg(not(perry_llvm_c_api_only))]
     if emulated_tls(effective_target) {
         unsafe extern "C" {
             fn perry_llvm_emulated_tls(machine: *mut core::ffi::c_void);
