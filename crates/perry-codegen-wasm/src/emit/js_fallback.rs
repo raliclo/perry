@@ -835,8 +835,16 @@ impl WasmModuleEmitter {
                 ..
             } => {
                 let obj = self.emit_js_expr(object, locals);
-                let target = format!("toJsValue(__o)[{}]", js_string_literal(property));
-                emit_js_member_update("__o", &target, &obj, op, *prefix, *strict)
+                let prop = js_string_literal(property);
+                let delta = match op {
+                    BinaryOp::Sub => -1,
+                    _ => 1,
+                };
+                format!(
+                    "fromJsValue(__memDispatch.object_update_prop(toJsValue({obj}), {prop}, {delta}, {}, {}, 0))",
+                    u8::from(*prefix),
+                    u8::from(*strict),
+                )
             }
             Expr::Object(fields) => {
                 let mut parts = Vec::new();
@@ -1219,13 +1227,14 @@ impl WasmModuleEmitter {
             } => {
                 let obj = self.emit_js_expr(object, locals);
                 let idx = self.emit_js_expr(index, locals);
-                emit_js_member_update(
-                    "__o, __k",
-                    "toJsValue(__o)[__hostKey(toJsValue(__k))]",
-                    &format!("{obj}, {idx}"),
-                    op,
-                    *prefix,
-                    *strict,
+                let delta = match op {
+                    BinaryOp::Sub => -1,
+                    _ => 1,
+                };
+                format!(
+                    "fromJsValue(__memDispatch.object_update_prop(toJsValue({obj}), toJsValue({idx}), {delta}, {}, {}, 1))",
+                    u8::from(*prefix),
+                    u8::from(*strict),
                 )
             }
             // `obj.prop = v` / `obj[i] = v` lower to PutValueSet with the reference's strictness.
@@ -2080,37 +2089,6 @@ impl WasmModuleEmitter {
             },
         }
     }
-}
-
-/// JS for a member `++`/`--` update (`o.p++`, `++o[k]`, ...).
-/// The receiver (and key) pass as arguments to a synchronous arrow so each evaluates
-/// once in source order and any `await` inside them stays in the enclosing async body.
-/// The member is read once and written once, as JS does, so accessors, key conversion
-/// and strict-mode write errors are JS's. JS's own `++`/`--` runs on the read value's
-/// `__hostKey` view, which keeps prefix/postfix results and ToNumeric (BigInt included)
-/// and runs a `valueOf` / `toString` that is a Perry closure, which the host cannot call.
-fn emit_js_member_update(
-    params: &str,
-    target: &str,
-    args: &str,
-    op: &BinaryOp,
-    prefix: bool,
-    strict: bool,
-) -> String {
-    let op_str = match op {
-        BinaryOp::Sub => "--",
-        _ => "++",
-    };
-    let update = if prefix {
-        format!("{op_str}__v")
-    } else {
-        format!("__v{op_str}")
-    };
-    let directive = if strict { "\"use strict\"; " } else { "" };
-    format!(
-        "(({params}) => {{ {directive}let __v = __hostKey({target}); const __r = {update}; \
-         {target} = __v; return fromJsValue(__r); }})({args})"
-    )
 }
 
 /// NaN-boxed call arguments as a comma-separated list of JS values.
