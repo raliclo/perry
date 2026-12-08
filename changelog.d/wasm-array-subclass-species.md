@@ -1,0 +1,1 @@
+- `--target web`: `slice`, `map`, `filter` and `concat` on an instance of an `Array` subclass return an instance of that subclass, following `Symbol.species` (#15135).
