@@ -177,10 +177,12 @@ impl<'a> FuncEmitCtx<'a> {
                 }
                 self.emit_memcall(func, name, argc);
             }
+            // Every operand is evaluated, in order, into the frame; the bridge reads the
+            // ones it takes.
             Expr::PathWin32 { method, args } => {
                 let (name, expected_args) = path_win32_bridge(*method);
-                self.emit_frame_begin(func, expected_args);
-                for (i, a) in args.iter().enumerate().take(expected_args as usize) {
+                self.emit_frame_begin(func, expected_args.max(args.len() as u32));
+                for (i, a) in args.iter().enumerate() {
                     self.emit_store_arg(func, i as u32, a);
                 }
                 self.emit_memcall(func, name, expected_args);

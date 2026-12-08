@@ -1352,9 +1352,10 @@ impl WasmModuleEmitter {
             Expr::PathToNamespacedPath(p) => {
                 self.emit_js_bridge_call("path_to_namespaced_path", &[p], locals)
             }
+            // Every operand is evaluated, in order; the fixed-arity bridge ignores the extras.
             Expr::PathWin32 { method, args } => {
-                let (bridge, arity) = expr::path_win32_bridge(*method);
-                let operands: Vec<&Expr> = args.iter().take(arity as usize).collect();
+                let (bridge, _) = expr::path_win32_bridge(*method);
+                let operands: Vec<&Expr> = args.iter().collect();
                 self.emit_js_bridge_call(bridge, &operands, locals)
             }
             Expr::Sequence(exprs) => {

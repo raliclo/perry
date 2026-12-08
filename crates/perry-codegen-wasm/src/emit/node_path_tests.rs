@@ -282,3 +282,24 @@ run().then((v) => console.log(v));
         "6000 x/y"
     );
 }
+
+// A `path.win32` call evaluates every argument, in order, also those the method ignores,
+// in a synchronous and in an async body (#15325 review). Expected output is Node's.
+#[test]
+fn win32_path_calls_evaluate_extra_arguments() {
+    assert_eq!(
+        run_web_source(
+            r#"
+import * as path from "path";
+let marked = 0;
+const mark = (): any => { marked++; return "x"; };
+console.log(path.win32.normalize("C:/a", mark()), path.win32.basename("C:/a/b.txt", ".txt", mark()), marked);
+async function inAsync(): Promise<string> {
+  return path.win32.normalize("C:/b", mark()) + " " + marked;
+}
+inAsync().then((v) => console.log("async " + v));
+"#
+        ),
+        "C:\\a b 2\nasync C:\\b 3"
+    );
+}
