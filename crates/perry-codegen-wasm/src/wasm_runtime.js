@@ -3743,42 +3743,115 @@ function isPathSeparator(code) {
     }
     return null;
   }
+  // An extglob group as minimatch's flatten leaves it: an arm that is exactly another
+  // extglob is replaced by that extglob's arms when the outer type can adopt it (with an
+  // added empty arm for some, its adoptionWithSpaceMap), and a group whose one arm is such
+  // an extglob can take that extglob's place (its usurpMap: `!(!(x))` is `@(x)`, `@(!(x))`
+  // is `!(x)`). Each arm keeps the depth and type it was parsed with. `usurped`: the group
+  // is no longer an empty negative extglob; `usurpedNeg`: a negative extglob was usurped,
+  // and its continuation still follows each arm.
+  const ADOPT = { '!': '@', '?': '?@', '@': '@', '*': '*+?@', '+': '+@' };
+  const ADOPT_WITH_SPACE = { '!': '?', '@': '?', '+': '?*' };
+  const USURP = { '!': { '!': '@' }, '?': { '*': '*', '+': '*' },
+    '@': { '!': '!', '?': '?', '@': '@', '*': '*', '+': '+' }, '+': { '?': '*', '*': '*' } };
+  function flattenExtglob(c, armTexts, depth) {
+    let type = c, usurped = false, usurpedNeg = false;
+    let arms = armTexts.map((text) => ({ text, depth, type: c }));
+    const only = (arm) => {
+      const t = arm.text;
+      const d = isExtglob(t, 0) ? extglobDepth(arm.type, arm.depth, t[0]) : -1;
+      const g = d >= 0 ? extglobArms(t, 1, d, t[0]) : null;
+      return g && g.close === t.length - 1 ? flattenExtglob(t[0], g.arms, d) : null;
+    };
+    for (let again = true, rounds = 0; again && rounds < 10; rounds++) {
+      again = false;
+      for (let k = 0; k < arms.length; k++) {
+        const child = only(arms[k]);
+        if (!child) continue;
+        if (ADOPT[type]?.includes(child.type)) {
+          arms.splice(k, 1, ...child.arms);
+        } else if (ADOPT_WITH_SPACE[type]?.includes(child.type)) {
+          arms.splice(k, 1, ...child.arms, { text: '', depth: arms[k].depth, type: child.type });
+        } else if (arms.length === 1 && USURP[type]?.[child.type]) {
+          usurpedNeg ||= type === '!' && child.type === '!';
+          type = USURP[type][child.type];
+          arms = child.arms;
+          usurped = true;
+        } else {
+          continue;
+        }
+        again = true;
+        k--;
+      }
+    }
+    return { type, arms, usurped, usurpedNeg };
+  }
   // A segment pattern as { src, literal (when it has no magic), u }. `tail` is the source
   // of what follows this pattern up to the end of the segment, which a negative extglob
-  // inside it must also exclude (minimatch's fillNegs).
-  function globSource(segment, atStart, tail = '', depth = 0, type = null) {
+  // inside it must also exclude (minimatch's fillNegs). `start` and `end` say whether the
+  // pattern begins and ends its segment as minimatch's isStart / isEnd see it (a pattern
+  // preceded only by negative extglobs still begins it).
+  function globSource(segment, atStart, tail = '', depth = 0, type = null, start = atStart, end = atStart) {
     let src = '', literal = '', magic = false, u = false, inOpenClass = false;
+    let negsOnly = true, extglobFirst = false;
     const noEmpty = atStart && /^\*+$/.test(segment);
     for (let i = 0; i < segment.length; i++) {
       const c = segment[i];
       const inner = !inOpenClass && isExtglob(segment, i) ? extglobDepth(type, depth, c) : -1;
       const group = inner >= 0 ? extglobArms(segment, i + 1, inner, c) : null;
-      // A whole-segment extglob with an empty body is the literal text (`@()`).
-      const emptyWhole = group && type === null && i === 0 && group.close === segment.length - 1 &&
-        c !== '!' && group.arms.every((a) => a === '');
-      if (group && !emptyWhole) {
+      const extStart = start && negsOnly;
+      const extEnd = group !== null && end && group.close === segment.length - 1;
+      // An extglob other than a negative one that begins and ends its segment drops its
+      // empty arms (a negative extglob's arms all end in its continuation). One left with
+      // none is its own text, as flattened (`!(!())` is `@()`): a whole segment is that
+      // literal text, and after negative extglobs (`!(a)@()`) the text is regular-expression
+      // source, as minimatch leaves it.
+      const flat = group && flattenExtglob(c, group.arms, inner);
+      if (group && type === null && extStart && extEnd && flat.type !== '!' && flat.arms.every((a) => a.text === '')) {
+        const text = `${flat.type}(${flat.arms.map((a) => a.text).join('|')})`;
+        src += i === 0 ? escapeRe(text) : text;
+        if (i === 0) literal += text;
+        negsOnly = false;
+        i = group.close;
+        continue;
+      }
+      if (group) {
         const j = group.close;
         const rest = segment.slice(j + 1);
+        const t = flat.type;
+        const arms = extStart && extEnd && t !== '!' ? flat.arms.filter((a) => a.text !== '') : flat.arms;
         // Only a negative extglob reads the continuation; building it for every group
-        // would compile the rest of the segment once per group.
-        const needsTail = c === '!' || group.arms.some((a) => a.includes('!('));
+        // would compile the rest of the segment once per group. A negative extglob usurped
+        // by another (`!(!(x))`) still has its continuation appended to each arm, which
+        // minimatch's fillNegs does after the usurp.
+        const needsTail = t === '!' || flat.usurpedNeg || arms.some((a) => a.text.includes('!('));
         const restTail = needsTail ? globSource(rest, false, tail, depth, type).src + tail : '';
-        const guarded = atStart && i === 0;
-        const parts = group.arms.map((a) => globSource(a, false, c === '!' ? '' : restTail, inner, c));
+        const guarded = atStart && extStart;
+        const parts = arms.map((a, k) => globSource(a.text, false, t === '!' ? '' : restTail, a.depth,
+          a.type, extStart && k === 0, t === '!' || extEnd));
+        if (flat.usurpedNeg) for (const p of parts) p.src += restTail;
         u ||= parts.some((p) => p.u);
         const open = parts.map((p) => p.src).join('|');
         const first = guarded ? parts.map((p) => startGuard(p.src) + p.src).join('|') : open;
-        if (c === '!') {
+        const last = group.arms[group.arms.length - 1];
+        if (t === '!' && !flat.usurped && (last === '' || last.endsWith(')'))) {
+          // minimatch's emptyExt: a negative extglob whose last arm ends empty (`!()`, or
+          // after a nested extglob) is a wildcard that consumes at least one character.
+          src += `${guarded ? '(?!\\.)' : ''}[^/]+?`;
+        } else if (t === '!') {
           src += `(?:(?!(?:${open})${restTail}$)${guarded ? '(?!\\.)' : ''}[^/]*?)`;
-        } else if ((c === '+' || c === '*') && first !== open) {
-          src += `(?:(?:${first})(?:${open})*?)${c === '*' ? '?' : ''}`;
+        } else if ((t === '+' || t === '*') && first !== open) {
+          src += `(?:(?:${first})(?:${open})*?)${t === '*' ? '?' : ''}`;
         } else {
-          src += `(?:${first})${c === '@' ? '' : c}`;
+          src += `(?:${first})${t === '@' ? '' : t}`;
         }
         magic = true;
+        negsOnly &&= c === '!';
+        extglobFirst ||= i === 0;
         i = j;
         continue;
       }
+      negsOnly = false;
       if (c === '*') {
         while (segment[i + 1] === '*') i++;
         src += noEmpty ? '[^/]+?' : '[^/]*?';
@@ -3803,7 +3876,9 @@ function isPathSeparator(code) {
         literal += c;
       }
     }
-    if (atStart && !(/^[@+*?!]\(/.test(segment)) && segment !== '.' && segment !== '..') {
+    // A segment that opens with an extglob guards its leading dot inside the extglob; one
+    // whose `(` is not closed is an ordinary pattern and takes the ordinary guard.
+    if (atStart && !extglobFirst && segment !== '.' && segment !== '..') {
       src = startGuard(src) + src;
     }
     return { src, literal: magic ? null : literal, u };
@@ -3839,8 +3914,43 @@ function isPathSeparator(code) {
     if (parts.length === 0) parts.push('');
     return changed;
   }
-  // minimatch's first preprocessing phase: collapse `**/**`, and split `**/../a/b`
-  // into `../a/b` and `**/a/b`.
+  // minimatch's partsMatch: one pattern that covers both, when `a` and `b` differ only
+  // where one has `*` (or a `**` the other lacks); `false` otherwise.
+  function partsMatch(a, b) {
+    let ai = 0, bi = 0, which = '';
+    const result = [];
+    while (ai < a.length && bi < b.length) {
+      if (a[ai] === b[bi]) {
+        result.push(which === 'b' ? b[bi] : a[ai]);
+        ai++;
+        bi++;
+      } else if (a[ai] === '**' && b[bi] === a[ai + 1]) {
+        result.push(a[ai]);
+        ai++;
+      } else if (b[bi] === '**' && a[ai] === b[bi + 1]) {
+        result.push(b[bi]);
+        bi++;
+      } else if (a[ai] === '*' && b[bi] && !b[bi].startsWith('.') && b[bi] !== '**') {
+        if (which === 'b') return false;
+        which = 'a';
+        result.push(a[ai]);
+        ai++;
+        bi++;
+      } else if (b[bi] === '*' && a[ai] && !a[ai].startsWith('.') && a[ai] !== '**') {
+        if (which === 'a') return false;
+        which = 'b';
+        result.push(b[bi]);
+        ai++;
+        bi++;
+      } else {
+        return false;
+      }
+    }
+    return a.length === b.length && result;
+  }
+  // minimatch's preprocessing: collapse `**/**`, and split `**/../a/b` into `../a/b` and
+  // `**/a/b` (its first phase); then merge alternatives that one pattern covers, so a
+  // duplicate is matched once (its second phase).
   function preprocess(patterns, win) {
     const named = (s) => s && s !== '.' && s !== '..';
     for (let changed = true; changed;) {
@@ -3861,7 +3971,24 @@ function isPathSeparator(code) {
         changed = foldSegments(parts, win, true) || changed;
       }
     }
-    return patterns;
+    // Without a `*` or `**` segment only equal patterns merge, and each one merges into
+    // its next copy, so the last copy is the one kept: found in one pass, which keeps
+    // `{1..100000}` linear.
+    if (!patterns.some((parts) => parts.includes('*') || parts.includes('**'))) {
+      const last = new Map(patterns.map((parts, i) => [parts.join('/'), i]));
+      return patterns.filter((parts, i) => last.get(parts.join('/')) === i);
+    }
+    for (let i = 0; i < patterns.length - 1; i++) {
+      for (let j = i + 1; j < patterns.length; j++) {
+        const merged = partsMatch(patterns[i], patterns[j]);
+        if (merged) {
+          patterns[i] = [];
+          patterns[j] = merged;
+          break;
+        }
+      }
+    }
+    return patterns.filter((parts) => parts.length);
   }
   const hidden = (segment) => segment !== undefined && segment[0] === '.';
   function matchSegments(file, pattern, fi) {

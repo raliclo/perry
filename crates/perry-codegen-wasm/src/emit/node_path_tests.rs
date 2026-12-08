@@ -303,3 +303,29 @@ inAsync().then((v) => console.log("async " + v));
         "C:\\a b 2\nasync C:\\b 3"
     );
 }
+
+// Review cases (#15325, second round): an empty negative extglob consumes a character
+// (`!()`, and one whose last arm ends empty), a negative extglob usurped by another, an
+// extglob spanning its segment drops its empty arms, an unclosed extglob keeps the
+// leading-dot guard, and win32 alternatives that fold to one pattern are matched once.
+// Expected output is Node's.
+#[test]
+fn review_round_two_globs_answer_like_node() {
+    assert_eq!(
+        run_web_source(
+            r#"
+import * as path from "path";
+const p = path.posix, w = path.win32;
+console.log([
+  p.matchesGlob("ax", "a!()?(x)"), p.matchesGlob("a", "a!()"), p.matchesGlob("a", "!(a|)"), p.matchesGlob("", "!(a!(b))"),
+  p.matchesGlob("y", "!(!(x))"), p.matchesGlob("x", "!(!(x))"), p.matchesGlob("xay", "x!(!(a))y"), p.matchesGlob("xayy", "x!(!(a))y"),
+  p.matchesGlob("", "@(|a)"), p.matchesGlob("a", "@(|a)"), p.matchesGlob("x/", "x/@(|a)"), p.matchesGlob("b", "b@(|a)"),
+  p.matchesGlob("", "@(?(x))"), p.matchesGlob("@()", "!(!())"), p.matchesGlob("a.b", "!(*@())!()*b"),
+  p.matchesGlob(".x(", "*("), p.matchesGlob("x(", "*("),
+  w.matchesGlob("x.ts/../c:/b", "{C:/./b,C:/b}"), w.matchesGlob("x/../c:/b", "{C:/*,C:/b}"), w.matchesGlob("C:/b", "{C:/./b,C:/b}"),
+].join("|"));
+"#
+        ),
+        "true|false|true|false|false|true|false|true|false|true|false|true|false|true|false|false|true|false|false|true"
+    );
+}
