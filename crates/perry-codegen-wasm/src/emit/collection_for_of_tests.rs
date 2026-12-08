@@ -225,3 +225,22 @@ console.log(r + " " + g.closeLog);
         "123 23"
     );
 }
+
+// Spreading a non-iterable into an array literal or a call throws TypeError (#15133).
+#[test]
+fn non_iterable_spread_throws_type_error() {
+    assert_eq!(
+        run_web_source(
+            r#"
+function f(...xs: any[]) { return xs.length; }
+const out: string[] = [];
+for (const bad of [5, {}, null, undefined, Object.create(null)] as any[]) {
+  try { const a = [...bad]; out.push("arr:" + a.length); } catch (e: any) { out.push(e.name); }
+  try { const n = f(...bad); out.push("call:" + n); } catch (e: any) { out.push(e.name); }
+}
+console.log(out.join(","));
+"#
+        ),
+        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError,TypeError"
+    );
+}

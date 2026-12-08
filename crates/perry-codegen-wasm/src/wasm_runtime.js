@@ -2738,12 +2738,18 @@ const __memDispatch = {
   // One push per value: `push(...source)` passes each value as an argument and
   // overflows the stack for a large source.
   array_push_spread: (target, source) => {
+    if (!Array.isArray(target)) return target;
     const iterate = source?.[Symbol.iterator];
-    if (Array.isArray(target) && typeof iterate === 'function') {
-      const it = __reflectApply(iterate, source, []);
-      const next = it.next;
-      while (!__iteratorStep(it, next, true)) target.push(__iteratorStepValue);
+    if (__typeOf(iterate) !== 'function') {
+      const desc = source === null ? 'null' : typeof source === 'object' ? 'object' : String(source);
+      throw new TypeError(`${desc} is not iterable`);
     }
+    const it = typeof iterate === 'function'
+      ? __reflectApply(iterate, source, [])
+      : __memDispatch.reflect_apply(iterate, source, []);
+    __memDispatch.propagate_exception(true);
+    const next = it.next;
+    while (!__iteratorStep(it, next, true)) target.push(__iteratorStepValue);
     return target;
   },
 
