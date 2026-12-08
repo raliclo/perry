@@ -1,0 +1,1 @@
+- `--target web`: spreading a value that is not iterable (`[...5]`, `f(...{})`, `[...null]`) throws a `TypeError` instead of spreading nothing (#15133).
