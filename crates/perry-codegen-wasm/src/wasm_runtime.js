@@ -4116,7 +4116,15 @@ function __esmNamespace(module) {
   Object.preventExtensions(ns);
   return new Proxy(ns, {
     set: () => false,
-    defineProperty: () => false,
+    // A module namespace's [[DefineOwnProperty]]: true only for a descriptor that leaves
+    // an existing export as it is.
+    defineProperty: (target, key, desc) => {
+      if (typeof key === 'symbol') return Reflect.defineProperty(target, key, desc);
+      const current = Reflect.getOwnPropertyDescriptor(target, key);
+      if (!current || desc.configurable === true || desc.enumerable === false || desc.writable === false ||
+          'get' in desc || 'set' in desc) return false;
+      return !('value' in desc) || Object.is(desc.value, current.value);
+    },
     deleteProperty: (target, key) => !Object.hasOwn(target, key),
     setPrototypeOf: (target, proto) => proto === null,
   });

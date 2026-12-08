@@ -346,3 +346,23 @@ try { path.normalize(odd); } catch (e: any) { console.log(e.code + " " + e.messa
         "ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string. Received an instance of Example 1"
     );
 }
+
+// Redefining a namespace export with a descriptor that changes nothing succeeds, as on a
+// module namespace object; anything else still fails (#15325 review). Expected output is
+// Node's.
+#[test]
+fn path_namespace_accepts_unchanging_descriptors() {
+    assert_eq!(
+        super::run_web_source_then(
+            "console.log(1);",
+            r#"const ns = __memDispatch.path_namespace();
+console.log([Reflect.defineProperty(ns, "sep", { value: ns.sep }), Reflect.defineProperty(ns, "sep", { value: "!" }),
+  Reflect.defineProperty(ns, "sep", { writable: true }), Reflect.defineProperty(ns, "sep", { enumerable: true, configurable: false }),
+  Reflect.defineProperty(ns, "sep", { configurable: true }), Reflect.defineProperty(ns, "sep", { writable: false }),
+  Reflect.defineProperty(ns, "nope", {}), Reflect.defineProperty(ns, "sep", { get() {} }),
+  Reflect.defineProperty(ns, Symbol.toStringTag, { value: "Module" }), Reflect.defineProperty(ns, Symbol.toStringTag, { value: "X" }),
+  Reflect.defineProperty(ns, "sep", {}), ns.sep].join("|"));"#
+        ),
+        "1\ntrue|false|true|true|false|false|false|false|true|false|true|/"
+    );
+}
