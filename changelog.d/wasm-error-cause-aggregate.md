@@ -1,0 +1,1 @@
+- `--target web`: `new Error(message, { cause })` and `new TypeError(message, options)` (and the other native Error kinds) keep `cause`, and `new AggregateError(errors, message, options)` is an `AggregateError` with its `errors` and `cause`, instead of a plain `Error` (#15270).
