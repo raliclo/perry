@@ -1,0 +1,1 @@
+- `--target web`: an object literal with a `[Symbol.iterator]` method (a generator or one returning an iterator object) spreads, destructures and iterates with `for...of`, and its `next` and `return` methods are called, instead of spreading to an empty array (#15116).
