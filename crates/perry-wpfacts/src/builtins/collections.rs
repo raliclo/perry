@@ -23,4 +23,4 @@ pub(in crate::builtins) use iteration::{
 pub(crate) use iteration::ASYNC_FROM_SYNC_MEMBERS;
 pub(crate) use iteration::{WK_ASYNC_ITERATOR, WK_ITERATOR, WK_PREFIX};
 pub(crate) use species::construct_into;
-pub(in crate::builtins) use species::{regexp_species, species_from};
+pub(in crate::builtins) use species::{capability_executor, regexp_species, species_from};

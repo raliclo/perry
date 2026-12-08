@@ -77,6 +77,9 @@ pub const MK_NATIVE_NEW: u8 = 12;
 /// (`builtins::reflect_statics`).
 pub const MK_REFLECT_APPLY: u8 = 13;
 pub const MK_REFLECT_CONSTRUCT: u8 = 14;
+/// `NewPromiseCapability(C)` when a Promise static runs with a non-`%Promise%`
+/// constructor as `this` (`builtins::namespace_calls::statics`).
+pub const MK_PROMISE_CAP: u8 = 15;
 /// A closure context key for a closure whose captured cells are its
 /// creator's context's (`CAP_OUTER`): the creator's context id with this
 /// bit. Lexical contexts never set it (kinds stop at 7 << 28).
