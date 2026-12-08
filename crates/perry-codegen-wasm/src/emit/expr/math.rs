@@ -254,38 +254,19 @@ impl<'a> FuncEmitCtx<'a> {
                 self.emit_store_arg(func, 1, b);
                 self.emit_memcall(func, "math_imul", 2);
             }
-            // A lone argument folds from the identity so the bridge still applies ToNumber;
-            // with more, the first is converted only after the second is evaluated.
+            // Evaluate every argument into one frame and pass them all to `Math.min` /
+            // `Math.max` at once so ToNumber runs only after all arguments are evaluated (#15240).
             Expr::MathMin(args) | Expr::MathMax(args) => {
-                let (identity, bridge) = if matches!(expr, Expr::MathMin(_)) {
-                    (f64::INFINITY, "math_min")
+                let bridge = if matches!(expr, Expr::MathMin(_)) {
+                    "math_min"
                 } else {
-                    (f64::NEG_INFINITY, "math_max")
+                    "math_max"
                 };
-                let rest = match args.split_first() {
-                    Some((first, rest)) if !rest.is_empty() => {
-                        self.emit_expr(func, first);
-                        rest
-                    }
-                    _ => {
-                        func.instruction(&f64_const(identity));
-                        func.instruction(&Instruction::I64ReinterpretF64);
-                        &args[..]
-                    }
-                };
-                for arg in rest {
-                    self.emit_frame_begin(func, 2);
-                    func.instruction(&Instruction::LocalSet(self.temp_local));
-                    self.emit_slot_addr(func, 0);
-                    func.instruction(&Instruction::LocalGet(self.temp_local));
-                    func.instruction(&Instruction::I64Store(wasm_encoder::MemArg {
-                        offset: 0,
-                        align: 3,
-                        memory_index: 0,
-                    }));
-                    self.emit_store_arg(func, 1, arg);
-                    self.emit_memcall(func, bridge, 2);
+                self.emit_frame_begin(func, args.len() as u32);
+                for (i, arg) in args.iter().enumerate() {
+                    self.emit_store_arg(func, i as u32, arg);
                 }
+                self.emit_memcall(func, bridge, args.len() as u32);
             }
 
             Expr::DateNow => {

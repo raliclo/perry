@@ -2415,8 +2415,8 @@ const __memDispatch = {
   math_log: (x) => Math.log(x),
   math_log2: (x) => Math.log2(x),
   math_log10: (x) => Math.log10(x),
-  math_min: (a, b) => Math.min(a, b),
-  math_max: (a, b) => Math.max(a, b),
+  math_min: (...args) => Math.min(...args),
+  math_max: (...args) => Math.max(...args),
   math_min_spread: (src) => Math.min(...src),
   math_max_spread: (src) => Math.max(...src),
   // Trig / exp / sign / trunc / cbrt / hypot / etc. (Issue #133 item 4)

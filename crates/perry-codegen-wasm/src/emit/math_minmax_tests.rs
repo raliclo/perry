@@ -45,3 +45,23 @@ console.log([show(Math.max(nul)), show(Math.min(s5)), show(Math.max(tru)), show(
         "9\n0:number 5:number 1:number NaN:number -Infinity:number Infinity:number -Infinity 5:number"
     );
 }
+
+// Variadic `Math.max` / `Math.min` with 3+ arguments evaluates every operand before
+// converting any of them with ToNumber (#15240).
+#[test]
+fn variadic_math_max_and_min_evaluate_all_args_before_conversion() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const a: any = [1];
+const mutateMax = (xs: any): number => { xs[0] = 9; return 0; };
+console.log(Math.max(a, 0, mutateMax(a)));
+
+const b: any = [9];
+const mutateMin = (xs: any): number => { xs[0] = -5; return 10; };
+console.log(Math.min(b, 10, mutateMin(b)));
+"#
+        ),
+        "9\n-5"
+    );
+}
