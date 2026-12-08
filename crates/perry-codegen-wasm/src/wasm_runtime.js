@@ -2264,16 +2264,23 @@ function __arrayIterationPatched() {
 function __isObject(v) {
   return v !== null && (typeof v === "object" || typeof v === "function");
 }
+function __invokeCallable(fn, thisArg, args) {
+  const result = typeof fn === "function"
+    ? __reflectApply(fn, thisArg, args)
+    : __memDispatch.reflect_apply(fn, thisArg, args);
+  __memDispatch.propagate_exception(true);
+  return result;
+}
 function __iteratorClose(iter) {
   const ret = iter.return;
   if (ret === undefined || ret === null) return;
-  if (typeof ret !== "function") throw new TypeError(`${String(ret)} is not a function`);
-  const result = __reflectApply(ret, iter, []);
+  if (__typeOf(ret) !== "function") throw new TypeError(`${String(ret)} is not a function`);
+  const result = __invokeCallable(ret, iter, []);
   if (!__isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
 }
 function __iteratorStep(iter, next, read) {
-  if (typeof next !== "function") throw new TypeError(`${String(next)} is not a function`);
-  const result = __reflectApply(next, iter, []);
+  if (__typeOf(next) !== "function") throw new TypeError(`${String(next)} is not a function`);
+  const result = __invokeCallable(next, iter, []);
   if (!__isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
   const done = Boolean(result.done);
   __iteratorStepValue = !done && read !== false ? result.value : undefined;
@@ -2281,7 +2288,14 @@ function __iteratorStep(iter, next, read) {
 }
 function __iterableToArray(v) {
   if (Array.isArray(v)) return v;
-  if (v !== null && v !== undefined && typeof v[Symbol.iterator] === "function") return Array.from(v);
+  const iterate = v?.[Symbol.iterator];
+  if (__typeOf(iterate) === "function") {
+    const it = __invokeCallable(iterate, v, []);
+    const out = [];
+    const next = it.next;
+    while (!__iteratorStep(it, next, true)) out.push(__iteratorStepValue);
+    return out;
+  }
   const out = [];
   if (__isObject(v)) {
     const next = v.next;
@@ -2338,8 +2352,10 @@ const __memDispatch = {
     if (!done) while (!__iteratorStep(iter, next, true)) out.push(__iteratorStepValue);
     return out;
   },
-  rt_getIterator: (v) => v !== null && v !== undefined && typeof v[Symbol.iterator] === "function"
-    ? v[Symbol.iterator]() : v,
+  rt_getIterator: (v) => {
+    const iterate = v?.[Symbol.iterator];
+    return __typeOf(iterate) === "function" ? __invokeCallable(iterate, v, []) : v;
+  },
   rt_iterableToArray: (v) => __iterableToArray(v),
   rt_arrayIterationPatched: () => __arrayIterationPatched(),
   rt_requireObjectCoercible: (v) => {
@@ -2739,8 +2755,8 @@ const __memDispatch = {
   // overflows the stack for a large source.
   array_push_spread: (target, source) => {
     const iterate = source?.[Symbol.iterator];
-    if (Array.isArray(target) && typeof iterate === 'function') {
-      const it = __reflectApply(iterate, source, []);
+    if (Array.isArray(target) && __typeOf(iterate) === 'function') {
+      const it = __invokeCallable(iterate, source, []);
       const next = it.next;
       while (!__iteratorStep(it, next, true)) target.push(__iteratorStepValue);
     }
