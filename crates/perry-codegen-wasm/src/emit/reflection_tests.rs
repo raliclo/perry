@@ -244,8 +244,12 @@ for (const prim of ["ab", 1, true, null, undefined, Symbol("s")] as any[]) {
 }
 console.log(out.join(","));
 console.log("a" in { a: 1 }, "b" in { a: 1 }, "length" in [1]);
+let converted = 0;
+const key: any = { toString() { converted++; return "k"; } };
+try { console.log(key in (5 as any)); } catch (e: any) { console.log(e.name, converted); }
+try { console.log("length" in ("ab" as any)); } catch (e: any) { console.log(e.message); }
 "#
         ),
-        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError\ntrue false true"
+        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError\ntrue false true\nTypeError 0\nCannot use 'in' operator to search for 'length' in ab"
     );
 }

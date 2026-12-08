@@ -1,0 +1,1 @@
+- `--target web`: `key in value` with a primitive `value` (a string, number, boolean, symbol, `null` or `undefined`) throws a `TypeError` naming the key, as in Node, instead of answering `false` (#15264).

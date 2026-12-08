@@ -2632,7 +2632,11 @@ const __memDispatch = {
     return rest;
   },
   object_has_property: (obj, key) => {
-    if (!__holdsProperties(obj)) return '' in obj;
+    // A primitive right-hand side throws before `key` is converted (no ToPropertyKey).
+    if (!__holdsProperties(obj)) {
+      const k = __holdsProperties(key) ? '#<Object>' : typeof key === 'symbol' ? key.toString() : String(key);
+      throw new TypeError(`Cannot use 'in' operator to search for '${k}' in ${typeof obj === 'symbol' ? obj.toString() : String(obj)}`);
+    }
     return (__hostKey(key) in obj) ? 1 : 0;
   },
   object_coerce: (v) => Object(v),
