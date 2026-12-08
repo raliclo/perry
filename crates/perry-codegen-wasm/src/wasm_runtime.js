@@ -3453,8 +3453,17 @@ const __memDispatch = {
 
   // Error — args are plain JS values
   error_new: (msg) => new Error(msg === undefined ? undefined : String(msg)),
-  error_new_kind: (kind, msg) =>
-    new ([Error, TypeError, RangeError, ReferenceError, SyntaxError][kind] || Error)(msg === undefined ? undefined : String(msg)),
+  error_new_kind: (kind, msg, options) => {
+    const Ctor = [Error, TypeError, RangeError, ReferenceError, SyntaxError][kind] || Error;
+    const m = msg === undefined ? undefined : String(msg);
+    return options === undefined ? new Ctor(m) : new Ctor(m, options);
+  },
+  error_new_with_cause: (msg, cause) =>
+    new Error(msg === undefined ? undefined : String(msg), { cause }),
+  aggregate_error_new: (errors, msg, options) => {
+    const m = msg === undefined ? undefined : String(msg);
+    return options === undefined ? new AggregateError(errors, m) : new AggregateError(errors, m, options);
+  },
   error_message: (e) => (e instanceof Error) ? e.message : '',
   // `super(...args)`: the parent's compiled constructor at table slot `ctorIdx` runs
   // on `self` with `args`, then the parent's captures `caps`.

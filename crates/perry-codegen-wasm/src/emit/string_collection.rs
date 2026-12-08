@@ -329,6 +329,8 @@ impl WasmModuleEmitter {
             "date_to_json",
             "error_new",
             "error_new_kind",
+            "error_new_with_cause",
+            "aggregate_error_new",
             "error_message",
             "error_super_init",
             "global_property",

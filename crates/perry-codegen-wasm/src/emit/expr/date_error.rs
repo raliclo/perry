@@ -234,33 +234,40 @@ impl<'a> FuncEmitCtx<'a> {
                 self.emit_store_arg(func, 0, err);
                 self.emit_memcall(func, "error_message", 1);
             }
-            Expr::ErrorNewWithCause { message, cause: _ } => {
-                // WASM stub: ignore cause for now, falls back to plain Error
-                self.emit_frame_begin(func, 1);
+            Expr::ErrorNewWithCause { message, cause } => {
+                self.emit_frame_begin(func, 2);
                 self.emit_store_arg(func, 0, message);
-                self.emit_memcall(func, "error_new", 1);
+                self.emit_store_arg(func, 1, cause);
+                self.emit_memcall(func, "error_new_with_cause", 2);
             }
             Expr::ErrorNewWithOptions {
                 kind,
                 message,
-                options: _,
+                options,
             } => {
-                // WASM stub: ignores options/cause
-                self.emit_error_new_kind(func, *kind, message);
+                self.emit_frame_begin(func, 3);
+                self.emit_store_const(func, 0, f64::from(*kind));
+                self.emit_store_arg(func, 1, message);
+                self.emit_store_arg(func, 2, options);
+                self.emit_memcall(func, "error_new_kind", 3);
             }
             Expr::TypeErrorNew(msg) => self.emit_error_new_kind(func, 1, msg),
             Expr::RangeErrorNew(msg) => self.emit_error_new_kind(func, 2, msg),
             Expr::ReferenceErrorNew(msg) => self.emit_error_new_kind(func, 3, msg),
             Expr::SyntaxErrorNew(msg) => self.emit_error_new_kind(func, 4, msg),
             Expr::AggregateErrorNew {
-                errors: _,
+                errors,
                 message,
-                options: _,
+                options,
             } => {
-                // WASM stub: alias to error_new (drops errors array)
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, message);
-                self.emit_memcall(func, "error_new", 1);
+                let argc = if options.is_some() { 3 } else { 2 };
+                self.emit_frame_begin(func, argc);
+                self.emit_store_arg(func, 0, errors);
+                self.emit_store_arg(func, 1, message);
+                if let Some(opt) = options {
+                    self.emit_store_arg(func, 2, opt);
+                }
+                self.emit_memcall(func, "aggregate_error_new", argc);
             }
 
             _ => return false,

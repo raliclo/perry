@@ -227,3 +227,25 @@ console.log(Reflect.get(f, "captures"), Reflect.get(f, "funcIdx"), Reflect.get((
         "9 true undefined 1"
     );
 }
+
+// `new Error(msg, { cause })`, `new TypeError(msg, opts)`, and `new AggregateError(errs, msg, opts)`
+// preserve `cause`, error kind, and `errors` on the web target (#15270).
+#[test]
+fn error_cause_options_and_aggregate_error() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const e: any = new Error("outer", { cause: "inner" });
+const opts = { cause: 42 };
+const te: any = new TypeError("bad", opts);
+const a: any = new AggregateError([new Error("x"), new RangeError("y")], "agg", { cause: "root" });
+const a2: any = new AggregateError([1], "plain");
+console.log([e.name, e.message, e.cause].join("|"));
+console.log([te.name, te.message, te.cause, te instanceof TypeError].join("|"));
+console.log([a.name, a.message, a.errors.length, a.errors[0].message, a.errors[1].name, a.cause, a instanceof AggregateError].join("|"));
+console.log([a2.name, a2.errors.length, a2.errors[0], "cause" in a2].join("|"));
+"#
+        ),
+        "Error|outer|inner\nTypeError|bad|42|true\nAggregateError|agg|2|x|RangeError|root|true\nAggregateError|1|1|false"
+    );
+}
