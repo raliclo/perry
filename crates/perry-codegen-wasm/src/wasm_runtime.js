@@ -1904,11 +1904,13 @@ function __linkClassParent(className, ctor) {
   if (parent) Object.setPrototypeOf(ctor, parent);
 }
 
-// The class value that stands for `parent`, a class table entry; undefined for a built-in.
+// The class value that stands for `parent`, a class table entry: a user class's
+// constructor or a host built-in constructor on globalThis.
 function __classParentRef(parent) {
-  return parent && __hasOwn(classCtorSlotTable, parent)
-    ? __classRef(parent, classCtorSlotTable[parent])
-    : undefined;
+  if (!parent) return undefined;
+  if (__hasOwn(classCtorSlotTable, parent)) return __classRef(parent, classCtorSlotTable[parent]);
+  const host = globalThis[parent];
+  return typeof host === 'function' ? host : undefined;
 }
 function __isComputedKeySlot(key) {
   return key.startsWith('__perry_computed_field_key_');

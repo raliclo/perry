@@ -314,3 +314,19 @@ console.log((s as any)[key]);
         "symbol k Symbol(k) g\nundefined Symbol() undefined false\nk"
     );
 }
+
+// A class extending a host built-in links its class value to the host constructor,
+// so inherited statics like `H.isArray` and `H.from` resolve (#15119).
+#[test]
+fn a_host_subclass_value_inherits_host_statics() {
+    assert_eq!(
+        run_web_source(
+            r#"
+class H extends Array {}
+class H2 extends H {}
+console.log(typeof H.isArray, typeof H.from, H.isArray([1]), H2.isArray([2]), Object.getPrototypeOf(H) === Array);
+"#
+        ),
+        "function function true true true"
+    );
+}
