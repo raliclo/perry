@@ -1904,11 +1904,25 @@ function __linkClassParent(className, ctor) {
   if (parent) Object.setPrototypeOf(ctor, parent);
 }
 
+// Standard built-in constructors a class may extend by name. Only these resolve
+// through globalThis, so a user function named like a host global (`Event`, `Node`)
+// never links to the host constructor.
+const __hostBaseNames = new Set([
+  'Object', 'Function', 'Array', 'Boolean', 'Number', 'String', 'Symbol', 'BigInt',
+  'Date', 'RegExp', 'Promise', 'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef',
+  'FinalizationRegistry', 'ArrayBuffer', 'SharedArrayBuffer', 'DataView',
+  'Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array',
+  'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array', 'Float64Array',
+  'BigInt64Array', 'BigUint64Array', 'Error', 'AggregateError', 'EvalError',
+  'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError',
+]);
+
 // The class value that stands for `parent`, a class table entry: a user class's
-// constructor or a host built-in constructor on globalThis.
+// constructor, or a standard built-in constructor on globalThis.
 function __classParentRef(parent) {
   if (!parent) return undefined;
   if (__hasOwn(classCtorSlotTable, parent)) return __classRef(parent, classCtorSlotTable[parent]);
+  if (!__hostBaseNames.has(parent)) return undefined;
   const host = globalThis[parent];
   return typeof host === 'function' ? host : undefined;
 }
