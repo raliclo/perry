@@ -405,6 +405,7 @@ impl WasmModuleEmitter {
             "path_module",
             "path_win32_module",
             "path_namespace",
+            "path_posix_namespace",
             "path_module_export",
             "path_win32_namespace",
             "os_platform",

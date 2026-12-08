@@ -140,6 +140,20 @@ impl<'a> FuncEmitCtx<'a> {
                     func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
                 }
             }
+            // `import * as path from "node:path"`: the driver compiles the namespace through
+            // an ordinary module, so the generic arm below would also match; the path bridge
+            // answers it with Node's namespace view.
+            Expr::ExternFuncRef { name, .. }
+                if self
+                    .emitter
+                    .path_namespace_imports
+                    .contains_key(&(self.emitter.current_mod_idx, name.clone())) =>
+            {
+                let bridge = self.emitter.path_namespace_imports
+                    [&(self.emitter.current_mod_idx, name.clone())];
+                self.emit_frame_begin(func, 0);
+                self.emit_memcall(func, bridge, 0);
+            }
             Expr::ExternFuncRef { name, .. } if self.emitter.namespace_import(name).is_some() => {
                 self.emit_namespace_value(func, name);
             }
@@ -153,10 +167,7 @@ impl<'a> FuncEmitCtx<'a> {
                 // the lookup tables are disjoint because a HIR symbol can
                 // only be one or the other.
                 let mod_key = (self.emitter.current_mod_idx, name.clone());
-                if let Some(&bridge) = self.emitter.path_namespace_imports.get(&mod_key) {
-                    self.emit_frame_begin(func, 0);
-                    self.emit_memcall(func, bridge, 0);
-                } else if let Some(&gidx) = self.emitter.imported_var_globals.get(&mod_key) {
+                if let Some(&gidx) = self.emitter.imported_var_globals.get(&mod_key) {
                     func.instruction(&Instruction::GlobalGet(gidx));
                 } else if let Some(&func_idx) = self
                     .emitter

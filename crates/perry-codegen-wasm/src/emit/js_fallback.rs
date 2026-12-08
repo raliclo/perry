@@ -1366,6 +1366,16 @@ impl WasmModuleEmitter {
                     format!("({})", parts.join(", "))
                 }
             }
+            // The path bridge first: a `node:path` namespace import is also an ordinary one
+            // (see the WASM arm in `emit/expr/classes.rs`).
+            Expr::ExternFuncRef { name, .. }
+                if self
+                    .path_namespace_imports
+                    .contains_key(&(self.current_mod_idx, name.clone())) =>
+            {
+                let bridge = self.path_namespace_imports[&(self.current_mod_idx, name.clone())];
+                self.emit_js_bridge_call(bridge, &[], locals)
+            }
             Expr::ExternFuncRef { name, .. } if self.namespace_import(name).is_some() => self
                 .js_namespace_value(name)
                 .unwrap_or_else(|| "u64ToF64(TAG_UNDEFINED)".to_string()),
@@ -1377,9 +1387,7 @@ impl WasmModuleEmitter {
                 // population below). Reading the global returns the i64 NaN-box
                 // bits matching the source module's let slot.
                 let mod_key = (self.current_mod_idx, name.clone());
-                if let Some(&bridge) = self.path_namespace_imports.get(&mod_key) {
-                    self.emit_js_bridge_call(bridge, &[], locals)
-                } else if let Some(&gidx) = self.imported_var_globals.get(&mod_key) {
+                if let Some(&gidx) = self.imported_var_globals.get(&mod_key) {
                     format!(
                         "u64ToF64(wasmInstance.exports.__wasm_global_{}.value)",
                         gidx

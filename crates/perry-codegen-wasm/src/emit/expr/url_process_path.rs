@@ -426,7 +426,8 @@ pub(in crate::emit) fn path_namespace_bridge(module_name: &str) -> Option<&'stat
         .map(|i| u8::from_str_radix(hex.get(i..i + 2)?, 16).ok())
         .collect::<Option<Vec<u8>>>()?;
     match std::str::from_utf8(&bytes).ok()? {
-        "path" | "path/posix" => Some("path_namespace"),
+        "path" => Some("path_namespace"),
+        "path/posix" => Some("path_posix_namespace"),
         "path/win32" => Some("path_win32_namespace"),
         _ => None,
     }

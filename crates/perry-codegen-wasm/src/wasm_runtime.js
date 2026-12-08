@@ -3986,7 +3986,9 @@ function __esmNamespace(module) {
     setPrototypeOf: (target, proto) => proto === null,
   });
 }
-const __nodePathNamespaces = { posix: undefined, win32: undefined };
+// One namespace per module id: `node:path` and `node:path/posix` share their default
+// export but are two namespaces, as in Node.
+const __nodePathNamespaces = { path: undefined, posix: undefined, win32: undefined };
 
 // The bridge tables have no prototype: mem_call indexes them by a call site's method name,
 // and `o.isPrototypeOf(x)` must fall through to __classDispatch, not find Object.prototype's.
@@ -5255,7 +5257,8 @@ const __memDispatch = {
     return name === 'default' ? exports : exports[name];
   },
   // `import * as path` observed as an object: Node's ESM namespace view, created once.
-  path_namespace: () => (__nodePathNamespaces.posix ??= __esmNamespace(__nodePath)),
+  path_namespace: () => (__nodePathNamespaces.path ??= __esmNamespace(__nodePath)),
+  path_posix_namespace: () => (__nodePathNamespaces.posix ??= __esmNamespace(__nodePath)),
   path_win32_namespace: () => (__nodePathNamespaces.win32 ??= __esmNamespace(__nodePath.win32)),
   path_sep: () => __nodePath.sep,
   path_delimiter: () => __nodePath.delimiter,

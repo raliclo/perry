@@ -203,3 +203,57 @@ console.log([Reflect.set(ns, "sep", "!"), ns.sep, Reflect.deleteProperty(ns, "se
         )
     );
 }
+
+// The driver compiles `import * as path from "node:path"` through a module named
+// `native-esm-<hex of the specifier>.ts` that re-exports the builtin; these programs
+// import such modules as the driver would, with a few of the builtin's exports.
+fn run_through_native_esm_modules(entry: &str) -> String {
+    let reexport = "import __perry_default from \"node:path\";\nexport default __perry_default;\n\
+                    import { basename, join, sep } from \"node:path\";\nexport { basename, join, sep };\n";
+    let posix = reexport.replace("\"node:path\"", "\"node:path/posix\"");
+    super::run_web_modules(&[
+        ("native-esm-70617468.ts", reexport),
+        ("native-esm-706174682f706f736978.ts", posix.as_str()),
+        ("main", entry),
+    ])
+}
+
+// A namespace import of `node:path` used as an object is Node's namespace, in a
+// synchronous and in an async body (#15325 review). Expected output is Node's.
+#[test]
+fn path_namespace_import_is_node_namespace() {
+    assert_eq!(
+        run_through_native_esm_modules(
+            r#"
+import * as path from "./native-esm-70617468";
+const view = (ns: any) => [JSON.stringify(Object.getOwnPropertyDescriptor(ns, "sep")),
+  Object.keys(ns).slice(0, 4).join(","), Reflect.set(ns, "sep", "!"), ns.sep].join("|");
+console.log(view(path));
+async function inAsync(): Promise<string> { return view(path); }
+inAsync().then((v) => console.log("async " + v));
+"#
+        ),
+        concat!(
+            r#"{"value":"/","writable":true,"enumerable":true,"configurable":false}|_makeLong,basename,default,delimiter|false|/"#,
+            "\n",
+            r#"async {"value":"/","writable":true,"enumerable":true,"configurable":false}|_makeLong,basename,default,delimiter|false|/"#
+        )
+    );
+}
+
+// `node:path` and `node:path/posix` are two namespaces over one default export, as in
+// Node (#15325 review).
+#[test]
+fn path_and_path_posix_are_two_namespaces() {
+    assert_eq!(
+        run_through_native_esm_modules(
+            r#"
+import * as path from "./native-esm-70617468";
+import * as posix from "./native-esm-706174682f706f736978";
+const a: any = path, b: any = posix;
+console.log([a === b, a.default === b.default, a === path].join("|"));
+"#
+        ),
+        "false|true|true"
+    );
+}
