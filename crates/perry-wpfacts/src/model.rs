@@ -3344,10 +3344,10 @@ pub struct Model {
     /// Calls the solver makes through a bound value's target (`call_bound`,
     /// `construct`): a bound target reached by one of them goes through
     /// that bound value's one merged call (`Model::bound_merged`).
+    pub bound_synth: crate::pts::FxHashSet<CallId>,
     /// `NewPromiseCapability(C)` calls from `Promise.*` statics
     /// (`builtins::namespace_calls::statics::promise_capability_this`).
     pub promise_cap_calls: crate::pts::FxHashSet<CallId>,
-    pub bound_synth: crate::pts::FxHashSet<CallId>,
     /// MATHB1B: the generic-arm call of a namespace pair
     /// `NamespacePatched(N) ? N.m(…) : <intrinsic>` and the member (N, m)
     /// it names (`Gen::namespace_pair`). The pair's intrinsic arm is walked
