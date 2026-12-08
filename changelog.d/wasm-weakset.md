@@ -1,0 +1,1 @@
+- `--target web`: `new WeakSet(...)` builds a host `WeakSet`, so `add`, `has` and `delete` work, instead of a plain object (#15249).
