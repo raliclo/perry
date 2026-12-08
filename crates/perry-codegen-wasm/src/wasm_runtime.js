@@ -2632,7 +2632,7 @@ const __memDispatch = {
     return rest;
   },
   object_has_property: (obj, key) => {
-    if (!__holdsProperties(obj)) return 0;
+    if (!__holdsProperties(obj)) return '' in obj;
     return (__hostKey(key) in obj) ? 1 : 0;
   },
   object_coerce: (v) => Object(v),

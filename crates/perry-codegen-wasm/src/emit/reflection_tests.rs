@@ -227,3 +227,25 @@ console.log(Reflect.get(f, "captures"), Reflect.get(f, "funcIdx"), Reflect.get((
         "9 true undefined 1"
     );
 }
+
+// `key in primitive` throws TypeError before converting `key` (#15264).
+#[test]
+fn in_operator_on_primitive_throws_type_error() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const out: string[] = [];
+for (const prim of ["ab", 1, true, null, undefined, Symbol("s")] as any[]) {
+  try {
+    out.push(String("length" in prim));
+  } catch (e: any) {
+    out.push(e.name);
+  }
+}
+console.log(out.join(","));
+console.log("a" in { a: 1 }, "b" in { a: 1 }, "length" in [1]);
+"#
+        ),
+        "TypeError,TypeError,TypeError,TypeError,TypeError,TypeError\ntrue false true"
+    );
+}
