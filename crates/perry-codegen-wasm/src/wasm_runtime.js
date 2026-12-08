@@ -1904,11 +1904,19 @@ function __linkClassParent(className, ctor) {
   if (parent) Object.setPrototypeOf(ctor, parent);
 }
 
-// The class value that stands for `parent`, a class table entry; undefined for a built-in.
+// The class value that stands for `parent`, a class table entry: a user class's
+// constructor or a host built-in constructor on globalThis.
 function __classParentRef(parent) {
-  return parent && __hasOwn(classCtorSlotTable, parent)
-    ? __classRef(parent, classCtorSlotTable[parent])
-    : undefined;
+  if (!parent) return undefined;
+  if (__hasOwn(classCtorSlotTable, parent)) return __classRef(parent, classCtorSlotTable[parent]);
+  const host = globalThis[parent];
+  return typeof host === 'function' ? host : undefined;
+}
+function __hostBaseOf(className) {
+  for (let c = classParentTable[className]; c; c = classParentTable[c]) {
+    if (!__hasOwn(classCtorSlotTable, c) && typeof globalThis[c] === 'function') return c;
+  }
+  return undefined;
 }
 function __isComputedKeySlot(key) {
   return key.startsWith('__perry_computed_field_key_');
@@ -1938,14 +1946,15 @@ function __linkHostBase(className, base) {
 // host_super_init, error_super_init).
 function __classCtor(className, ctorIdx, caps, base, init = 0) {
   const evaluated = caps !== undefined;
+  const hostBase = typeof base === 'string' ? base : __hostBaseOf(className);
   const ctor = function (...args) {
     if (new.target === undefined) {
       throw new TypeError(`Class constructor ${className} cannot be invoked without 'new'`);
     }
-    const self = typeof base === 'string'
-      ? Object.setPrototypeOf(Reflect.construct(globalThis[base], []), proto)
+    const self = hostBase
+      ? Object.setPrototypeOf(Reflect.construct(globalThis[hostBase], []), proto)
       : __classInstance(className, evaluated ? proto : undefined);
-    if (init & 1) __memDispatch.host_super_init(self, args);
+    if ((init & 1) || (ctorIdx < 0 && hostBase && !evaluated)) __memDispatch.host_super_init(self, args);
     if (init & 2) __memDispatch.error_super_init(self, init & 4 ? args[0] : undefined);
     if (ctorIdx < 0) return self;
     const impl = wasmInstance.exports.__indirect_function_table.get(ctorIdx);
@@ -1980,7 +1989,7 @@ function __classCtor(className, ctorIdx, caps, base, init = 0) {
   // evaluation has its own, holding the class's members bound to it.
   // With a built-in parent, an evaluation's instances are the built-in's objects, whose
   // methods its prototype inherits, directly or through its declared parent classes.
-  if (typeof base === 'string') __linkHostBase(classParentTable[className], base);
+  if (hostBase) __linkHostBase(evaluated ? classParentTable[className] : className, hostBase);
   const protoBase = evaluated ? __classProtoBase(className) : undefined;
   const proto = evaluated
     ? Object.create(typeof base === 'string' && protoBase === Object.prototype ? globalThis[base].prototype : protoBase)
@@ -2983,6 +2992,7 @@ const __memDispatch = {
   class_new_host: (className, ctorIdx, base) => {
     const cls = __classNoteCtorSlot(className, ctorIdx);
     __linkHostBase(cls, String(base));
+    __classRef(cls, ctorIdx | 0);
     return Object.setPrototypeOf(Reflect.construct(globalThis[String(base)], []), __classProto(cls));
   },
   // `super(...args)` into the built-in an instance from class_new_host was made from.

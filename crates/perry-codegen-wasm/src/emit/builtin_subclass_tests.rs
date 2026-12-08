@@ -165,3 +165,31 @@ console.log(new M([new Entry() as any]).get("k"));
         "1 7\n9\n7"
     );
 }
+
+// `slice`, `map`, `filter`, and `concat` on an Array subclass honour `Symbol.species`
+// and return instances of the subclass (#15135).
+#[test]
+fn array_subclass_slice_map_filter_return_subclass() {
+    assert_eq!(
+        run_web_source(
+            r#"
+class A extends Array<number> {}
+const a = A.from([1, 2, 3]) as A;
+const sl = a.slice(1);
+const mp = a.map((x) => x * 2);
+const fl = a.filter((x) => x > 1);
+console.log([sl instanceof A, mp instanceof A, fl instanceof A, sl.join(","), mp.join(","), fl.join(",")].join("|"));
+
+const b = new A(10, 20, 30);
+console.log([b.slice(1) instanceof A, b.map((x) => x + 1) instanceof A, b.filter((x) => x > 15) instanceof A].join("|"));
+
+class PlainSpecies extends Array<number> {
+  static get [Symbol.species]() { return Array; }
+}
+const p = new PlainSpecies(1, 2, 3);
+console.log([p instanceof PlainSpecies, p.slice(1) instanceof PlainSpecies, Array.isArray(p.slice(1))].join("|"));
+"#
+        ),
+        "true|true|true|2,3|2,4,6|2,3\ntrue|true|true\ntrue|false|true"
+    );
+}
