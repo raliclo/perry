@@ -2343,8 +2343,10 @@ const __nodePath = (() => {
     } else if (typeof value === 'function') {
       received = ` Received function ${value.name}`;
     } else if (typeof value === 'object') {
-      received = value.constructor?.name ?
-        ` Received an instance of ${value.constructor.name}` : ' Received [Object: null prototype]';
+      // Node reads `constructor` once and names it only when its name is a nonempty string.
+      const name = value.constructor?.name;
+      received = typeof name === 'string' && name !== '' ?
+        ` Received an instance of ${name}` : ' Received [Object: null prototype]';
     } else {
       let shown = typeof value === 'bigint' ? `${value}n` : String(value);
       if (shown.length > 28) shown = `${shown.slice(0, 25)}...`;

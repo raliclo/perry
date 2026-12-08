@@ -329,3 +329,20 @@ console.log([
         "true|false|true|false|false|true|false|true|false|true|false|true|false|true|false|false|true|false|false|true"
     );
 }
+
+// The ERR_INVALID_ARG_TYPE message reads the argument's `constructor` once (#15325
+// review). Expected output is Node's.
+#[test]
+fn invalid_path_argument_reads_constructor_once() {
+    assert_eq!(
+        run_web_source(
+            r#"
+import * as path from "path";
+let reads = 0;
+const odd: any = { get constructor() { reads++; if (reads > 1) throw new Error("second read"); return { name: "Example" }; } };
+try { path.normalize(odd); } catch (e: any) { console.log(e.code + " " + e.message + " " + reads); }
+"#
+        ),
+        "ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string. Received an instance of Example 1"
+    );
+}
