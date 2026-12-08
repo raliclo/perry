@@ -227,3 +227,53 @@ console.log(Reflect.get(f, "captures"), Reflect.get(f, "funcIdx"), Reflect.get((
         "9 true undefined 1"
     );
 }
+
+// `Object.freeze`, `Object.seal`, `Object.preventExtensions` and their predicates work on
+// plain objects, class statics, collections and primitives, in sync and async bodies (#15113).
+#[test]
+fn object_freeze_seal_prevent_extensions_and_predicates() {
+    assert_eq!(
+        run_web_source(
+            r#"
+class A { static x = 1; }
+const retA = Object.freeze(A);
+A.x = 99;
+(A as any).y = 2;
+console.log([retA === A, Object.isFrozen(A), Object.isSealed(A), Object.isExtensible(A), A.x, "y" in A].join(","));
+
+const o: any = { a: 1 };
+Object.freeze(o);
+o.a = 2;
+o.b = 3;
+console.log([Object.isFrozen(o), Object.isSealed(o), Object.isExtensible(o), o.a, "b" in o].join(","));
+
+const s: any = { a: 1 };
+Object.seal(s);
+s.a = 2;
+s.b = 3;
+delete s.a;
+console.log([Object.isFrozen(s), Object.isSealed(s), Object.isExtensible(s), s.a, "b" in s].join(","));
+
+const p: any = { a: 1 };
+Object.preventExtensions(p);
+p.b = 2;
+console.log([Object.isFrozen(p), Object.isSealed(p), Object.isExtensible(p), "b" in p].join(","));
+
+console.log([Object.freeze(42), Object.isFrozen(42), Object.isSealed(null), Object.isExtensible("x")].join(","));
+
+const fs = Object.freeze(new Set<number>([7, 8]));
+let vals = "";
+for (const v of fs) vals += v;
+console.log(vals + "," + Object.isFrozen(fs));
+
+async function inAsync() {
+  const k: any = { v: 1 };
+  Object.freeze(k);
+  return [Object.isFrozen(k), Object.isSealed(k), Object.isExtensible(k)].join(",");
+}
+inAsync().then((v) => console.log("async " + v));
+"#
+        ),
+        "true,true,true,false,1,false\ntrue,true,false,1,false\nfalse,true,false,2,false\nfalse,false,false,false\n42,true,true,false\n78,true\nasync true,true,false"
+    );
+}

@@ -18,6 +18,12 @@ pub(in crate::emit) fn reflection_bridge(expr: &Expr) -> Option<(&'static str, V
         Expr::ObjectGetOwnPropertyNames(obj) => ("object_get_own_property_names", vec![obj]),
         Expr::ObjectGetOwnPropertySymbols(obj) => ("object_get_own_property_symbols", vec![obj]),
         Expr::ObjectHasOwn(obj, key) => ("object_has_own", vec![obj, key]),
+        Expr::ObjectFreeze(obj) => ("object_freeze", vec![obj]),
+        Expr::ObjectSeal(obj) => ("object_seal", vec![obj]),
+        Expr::ObjectPreventExtensions(obj) => ("object_prevent_extensions", vec![obj]),
+        Expr::ObjectIsFrozen(obj) => ("object_is_frozen", vec![obj]),
+        Expr::ObjectIsSealed(obj) => ("object_is_sealed", vec![obj]),
+        Expr::ObjectIsExtensible(obj) => ("object_is_extensible", vec![obj]),
         Expr::ReflectHas { target, key } => ("reflect_has", vec![target, key]),
         Expr::ReflectOwnKeys(target) => ("reflect_own_keys", vec![target]),
         Expr::ReflectGetOwnPropertyDescriptor { target, key } => {

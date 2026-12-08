@@ -2582,6 +2582,12 @@ const __memDispatch = {
   },
   reflect_is_extensible: (obj) => Reflect.isExtensible(obj),
   reflect_prevent_extensions: (obj) => Reflect.preventExtensions(obj),
+  object_freeze: (obj) => Object.freeze(obj),
+  object_seal: (obj) => Object.seal(obj),
+  object_prevent_extensions: (obj) => Object.preventExtensions(obj),
+  object_is_frozen: (obj) => Object.isFrozen(obj),
+  object_is_sealed: (obj) => Object.isSealed(obj),
+  object_is_extensible: (obj) => Object.isExtensible(obj),
   reflect_set_prototype_of: (obj, proto) => Reflect.setPrototypeOf(obj, proto),
   reflect_get_own_property_descriptor: (obj, key) => __holdsProperties(obj)
     ? __memDispatch.object_get_own_property_descriptor(obj, key)
