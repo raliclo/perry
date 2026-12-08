@@ -1057,9 +1057,9 @@ pub extern "C" fn js_error_new_kind_with_options_from_value(
 }
 
 /// #2838/#2836: full `new AggregateError(errors, message?, options?)`
-/// constructor. Consumes the `errors` iterable synchronously (throwing
-/// `TypeError` when it is omitted or non-iterable), stores `.message`, and
-/// applies the `{ cause }` option from `options` if present.
+/// constructor. Stores `.message`, applies the `{ cause }` option from
+/// `options` if present, then consumes the `errors` iterable synchronously
+/// (throwing `TypeError` when it is omitted or non-iterable).
 ///
 /// `errors`, `message` and `options` all arrive as raw NaN-boxed values. The
 /// iterable must not be pre-coerced to an array pointer — Sets / strings /
@@ -1084,17 +1084,25 @@ pub extern "C" fn js_aggregateerror_new_full(
     // or a bare `.next` field, and returns `Err(_)` for non-iterables
     // (`undefined`, numbers, plain objects) — exactly the AggregateError
     // contract.
-    let arr = match crate::promise::combinators::combinator_iterable_to_array(errors) {
+    let errors_h = scope.root_nanbox_f64(errors);
+    // ECMA-262 20.5.7.1.1 order: the error and its message (ToString), then
+    // InstallErrorCause, and only then IterableToList(errors), so a `cause`
+    // getter runs before an iterator getter, as in Node.
+    let err = js_error_new_kind_from_value(ERROR_KIND_AGGREGATE_ERROR, message_h.get_nanbox_f64());
+    let err_h = scope.root_raw_mut_ptr(err);
+    unsafe {
+        let options = options_h.get_nanbox_f64();
+        err_h.with_mut_ptr(|err| apply_cause_from_options(err, options));
+    }
+    let arr = match crate::promise::combinators::combinator_iterable_to_array(
+        errors_h.get_nanbox_f64(),
+    ) {
         Ok(arr) => arr,
         Err(_) => throw_not_iterable_type_error(),
     };
     let arr_h = scope.root_raw_mut_ptr(arr);
-    let err = js_error_new_kind_from_value(ERROR_KIND_AGGREGATE_ERROR, message_h.get_nanbox_f64());
-    let err_h = scope.root_raw_mut_ptr(err);
     unsafe {
         err_h.with_mut_ptr(|err| arr_h.with_mut_ptr(|arr| error_set_errors(err, arr)));
-        let options = options_h.get_nanbox_f64();
-        err_h.with_mut_ptr(|err| apply_cause_from_options(err, options));
     }
     err_h.with_mut_ptr(|err| err)
 }
