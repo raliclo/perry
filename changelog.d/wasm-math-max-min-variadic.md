@@ -1,0 +1,1 @@
+- `--target web`: `Math.max` and `Math.min` with three or more arguments evaluate every argument before converting any of them to a number (#15240).
