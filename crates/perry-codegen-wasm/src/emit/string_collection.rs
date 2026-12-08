@@ -252,6 +252,7 @@ impl WasmModuleEmitter {
             "json_stringify",
             "map_new",
             "WeakMap",
+            "WeakSet",
             "ArrayBuffer",
             "DataView",
             "weakref_new",

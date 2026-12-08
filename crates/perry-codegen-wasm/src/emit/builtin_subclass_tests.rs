@@ -165,3 +165,22 @@ console.log(new M([new Entry() as any]).get("k"));
         "1 7\n9\n7"
     );
 }
+
+// A bare `new WeakSet(...)` constructs the host WeakSet rather than a plain object (#15249).
+#[test]
+fn bare_weakset_constructs_host_weakset() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const k = {};
+const k2 = {};
+const ws = new WeakSet([k]);
+ws.add(k2);
+console.log(ws instanceof WeakSet, ws.has(k), ws.has(k2), ws.delete(k), ws.has(k));
+const empty = new WeakSet();
+console.log(empty instanceof WeakSet, empty.has(k));
+"#
+        ),
+        "true true true true false\ntrue false"
+    );
+}

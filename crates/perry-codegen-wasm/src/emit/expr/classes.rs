@@ -266,8 +266,10 @@ impl<'a> FuncEmitCtx<'a> {
                     // The host's WeakMap, constructed as a bare `new Map` is (see new_dynamic),
                     // its ArrayBuffer and DataView, and a typed array over a buffer
                     // (`new Int32Array(buffer, offset, length)`).
-                    name if (matches!(name, "WeakMap" | "ArrayBuffer" | "DataView")
-                        || perry_hir::ir::typed_array_kind_for_name(name).is_some())
+                    name if (matches!(
+                        name,
+                        "WeakMap" | "WeakSet" | "ArrayBuffer" | "DataView"
+                    ) || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                         && !self.emitter.user_classes.contains(name) =>
                     {
                         let callee = Expr::PropertyGet {
