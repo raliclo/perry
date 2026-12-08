@@ -1436,7 +1436,10 @@ function buildImports() {
             }
           }
         } catch (error) {
-          if (tryDepth === 0) throw error;
+          if (tryDepth === 0) {
+            __popArgFrame(base);
+            throw error;
+          }
           currentException = error;
         }
         // Write result back to same base address
@@ -1456,7 +1459,10 @@ function buildImports() {
         try {
           return fn(...args) | 0;
         } catch (error) {
-          if (tryDepth === 0) throw error;
+          if (tryDepth === 0) {
+            __popArgFrame(base);
+            throw error;
+          }
           currentException = error;
           return 0;
         }
@@ -5764,10 +5770,25 @@ function __invokeWasmCallback(fn, ...bigintArgs) {
   return __invokeConstructor(fn, 0, ...bigintArgs);
 }
 
+// WASM code pops each argument frame after its bridge call returns, so an exception that
+// leaves WASM skips the pops. A bridge that lets one out pops its own frame, and a call
+// into WASM puts the stack pointer back where it found it, keeping its caller's frames.
+function __popArgFrame(base) {
+  const sp = wasmInstance?.exports.__wasm_arg_sp;
+  if (sp) sp.value = base;
+}
+
 // `__invokeWasmCallback` of a constructor whose last `caps` arguments are its class's
 // captures.
 function __invokeConstructor(fn, caps, ...bigintArgs) {
-  const result = fn(...__padBigintArgs(fn, 0, bigintArgs, caps));
+  const entry = wasmInstance?.exports.__wasm_arg_sp?.value;
+  let result;
+  try {
+    result = fn(...__padBigintArgs(fn, 0, bigintArgs, caps));
+  } catch (error) {
+    if (entry !== undefined) __popArgFrame(entry);
+    throw error;
+  }
   __memDispatch.propagate_exception(true);
   return result;
 }

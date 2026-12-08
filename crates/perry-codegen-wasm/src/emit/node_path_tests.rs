@@ -257,3 +257,28 @@ console.log([a === b, a.default === b.default, a === path].join("|"));
         "false|true|true"
     );
 }
+
+// An exception that leaves WASM (a path argument rejected in a synchronous function an
+// async body calls) does not leave argument frames behind: after many caught failures a
+// WASM function still calls a bridge (#15325 review).
+#[test]
+fn caught_path_errors_do_not_leak_the_argument_stack() {
+    assert_eq!(
+        run_web_source(
+            r#"
+import * as path from "path";
+function bad(): string { return path.posix.join("a", 1 as any); }
+function good(): string { return path.posix.join("x", "y"); }
+async function run(): Promise<string> {
+  let caught = 0;
+  for (let i = 0; i < 6000; i++) {
+    try { bad(); } catch (e: any) { if (e.code === "ERR_INVALID_ARG_TYPE") caught++; }
+  }
+  return caught + " " + good();
+}
+run().then((v) => console.log(v));
+"#
+        ),
+        "6000 x/y"
+    );
+}

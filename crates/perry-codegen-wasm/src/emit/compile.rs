@@ -1555,6 +1555,9 @@ impl WasmModuleEmitter {
                 export_section.export(&format!("__wasm_global_{}", gidx), ExportKind::Global, gidx);
             }
         }
+        // The argument stack pointer, which the runtime puts back when an exception leaves
+        // WASM past the code that pops the frames.
+        export_section.export("__wasm_arg_sp", ExportKind::Global, self.nan_temp_global);
         // `__wasm_rest_<idx>`: the rest parameter's slot of function `idx`, which the
         // runtime reads to pack the arguments of a call through the function table.
         for (k, &idx) in self.rest_params.keys().enumerate() {
