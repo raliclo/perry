@@ -1,0 +1,1 @@
+- `--target web`: `Object.freeze`, `Object.seal`, `Object.preventExtensions`, `Object.isFrozen`, `Object.isSealed` and `Object.isExtensible` work, on plain objects, class values (a frozen class keeps its statics) and collections, instead of doing nothing and answering `undefined` (#15113).
