@@ -198,3 +198,27 @@ fn an_unobserved_getter_stays_inactive_beside_a_redefined_index() {
         "an index read does not activate every getter"
     );
 }
+
+#[test]
+fn collection_constructor_reaches_subclass_adder_override() {
+    let src = "function markSet() { return 0; }\n\
+function markAdd() { return 0; }\n\
+class MyMap extends Map<any, any> {\n\
+  set(k: any, v: any) { markSet(); return super.set(k, v); }\n\
+}\n\
+class MySet extends Set<any> {\n\
+  add(v: any) { markAdd(); return super.add(v); }\n\
+}\n\
+new MyMap([[\"a\", 1]]);\n\
+new MySet([1]);\n";
+    let pf = facts(src);
+    assert!(pf.body_reach.complete);
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markSet"))),
+        "Map constructor calls MyMap.prototype.set"
+    );
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markAdd"))),
+        "Set constructor calls MySet.prototype.add"
+    );
+}
