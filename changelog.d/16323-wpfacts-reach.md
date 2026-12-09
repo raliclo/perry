@@ -15,12 +15,15 @@
     with its own `next`, #15069). The global `Iterator` is a modeled namespace
     whose `prototype` is `%IteratorPrototype%`, and a helper on a non-builtin
     receiver runs GetIteratorDirect (ECMA-262 27.1.4): it reads and calls the
-    receiver's `next` and feeds the values to the helper. With dead-body
-    removal on, those bodies were compiled to a trap and the program died with
-    SIGTRAP.
+    receiver's `next` and feeds the values to the helper. `take` / `drop`
+    convert their limit with ToNumber, so a limit object's `valueOf` is
+    reached. With dead-body removal on, those bodies were compiled to a trap
+    and the program died with SIGTRAP.
   - a Promise static called with a program constructor as `this`
     (`Promise.resolve.call(C, 1)`, `Promise.all.call(Z, [])`) now reaches that
-    constructor and the resolve/reject functions it is handed. ECMA-262
+    constructor and the resolve/reject functions it is handed; the reject
+    function receives the rejection reason, and the static returns the object
+    the constructor made, so its methods are reached. ECMA-262
     27.2.1.5 NewPromiseCapability(C) runs `new C(executor)` for whatever
     constructor `this` is; the facts modeled every such call as if `this` were
     %Promise%, so with dead-body removal on the constructor body was a trap
