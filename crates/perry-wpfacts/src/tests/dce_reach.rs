@@ -536,3 +536,28 @@ make(B);\n";
         );
     }
 }
+
+/// A class whose evaluated `extends` may be `Promise` or a program class
+/// still constructs through the program class for a Promise static.
+#[test]
+fn promise_static_with_a_mixed_parent_subclass_runs_the_program_parent() {
+    let src = "function markCtor() { return 0; }\n\
+function markRes() { return 0; }\n\
+class C {\n\
+  constructor(ex: any) { markCtor(); ex(() => { markRes(); }, () => {}); }\n\
+}\n\
+const Base: any = Math.random() > 2 ? Promise : C;\n\
+class D extends Base {}\n\
+Promise.resolve.call(D, 1);\n\
+console.log(\"ok\");\n";
+    let pf = facts(src);
+    assert!(pf.body_reach.complete);
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markCtor"))),
+        "C's constructor runs"
+    );
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markRes"))),
+        "the capability resolve callback runs"
+    );
+}

@@ -1475,10 +1475,16 @@ impl Model {
                         .native_parent
                         .as_ref()
                         .is_some_and(|(_, name)| name == "Promise")
+                        // An evaluated `extends` whose only value is
+                        // `Promise`: a set that also holds a program class
+                        // (`extends (c ? Promise : C)`) runs its constructor.
                         || self.tmpls[tm as usize].parent_value.is_some_and(|(pv, _)| {
-                            self.tok_index
-                                .get(&TokKind::Builtin(BuiltinNs::Promise))
-                                .is_some_and(|&pt| self.nodes[pv as usize].pts.contains_tok(pt))
+                            let pts = &self.nodes[pv as usize].pts;
+                            pts.len() == 1
+                                && self
+                                    .tok_index
+                                    .get(&TokKind::Builtin(BuiltinNs::Promise))
+                                    .is_some_and(|&pt| pts.contains_tok(pt))
                         })) => {}
             TokKind::ClassObj(_) | TokKind::Func(_, _) => self.construct(call, t),
             TokKind::Bound(b) => {
