@@ -1,0 +1,1 @@
+- `--target web`: a class extending a built-in (`class H extends Array`) inherits the built-in's statics, so `H.isArray` and `H.from` are functions and `Object.getPrototypeOf(H) === Array` (#15119).
