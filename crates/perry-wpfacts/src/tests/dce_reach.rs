@@ -446,3 +446,55 @@ console.log(JSON.stringify(P.drop.call(plain(3), { valueOf() { return markDrop()
         "drop's limit valueOf runs"
     );
 }
+
+/// NewPromiseCapability(C) (ECMA-262 27.2.1.5) returns what `new C(executor)`
+/// made, and a Promise static returns that capability's promise: reads on
+/// the result reach C's methods.
+#[test]
+fn promise_static_with_a_program_constructor_returns_what_it_constructs() {
+    let src = "function markResolve() { return 0; }\n\
+function markAll() { return 0; }\n\
+class C {\n\
+  constructor(ex: any) { ex(() => {}, () => {}); }\n\
+  runResolve() { markResolve(); }\n\
+  runAll() { markAll(); }\n\
+}\n\
+const a: any = Promise.resolve.call(C, 1);\n\
+a.runResolve();\n\
+const b: any = Promise.all.call(C, []);\n\
+b.runAll();\n";
+    let pf = facts(src);
+    assert!(pf.body_reach.complete);
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markResolve"))),
+        "Promise.resolve.call(C) returns C's instance"
+    );
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markAll"))),
+        "Promise.all.call(C) returns C's instance"
+    );
+}
+
+/// `Promise.reject.call(C, r)` calls the capability's reject function with
+/// `r` (ECMA-262 27.2.4.6 step 3); a combinator rejects its capability with
+/// an item's reason (27.2.4.1.2 / 27.2.4.5.1).
+#[test]
+fn promise_static_rejection_reason_reaches_the_capability_reject_callback() {
+    let src = "function markReject() { return 0; }\n\
+function markRace() { return 0; }\n\
+class C {\n\
+  constructor(ex: any) { ex(() => {}, (e: any) => { e.run(); }); }\n\
+}\n\
+Promise.reject.call(C, { run() { markReject(); } });\n\
+Promise.race.call(C, [Promise.reject({ run() { markRace(); } })]);\n";
+    let pf = facts(src);
+    assert!(pf.body_reach.complete);
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markReject"))),
+        "Promise.reject.call(C, r) hands r to reject"
+    );
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markRace"))),
+        "Promise.race.call(C, ...) hands an item's reason to reject"
+    );
+}
