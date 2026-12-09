@@ -146,6 +146,14 @@
       "support_files": []
     },
     {
+      "path": "crates/perry-runtime/src/object/buffer_dispatch.rs",
+      "function": "secret_key_equals",
+      "body_sha256": "421861bd384d4a355ea2fb3223934bc4ea6e4cfa24cab96dafa1461f65633448",
+      "claim": "Reviewed 2026-12-10 (introduced by ed971e033c, #16342): the STRING_TAG test only asks whether the argument is an asymmetric KeyObject, whose value is a heap string registered by address in ASYMMETRIC_KEY_REGISTRY (asymmetric_key_meta). An inline string has no address and is never registered, so it takes the same branch as every other value that is not a KeyObject and throws ERR_INVALID_ARG_TYPE, as Node's keyObject.equals does for a string.",
+      "rule": "heap-tag-only",
+      "support_files": []
+    },
+    {
       "path": "crates/perry-runtime/src/object/builtin_proto_entries.rs",
       "function": "heap_string",
       "body_sha256": "a6a9d5a7156c619ccc825bf4a5676cdcd852797033f5bee3c99adc7a389d4d5c",
