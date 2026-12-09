@@ -1134,6 +1134,7 @@ mod tests {
             ("cluster", &["addListener", "on", "worker"][..]),
             ("stream", &["from", "fromWeb", "prototype", "toWeb"][..]),
             ("punycode.ucs2", &["decode", "encode"][..]),
+            ("wasi", &["wasiImport"][..]),
         ] {
             for name in names {
                 assert!(
