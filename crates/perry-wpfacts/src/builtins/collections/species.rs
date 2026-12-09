@@ -149,19 +149,47 @@ pub(super) fn promise_species(m: &mut Model, t: Tok, call: CallId, executor: Tok
 /// handler's result, the receiver's value passed through, or for `finally`
 /// what `then_finally` gives), reject with a rejection reason (THROWN).
 /// One executor per capability (its `settled` node).
-pub(super) fn capability_executor(m: &mut Model, by: CallId, settled: NodeId) -> Tok {
+pub(in crate::builtins) fn capability_executor(m: &mut Model, by: CallId, settled: NodeId) -> Tok {
     if let Some(&t) = m.executors.get(&settled) {
         return t;
     }
+    let caught = m.caught;
+    capability_executor_in(m, by, settled, caught, settled)
+}
+
+/// `capability_executor` whose reject is also called with `reason`, the
+/// rejection the caller settles the capability with (a Promise static's
+/// `Promise.reject` argument or a combinator item's reason, ECMA-262
+/// 27.2.4.6 step 3, 27.2.4.1.2). The executor is fresh, keyed by its own
+/// rejection node.
+pub(in crate::builtins) fn capability_executor_rejecting(
+    m: &mut Model,
+    by: CallId,
+    settled: NodeId,
+    reason: NodeId,
+) -> Tok {
+    let rejected = m.node_l("capability-rejection");
+    let caught = m.caught;
+    m.edge(caught, rejected);
+    m.edge(reason, rejected);
+    capability_executor_in(m, by, settled, rejected, rejected)
+}
+
+fn capability_executor_in(
+    m: &mut Model,
+    by: CallId,
+    settled: NodeId,
+    rejected: NodeId,
+    key: NodeId,
+) -> Tok {
     let res = m.node_l("capability-resolve");
     let rej = m.node_l("capability-reject");
     let (tok, _, ret) = synthetic_fn(m, "<capability executor>", vec![res, rej]);
     m.add_prim(ret, prim::UNDEF);
-    m.executors.insert(settled, tok);
+    m.executors.insert(key, tok);
     let thrown = m.thrown;
     let _ = cb_call_in(m, by, res, ThisArg::Undef, vec![settled], thrown);
-    let caught = m.caught;
-    let _ = cb_call_in(m, by, rej, ThisArg::Undef, vec![caught], thrown);
+    let _ = cb_call_in(m, by, rej, ThisArg::Undef, vec![rejected], thrown);
     tok
 }
 

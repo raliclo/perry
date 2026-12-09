@@ -235,6 +235,8 @@ pub enum BuiltinNs {
     WeakMap,
     /// `WeakSet`: as `Set`, with the members of `%WeakSet.prototype%`.
     WeakSet,
+    /// `Iterator`: the ES2025 global constructor whose `prototype` is `%IteratorPrototype%`.
+    Iterator,
     /// The program's `require` from `module.createRequire` (one per
     /// program: every CommonJS wrapper shares it). A call resolves its
     /// constant specifier ([`Model::call_lit`]): a compiled module's path
@@ -3306,6 +3308,14 @@ pub struct Model {
     /// `construct`): a bound target reached by one of them goes through
     /// that bound value's one merged call (`Model::bound_merged`).
     pub bound_synth: crate::pts::FxHashSet<CallId>,
+    /// `NewPromiseCapability(C)` calls from `Promise.*` statics
+    /// (`builtins::namespace_calls::statics::promise_capability_this`).
+    pub promise_cap_calls: crate::pts::FxHashSet<CallId>,
+    /// Class templates whose class declares an instance field (HIR
+    /// `Class::fields` not empty). Every class template has a `field_init`,
+    /// an empty one included, so that alone says nothing
+    /// (`Model::runs_field_inits`).
+    pub fielded_tmpls: crate::pts::FxHashSet<TmplId>,
     /// MATHB1B: the generic-arm call of a namespace pair
     /// `NamespacePatched(N) ? N.m(…) : <intrinsic>` and the member (N, m)
     /// it names (`Gen::namespace_pair`). The pair's intrinsic arm is walked
