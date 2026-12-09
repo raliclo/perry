@@ -498,3 +498,41 @@ Promise.race.call(C, [Promise.reject({ run() { markRace(); } })]);\n";
         "Promise.race.call(C, ...) hands an item's reason to reject"
     );
 }
+
+/// One `new C(iterable)` site builds instances of two Map subclasses with
+/// their own `set` (one implicit `super(...)` call): the Map constructor
+/// calls each instance's adder.
+#[test]
+fn collection_constructor_reaches_every_subclass_adder_through_one_super_call() {
+    let src = "function markA() { return 0; }\n\
+function markB() { return 0; }\n\
+class A extends Map<any, any> {\n\
+  set(k: any, v: any) { markA(); return super.set(k, v); }\n\
+}\n\
+class B extends Map<any, any> {\n\
+  set(k: any, v: any) { markB(); return super.set(k, v); }\n\
+}\n\
+function make(C: any): any { return new C([[\"a\", 1]]); }\n\
+make(A);\n\
+make(B);\n";
+    // The finite fallback keys made calls by the program call they descend
+    // from, so the second class's construction joins the first's.
+    let fallback = FactsConfig {
+        max_work: Some(1),
+        ..Default::default()
+    };
+    for (what, pf) in [
+        ("precise", facts(src)),
+        ("fallback", facts_with(src, fallback)),
+    ] {
+        assert!(pf.body_reach.complete, "{what}: solve completes");
+        assert!(
+            !pf.body_reach.inactive(&ident(id_of(src, "markA"))),
+            "{what}: A.prototype.set runs"
+        );
+        assert!(
+            !pf.body_reach.inactive(&ident(id_of(src, "markB"))),
+            "{what}: B.prototype.set runs"
+        );
+    }
+}
