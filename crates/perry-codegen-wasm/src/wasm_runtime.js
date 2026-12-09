@@ -4128,7 +4128,7 @@ function perry_ui_show_toast(message) {
     if (next === undefined) { perry_ui_show_toast._busy = false; return; }
     let el = perry_ui_show_toast._el;
     if (!el) {
-      el = document.createElement("div");
+      el = uiCreate("div");
       el.setAttribute("data-perry-toast", "");
       el.style.cssText =
         "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);" +
@@ -4200,9 +4200,11 @@ function uiPristineControl(el) {
   if (el.nodeName !== "INPUT") copy.innerHTML = el.innerHTML;
   return copy;
 }
-function uiRestoreReader(root, { nodes, scroll, focused, caret, range }) {
-  const pairs = new Map();
-  uiPairSnapshot(nodes, Array.from(root.childNodes), pairs);
+// `given` pairs the reader's nodes with live ones; without it they pair by position. `kept`
+// holds the live nodes that are the reader's own, adopted from the prerendered page.
+function uiRestoreReader(root, { nodes, scroll, focused, caret, range }, given, kept) {
+  const pairs = given || new Map();
+  if (!given) uiPairSnapshot(nodes, Array.from(root.childNodes), pairs);
   const entries = [];
   for (const [a, b] of pairs) {
     if (a.nodeName === "DETAILS" && a.open) b.open = true;
@@ -4210,7 +4212,9 @@ function uiRestoreReader(root, { nodes, scroll, focused, caret, range }) {
     if (!uiControls.has(a.nodeName) || a.type === "file") continue;
     const first = uiPristineControl(a);
     const prop = a.type === "checkbox" || a.type === "radio" ? "checked" : a.nodeName === "SELECT" ? "selectedIndex" : "value";
-    if (a[prop] === first[prop] || b[prop] === a[prop]) continue;
+    // A new control showing the entry has it from the program; a kept one shows it because
+    // the reader made it there, and the program has not heard of it yet.
+    if (a[prop] === first[prop] || (!(kept && kept.has(b)) && b[prop] === a[prop])) continue;
     // Unchecking a radio is the other half of checking its sibling, which fires.
     if (a.type === "radio" && !a.checked) continue;
     b[prop] = a[prop];
@@ -4226,7 +4230,7 @@ function uiRestoreReader(root, { nodes, scroll, focused, caret, range }) {
   const sameBoundary = (a) => {
     const b = pairs.get(a);
     if (!b) return false;
-    if (a.nodeType === 3) return a.data === b.data;
+    if (a.nodeType === 3) return a.data === b.data && root.contains(b);
     return a.childNodes.length === b.childNodes.length
       && Array.from(a.childNodes).every((c, i) => pairs.get(c) === b.childNodes[i]);
   };
@@ -4261,6 +4265,98 @@ function uiRestoreReader(root, { nodes, scroll, focused, caret, range }) {
   }
 }
 
+// ---------- Adopting prerendered nodes ----------
+// `perry compile --target web --prerender` runs the program once at build time, with
+// `__perryPrerender` set, and numbers every element the widget layer creates, in creation
+// order, as `data-perry-id`. At boot the same program creates the same elements in the same
+// order, so the n-th creation takes the prerendered node numbered n, when its tag is the
+// same, instead of a new one. The reader keeps those nodes, and with them what they typed,
+// checked, picked, opened, focused, selected and scrolled. When the live tree turns out to
+// differ, the commit falls back to the swap above, from a copy taken before anything changed.
+let uiCreated = 0;
+// Undefined until the first element is created; then null, or the adoption in progress.
+let uiAdopt;
+function uiCreate(tag) {
+  const n = ++uiCreated;
+  if (uiAdopt === undefined) uiAdopt = uiAdoptStart();
+  const old = uiAdopt && !uiAdopt.mismatch ? uiAdopt.byId.get(String(n)) : undefined;
+  if (old) {
+    if (old.nodeName === tag.toUpperCase()) { uiAdoptNode(uiAdopt, old); return old; }
+    uiAdopt.mismatch = true;
+  }
+  const el = document.createElement(tag);
+  if (globalThis.__perryPrerender === true) el.setAttribute("data-perry-id", n);
+  return el;
+}
+function uiAdoptStart() {
+  const root = typeof document === "undefined" ? null : document.getElementById("perry-root");
+  if (!root || !root.hasAttribute("data-perry-prerendered")) return null;
+  const byId = new Map();
+  for (const el of root.querySelectorAll("[data-perry-id]")) byId.set(el.getAttribute("data-perry-id"), el);
+  if (byId.size === 0) return null;
+  return { byId, used: new Set(), mismatch: false, ...uiCopyReader(uiReadSnapshot(root)) };
+}
+// A copy of the prerendered nodes as the reader left them, entries included, and the pairs
+// of each copied node with its original. Should the live tree differ, the swap pairs the copy
+// with it; the originals may have been changed by then.
+function uiCopyReader(r) {
+  const pairs = new Map(), copies = new Map();
+  const walk = (a, b) => {
+    copies.set(a, b); pairs.set(b, a);
+    if (uiControls.has(a.nodeName) && a.type !== "file") {
+      if (a.nodeName === "SELECT") b.selectedIndex = a.selectedIndex;
+      else { b.value = a.value; b.checked = a.checked; }
+    }
+    Array.from(a.childNodes).forEach((c, i) => walk(c, b.childNodes[i]));
+  };
+  const nodes = r.nodes.map(n => { const c = n.cloneNode(true); walk(n, c); return c; });
+  const at = n => (n ? copies.get(n) : n);
+  const scroll = new Map(Array.from(r.scroll, ([el, s]) => [copies.get(el), s]));
+  const range = r.range && [at(r.range[0]), r.range[1], at(r.range[2]), r.range[3]];
+  return { pairs, reader: { nodes, scroll, focused: at(r.focused), caret: r.caret, range } };
+}
+function uiOwnDescriptor(el, name) {
+  for (let p = Object.getPrototypeOf(el); p; p = Object.getPrototypeOf(p)) {
+    const d = Object.getOwnPropertyDescriptor(p, name);
+    if (d) return d;
+  }
+}
+// Until the commit, appending a child where it already is would move it out and back, which
+// blurs and unscrolls it, and writing the text a node already shows would replace the text
+// node a selection is in. Both are skipped on an adopted node.
+function uiAdoptNode(adopt, el) {
+  adopt.used.add(el);
+  el.appendChild = function (c) { return c.parentNode === this ? c : Object.getPrototypeOf(this).appendChild.call(this, c); };
+  const text = uiOwnDescriptor(el, "textContent");
+  Object.defineProperty(el, "textContent", {
+    configurable: true,
+    get() { return text.get.call(this); },
+    set(v) { const s = v === null || v === undefined ? "" : String(v); if (text.get.call(this) !== s) text.set.call(this, s); },
+  });
+}
+// After the entry point returns. The page is adopted only if every element under the root is
+// a prerendered one the program took, and the root holds nothing but the program's body.
+function uiAdoptCommit(root, adopt, bodyEl) {
+  uiAdopt = null;
+  for (const el of adopt.used) { delete el.appendChild; delete el.textContent; }
+  root.removeAttribute("data-perry-prerendered");
+  const all = Array.from(root.querySelectorAll("*"));
+  const whole = !adopt.mismatch && all.every(el => adopt.used.has(el))
+    && root.childNodes.length === (bodyEl ? 1 : 0) && (!bodyEl || root.firstChild === bodyEl);
+  let pairs = adopt.pairs;
+  if (!whole) {
+    for (const el of all) if (el.hasAttribute("data-perry-id") && !adopt.used.has(el)) el.remove();
+    for (const n of Array.from(root.childNodes)) if (n !== bodyEl) n.remove();
+    console.warn("perry: the prerendered page differs from the one the program built, so it was replaced");
+    // New nodes pair by position; a node the program adopted before the difference is the
+    // reader's own wherever it now is.
+    pairs = new Map();
+    uiPairSnapshot(adopt.reader.nodes, Array.from(root.childNodes), pairs);
+    for (const [copy, old] of adopt.pairs) if (adopt.used.has(old) && root.contains(old)) pairs.set(copy, old);
+  }
+  uiRestoreReader(root, adopt.reader, pairs, adopt.used);
+}
+
 function perry_ui_app_create(titleOrOpts, _width, _height) {
   let title = "Perry App", bodyH;
   if (typeof titleOrOpts === "object" && titleOrOpts !== null) {
@@ -4275,7 +4371,7 @@ function perry_ui_app_create(titleOrOpts, _width, _height) {
   root.style.width = "100%"; root.style.height = "100%";
   // A prerendered page ships its rendered DOM inside the root for crawlers and for readers
   // before the WASM boots; the live UI replaces it and takes over what the reader did to it.
-  if (root.hasAttribute("data-perry-prerendered")) {
+  if (!uiAdopt && root.hasAttribute("data-perry-prerendered")) {
     const reader = uiReadSnapshot(root);
     root.replaceChildren(); root.removeAttribute("data-perry-prerendered");
     // After the entry point returns: the tree is complete, and the events below cannot run
@@ -4283,11 +4379,14 @@ function perry_ui_app_create(titleOrOpts, _width, _height) {
     queueMicrotask(() => uiRestoreReader(root, reader));
   }
   const h = uiAlloc(root);
-  if (bodyH !== undefined) { const bodyEl = uiGet(bodyH); if (bodyEl) root.appendChild(bodyEl); }
+  const bodyEl = bodyH === undefined ? undefined : uiGet(bodyH);
+  // An adopted body is in the root already; moving it would blur and unscroll it.
+  if (bodyEl && bodyEl.parentNode !== root) root.appendChild(bodyEl);
+  if (uiAdopt) { const adopt = uiAdopt; queueMicrotask(() => uiAdoptCommit(root, adopt, bodyEl)); }
   return h;
 }
 function perry_ui_vstack_create(spacing, children) {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.display = "flex"; el.style.flexDirection = "column";
   if (spacing) el.style.gap = spacing + "px";
   // A stack starts from its content's size, as a native one does; a sibling with a
@@ -4299,7 +4398,7 @@ function perry_ui_vstack_create(spacing, children) {
   return h;
 }
 function perry_ui_hstack_create(spacing, children) {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.display = "flex"; el.style.flexDirection = "row"; el.style.alignItems = "center";
   if (spacing) el.style.gap = spacing + "px";
   el._perryStack = true;
@@ -4308,12 +4407,12 @@ function perry_ui_hstack_create(spacing, children) {
   return h;
 }
 function perry_ui_zstack_create() {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.position = "relative"; el.style.display = "flex"; el.style.flex = "1 1 0%";
   return uiAlloc(el);
 }
 function perry_ui_text_create(text, id) {
-  const el = document.createElement("span");
+  const el = uiCreate("span");
   el.textContent = (text !== undefined && text !== null) ? String(text) : "";
   const h = uiAlloc(el);
   // Issue #1392 — 2-arg `Text(content, id)` form. The state_desugar pass
@@ -4324,14 +4423,14 @@ function perry_ui_text_create(text, id) {
   return h;
 }
 function perry_ui_button_create(label, callback) {
-  const el = document.createElement("button");
+  const el = uiCreate("button");
   el.textContent = (typeof label === 'string') ? label : String(label ?? "");
   el._perryCallback = callback;
   el.addEventListener("click", () => { if (el._perryCallback !== undefined) callWasmClosure(el._perryCallback); });
   return uiAlloc(el);
 }
 function perry_ui_textfield_create(placeholder, callback) {
-  const el = document.createElement("input"); el.type = "text";
+  const el = uiCreate("input"); el.type = "text";
   el.placeholder = placeholder || "";
   el._perryCallback = callback;
   el.addEventListener("input", () => {
@@ -4340,7 +4439,7 @@ function perry_ui_textfield_create(placeholder, callback) {
   return uiAlloc(el);
 }
 function perry_ui_securefield_create(placeholder, callback) {
-  const el = document.createElement("input"); el.type = "password";
+  const el = uiCreate("input"); el.type = "password";
   el.placeholder = placeholder || "";
   el._perryCallback = callback;
   el.addEventListener("input", () => {
@@ -4349,11 +4448,11 @@ function perry_ui_securefield_create(placeholder, callback) {
   return uiAlloc(el);
 }
 function perry_ui_toggle_create(label, callback) {
-  const wrap = document.createElement("label");
+  const wrap = uiCreate("label");
   wrap.style.display = "flex"; wrap.style.alignItems = "center"; wrap.style.gap = "8px";
-  const inp = document.createElement("input"); inp.type = "checkbox";
+  const inp = uiCreate("input"); inp.type = "checkbox";
   wrap.appendChild(inp);
-  if (label) { const sp = document.createElement("span"); sp.textContent = label; wrap.appendChild(sp); }
+  if (label) { const sp = uiCreate("span"); sp.textContent = label; wrap.appendChild(sp); }
   wrap._perryCallback = callback;
   wrap._inp = inp;
   // `Toggle(label, onChange: (value: boolean) => void)`: the callback receives the
@@ -4365,7 +4464,7 @@ function perry_ui_toggle_create(label, callback) {
 }
 function perry_ui_slider_create(min, max, callback) {
   // Codegen emits 3-arg Slider(min, max, onChange); default initial=min
-  const el = document.createElement("input"); el.type = "range";
+  const el = uiCreate("input"); el.type = "range";
   el.min = min || 0; el.max = max || 100; el.value = el.min; el.step = "any";
   el._perryCallback = callback;
   el.addEventListener("input", () => {
@@ -4374,16 +4473,16 @@ function perry_ui_slider_create(min, max, callback) {
   return uiAlloc(el);
 }
 function perry_ui_scrollview_create() {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.overflow = "auto"; el.style.flex = "1 1 0%"; el.style.minHeight = "0";
   return uiAlloc(el);
 }
 function perry_ui_spacer_create() {
-  const el = document.createElement("div"); el.style.flex = "1 1 0%"; return uiAlloc(el);
+  const el = uiCreate("div"); el.style.flex = "1 1 0%"; return uiAlloc(el);
 }
-function perry_ui_divider_create() { return uiAlloc(document.createElement("hr")); }
+function perry_ui_divider_create() { return uiAlloc(uiCreate("hr")); }
 function perry_ui_progressview_create(value) {
-  const el = document.createElement("progress");
+  const el = uiCreate("progress");
   if (value !== undefined && value > 0) { el.max = 1; el.value = value; }
   return uiAlloc(el);
 }
@@ -4397,7 +4496,7 @@ function perry_ui_image_create(src, alt) {
   return perry_ui_image_create_url(src, alt);
 }
 function perry_ui_picker_create(callback) {
-  const el = document.createElement("select");
+  const el = uiCreate("select");
   el._perryCallback = callback;
   el.addEventListener("change", () => {
     if (el._perryCallback !== undefined) callWasmClosure(el._perryCallback, el.selectedIndex);
@@ -4414,7 +4513,7 @@ function __isoDate(year, month, day) {
   return String(y).padStart(4, "0") + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
 }
 function perry_ui_date_picker_create(year, month, callback) {
-  const el = document.createElement("input"); el.type = "date";
+  const el = uiCreate("input"); el.type = "date";
   el.value = __isoDate(year, month, 1);
   el._perryCallback = callback;
   el.addEventListener("change", () => {
@@ -4429,7 +4528,7 @@ function perry_ui_date_picker_get_selected_date(h) {
   const el = uiGet(h); return el ? el.value : undefined;
 }
 function perry_ui_wheel_picker_create(callback) {
-  const el = document.createElement("select");
+  const el = uiCreate("select");
   el.size = 5;
   el.className = "perry-wheel-picker";
   el.style.overflowY = "auto";
@@ -4441,16 +4540,16 @@ function perry_ui_wheel_picker_create(callback) {
   return uiAlloc(el);
 }
 function perry_ui_form_create() {
-  const el = document.createElement("fieldset");
+  const el = uiCreate("fieldset");
   el.style.display = "flex"; el.style.flexDirection = "column"; el.style.gap = "8px";
   return uiAlloc(el);
 }
 // `Section(title)` or `Section(title, children)`: the children array appends like a
 // VStack's, after the legend.
 function perry_ui_section_create(title, children) {
-  const el = document.createElement("fieldset");
+  const el = uiCreate("fieldset");
   el.style.display = "flex"; el.style.flexDirection = "column"; el.style.gap = "8px";
-  if (title) { const lg = document.createElement("legend"); lg.textContent = title; el.appendChild(lg); el._perryTitle = lg; }
+  if (title) { const lg = uiCreate("legend"); lg.textContent = title; el.appendChild(lg); el._perryTitle = lg; }
   const h = uiAlloc(el);
   if (Array.isArray(children)) { for (var i = 0; i < children.length; i++) { var c = uiGet(children[i]); if (c) el.appendChild(c); } }
   return h;
@@ -4458,8 +4557,8 @@ function perry_ui_section_create(title, children) {
 // Disclosure: a `<details>` whose `<summary>` is the title; children added with
 // widgetAddChild show when the reader expands it.
 function perry_ui_disclosure_create(title) {
-  const el = document.createElement("details");
-  const summary = document.createElement("summary");
+  const el = uiCreate("details");
+  const summary = uiCreate("summary");
   summary.textContent = title === undefined ? "" : String(title);
   el.appendChild(summary);
   el._perryTitle = summary;
@@ -4467,13 +4566,13 @@ function perry_ui_disclosure_create(title) {
   return uiAlloc(el);
 }
 function perry_ui_navigationstack_create() {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.display = "flex"; el.style.flexDirection = "column"; el.style.flex = "1 1 0%";
   el._navStack = [];
   return uiAlloc(el);
 }
 function perry_ui_canvas_create(width, height) {
-  const el = document.createElement("canvas");
+  const el = uiCreate("canvas");
   el.width = width || 300; el.height = height || 150;
   el._ctx = el.getContext("2d");
   return uiAlloc(el);
@@ -4482,7 +4581,7 @@ function perry_ui_canvas_create(width, height) {
 // renderer. The web has no HWND; bloomViewGetHwnd returns the handle id (the
 // surrogate the renderer keys off of) or 0 if unknown.
 function perry_ui_bloomview_create(width, height) {
-  const el = document.createElement("canvas");
+  const el = uiCreate("canvas");
   el.width = width || 300; el.height = height || 150;
   return uiAlloc(el);
 }
@@ -4490,7 +4589,7 @@ function perry_ui_bloomview_get_hwnd(h) {
   return uiGet(h) ? h : 0;
 }
 function perry_ui_lazyvstack_create(count, renderClosure) {
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.display = "flex"; el.style.flexDirection = "column"; el.style.overflow = "auto"; el.style.flex = "1 1 0%";
   el._renderClosure = renderClosure; el._count = count;
   for (let i = 0; i < count; i++) {
@@ -4510,14 +4609,14 @@ function perry_ui_lazyvstack_update(h, count) {
   }
 }
 function perry_ui_table_create(rowCount, colCount, renderClosure) {
-  const table = document.createElement("table");
+  const table = uiCreate("table");
   table.style.width = "100%"; table.style.borderCollapse = "collapse";
   table._renderClosure = renderClosure; table._rowCount = rowCount; table._colCount = colCount;
   table._selectedRow = -1;
-  const thead = document.createElement("thead"); table.appendChild(thead);
-  const headerRow = document.createElement("tr"); thead.appendChild(headerRow);
-  for (let c = 0; c < colCount; c++) { const th = document.createElement("th"); th.textContent = "Col " + c; headerRow.appendChild(th); }
-  const tbody = document.createElement("tbody"); table.appendChild(tbody);
+  const thead = uiCreate("thead"); table.appendChild(thead);
+  const headerRow = uiCreate("tr"); thead.appendChild(headerRow);
+  for (let c = 0; c < colCount; c++) { const th = uiCreate("th"); th.textContent = "Col " + c; headerRow.appendChild(th); }
+  const tbody = uiCreate("tbody"); table.appendChild(tbody);
   __tableRenderRows(table);
   return uiAlloc(table);
 }
@@ -4527,10 +4626,10 @@ function __tableRenderRows(table) {
   const tbody = table.querySelector("tbody");
   tbody.innerHTML = '';
   for (let r = 0; r < table._rowCount; r++) {
-    const tr = document.createElement("tr"); tr.style.cursor = "pointer";
+    const tr = uiCreate("tr"); tr.style.cursor = "pointer";
     tr.addEventListener("click", () => { table._selectedRow = r; if (table._onRowSelect) callWasmClosure(table._onRowSelect, r); });
     for (let c = 0; c < table._colCount; c++) {
-      const td = document.createElement("td"); td.style.padding = "4px 8px"; td.style.borderBottom = "1px solid #eee";
+      const td = uiCreate("td"); td.style.padding = "4px 8px"; td.style.borderBottom = "1px solid #eee";
       const cellVal = callWasmClosure(table._renderClosure, r, c);
       const cellEl = uiGet(typeof cellVal === 'number' ? cellVal : 0);
       if (cellEl) td.appendChild(cellEl); else td.textContent = String(toJsValue(cellVal) ?? "");
@@ -4554,7 +4653,7 @@ function perry_ui_table_update_row_count(h, count) {
 function perry_ui_table_set_on_row_select(h, cb) { const t = uiGet(h); if (t) t._onRowSelect = cb; }
 function perry_ui_table_get_selected_row(h) { const t = uiGet(h); return t ? t._selectedRow : -1; }
 function perry_ui_textarea_create(placeholder, callback) {
-  const el = document.createElement("textarea");
+  const el = uiCreate("textarea");
   el.placeholder = placeholder || "";
   el._perryCallback = callback;
   el.addEventListener("input", () => {
@@ -4781,7 +4880,7 @@ function perry_ui_widget_set_accessibility_label(h, text) {
 // widget; the control gets an id the page does not use when it has none.
 let labelSeq = 0;
 function perry_ui_label_create(text, field) {
-  const label = document.createElement("label");
+  const label = uiCreate("label");
   label.textContent = text === undefined ? "" : String(text);
   const f = uiGet(field);
   if (f) {
@@ -5155,7 +5254,7 @@ function perry_ui_router_on_change(callback) {
   if (callback !== undefined) routeListeners.push(callback);
 }
 function perry_ui_link_create(text, href) {
-  const a = document.createElement("a");
+  const a = uiCreate("a");
   a.textContent = text === undefined ? "" : String(text);
   // A `javascript:` href would run script on a click; native ignores it too.
   let scheme;
@@ -5181,13 +5280,13 @@ function perry_ui_link_create(text, href) {
 // ---------- Picker ----------
 function perry_ui_picker_add_item(h, title) {
   const el = uiGet(h); if (!el) return;
-  const opt = document.createElement("option"); opt.textContent = title; el.appendChild(opt);
+  const opt = uiCreate("option"); opt.textContent = title; el.appendChild(opt);
 }
 function perry_ui_picker_set_selected(h, index) { const el = uiGet(h); if (el) el.selectedIndex = index; }
 function perry_ui_picker_get_selected(h) { const el = uiGet(h); return el ? el.selectedIndex : -1; }
 function perry_ui_wheel_picker_add_item(h, title) {
   const el = uiGet(h); if (!el) return;
-  const opt = document.createElement("option");
+  const opt = uiCreate("option");
   opt.textContent = title; opt.style.scrollSnapAlign = "center"; el.appendChild(opt);
 }
 function perry_ui_wheel_picker_set_selected(h, index) { const el = uiGet(h); if (el) el.selectedIndex = index; }
@@ -5198,7 +5297,7 @@ function perry_ui_wheel_picker_get_selected(h) { const el = uiGet(h); return el 
 let radioGroupSeq = 0;
 const radioGroupRadios = (fs) => [...fs.children].map(label => label._radio).filter(Boolean);
 function perry_ui_radio_group_create(callback) {
-  const fs = document.createElement("fieldset");
+  const fs = uiCreate("fieldset");
   fs.setAttribute("role", "radiogroup");
   fs.style.display = "flex"; fs.style.flexDirection = "column"; fs.style.gap = "4px";
   fs.style.border = "none"; fs.style.padding = "0"; fs.style.margin = "0"; fs.style.minWidth = "0";
@@ -5208,15 +5307,15 @@ function perry_ui_radio_group_create(callback) {
 }
 function perry_ui_radio_group_add_item(h, title) {
   const fs = uiGet(h); if (!fs) return;
-  const label = document.createElement("label");
+  const label = uiCreate("label");
   label.style.display = "flex"; label.style.alignItems = "center"; label.style.gap = "8px";
-  const input = document.createElement("input"); input.type = "radio"; input.name = fs._radioName;
+  const input = uiCreate("input"); input.type = "radio"; input.name = fs._radioName;
   input.addEventListener("change", () => {
     if (input.checked && fs._perryCallback !== undefined) callWasmClosure(fs._perryCallback, radioGroupRadios(fs).indexOf(input));
   });
   label.appendChild(input);
   label._radio = input;
-  const text = document.createElement("span"); text.textContent = title; label.appendChild(text);
+  const text = uiCreate("span"); text.textContent = title; label.appendChild(text);
   fs.appendChild(label);
 }
 function perry_ui_radio_group_set_selected(h, index) {
@@ -5232,7 +5331,7 @@ function perry_ui_radio_group_get_selected(h) {
 // browser has no system symbol set; the app ships the SVGs it names, and a missing
 // file leaves the space empty.
 function perry_ui_image_create_symbol(name) {
-  const el = document.createElement("span");
+  const el = uiCreate("span");
   const url = `url("symbols/${encodeURIComponent(String(name ?? ""))}.svg")`;
   el.ariaHidden = "true";
   el.style.display = "inline-block";
@@ -5249,7 +5348,7 @@ function perry_ui_image_create_symbol(name) {
   return uiAlloc(el);
 }
 function perry_ui_image_create_url(url, alt) {
-  const el = document.createElement("img");
+  const el = uiCreate("img");
   el.src = url || "";
   if (alt) el.alt = alt;
   el.style.objectFit = "cover";
@@ -5277,7 +5376,7 @@ function perry_ui_image_set_tint(h, r, g, b, a) { perry_ui_set_foreground(h, r, 
 // `window.parent.postMessage(...)` directly). This is the standard
 // cross-origin message channel — both sides must opt in.
 function perry_ui_webview_create(url, _width, _height, _ephemeral) {
-  const el = document.createElement("iframe");
+  const el = uiCreate("iframe");
   el.src = url || "about:blank";
   el.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups");
   el.style.border = "0";
@@ -5432,7 +5531,7 @@ function perry_ui_canvas_fill_gradient(h, r1, g1, b1, a1, r2, g2, b2, a2, direct
 }
 
 // ---------- Menu ----------
-function perry_ui_menu_create() { const m = document.createElement("div"); m._items = []; return uiAlloc(m); }
+function perry_ui_menu_create() { const m = uiCreate("div"); m._items = []; return uiAlloc(m); }
 function perry_ui_menu_add_item(menuH, title, callback) {
   const m = uiGet(menuH); if (!m) return;
   m._items.push({ title, callback, shortcut: null });
@@ -5447,11 +5546,11 @@ function perry_ui_menu_add_submenu(menuH, title, submenuH) {
 }
 function perry_ui_menu_clear(menuH) { const m = uiGet(menuH); if (m) m._items.length = 0; }
 function perry_ui_menu_add_standard_action(menuH, title, selector, shortcut) { perry_ui_menu_add_item_with_shortcut(menuH, title, undefined, shortcut); }
-function perry_ui_menubar_create() { const bar = document.createElement("div"); bar.style.display = "flex"; bar.style.background = "#f0f0f0"; bar.style.padding = "2px 8px"; bar._menus = []; return uiAlloc(bar); }
+function perry_ui_menubar_create() { const bar = uiCreate("div"); bar.style.display = "flex"; bar.style.background = "#f0f0f0"; bar.style.padding = "2px 8px"; bar._menus = []; return uiAlloc(bar); }
 function perry_ui_menubar_add_menu(barH, title, menuH) {
   const bar = uiGet(barH); if (!bar) return;
   bar._menus.push({ title, menuH });
-  const btn = document.createElement("button");
+  const btn = uiCreate("button");
   btn.textContent = title; btn.style.border = "none"; btn.style.background = "transparent"; btn.style.padding = "4px 8px"; btn.style.cursor = "pointer";
   bar.appendChild(btn);
 }
@@ -5466,7 +5565,7 @@ function perry_ui_clipboard_write(text) { try { navigator.clipboard.writeText(te
 
 // ---------- Dialog ----------
 function perry_ui_open_file_dialog(callback) {
-  const input = document.createElement("input"); input.type = "file";
+  const input = uiCreate("input"); input.type = "file";
   input.addEventListener("change", () => { if (input.files.length) callWasmClosure(callback, input.files[0].name); });
   input.click();
 }
@@ -5478,7 +5577,7 @@ function perry_ui_open_folder_dialog(callback) { perry_ui_open_file_dialog(callb
 let fileDataInput;
 function perry_ui_open_file_dialog_data(accept, callback) {
   if (fileDataInput) fileDataInput.remove();
-  const input = fileDataInput = document.createElement("input"); input.type = "file";
+  const input = fileDataInput = uiCreate("input"); input.type = "file";
   if (accept) input.accept = String(accept);
   input.style.display = "none";
   const picked = () => {
@@ -5661,11 +5760,11 @@ function perry_ui_add_keyboard_shortcut(key, modifiers, callback) {
 
 // ---------- Sheet ----------
 function perry_ui_sheet_create(width, height, title) {
-  const overlay = document.createElement("div");
+  const overlay = uiCreate("div");
   overlay.style.cssText = "position:fixed;top:0;left:0;width:100vw;height:100vh;background:rgba(0,0,0,0.3);display:none;justify-content:center;align-items:center;z-index:1000";
-  const panel = document.createElement("div");
+  const panel = uiCreate("div");
   panel.style.cssText = `background:white;border-radius:12px;padding:16px;width:${width||400}px;max-height:${height||300}px;overflow:auto`;
-  if (title) { const t = document.createElement("h3"); t.textContent = title; panel.appendChild(t); }
+  if (title) { const t = uiCreate("h3"); t.textContent = title; panel.appendChild(t); }
   overlay.appendChild(panel); document.body.appendChild(overlay);
   overlay._panel = panel;
   return uiAlloc(overlay);
@@ -5675,13 +5774,13 @@ function perry_ui_sheet_dismiss(sheetH) { const el = uiGet(sheetH); if (el) el.s
 
 // ---------- Toolbar ----------
 function perry_ui_toolbar_create() {
-  const bar = document.createElement("div");
+  const bar = uiCreate("div");
   bar.style.cssText = "display:flex;gap:8px;padding:4px 8px;background:#f5f5f5;border-bottom:1px solid #ddd";
   return uiAlloc(bar);
 }
 function perry_ui_toolbar_add_item(toolbarH, label, icon, callback) {
   const bar = uiGet(toolbarH); if (!bar) return;
-  const btn = document.createElement("button"); btn.textContent = label || icon || "";
+  const btn = uiCreate("button"); btn.textContent = label || icon || "";
   btn.style.cssText = "border:none;background:transparent;padding:4px 8px;cursor:pointer";
   btn.addEventListener("click", () => callWasmClosure(callback));
   bar.appendChild(btn);
@@ -5693,13 +5792,13 @@ function perry_ui_toolbar_attach(toolbarH) {
 
 // ---------- Window ----------
 function perry_ui_window_create(title, width, height) {
-  const win = document.createElement("div");
+  const win = uiCreate("div");
   win.style.cssText = `position:fixed;top:50px;left:50px;width:${width||400}px;height:${height||300}px;background:white;border:1px solid #ccc;border-radius:8px;box-shadow:0 4px 16px rgba(0,0,0,0.2);overflow:hidden;display:flex;flex-direction:column;z-index:999`;
-  const titleBar = document.createElement("div");
+  const titleBar = uiCreate("div");
   titleBar.style.cssText = "padding:8px 12px;background:#f0f0f0;border-bottom:1px solid #ddd;cursor:move;font-weight:600;font-size:13px";
   titleBar.textContent = title || "";
   win.appendChild(titleBar);
-  const body = document.createElement("div"); body.style.cssText = "flex:1 1 0%;overflow:auto;padding:8px";
+  const body = uiCreate("div"); body.style.cssText = "flex:1 1 0%;overflow:auto;padding:8px";
   win.appendChild(body); win._body = body;
   document.body.appendChild(win);
   return uiAlloc(win);
@@ -5782,7 +5881,7 @@ function perry_ui_frame_split_add_child(splitH, childH) { perry_ui_widget_add_ch
 function perry_ui_camera_create() {
   // Render a placeholder div so layout slots reserve space the same way
   // they would for a real preview. No camera permission is requested.
-  const el = document.createElement("div");
+  const el = uiCreate("div");
   el.style.background = "#000";
   el.style.color = "#888";
   el.style.display = "flex";

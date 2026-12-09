@@ -1,18 +1,34 @@
-//! A page whose root holds a prerendered snapshot (`data-perry-prerendered`): the live UI
-//! replaces it and takes over what the reader did to it before boot.
+//! A page whose root holds a prerendered snapshot (`data-perry-prerendered`). When its nodes
+//! carry the `data-perry-id` numbers `--prerender` writes, the live UI adopts them; otherwise,
+//! or when the live tree differs, it replaces them. Either way it takes over what the reader
+//! did to the snapshot before boot.
 
 use super::run_web_source_with_dom;
 
 /// A DOM tree that models what the swap reads and writes: node lists, attributes, control
 /// values with their defaults, focus, text selection, scroll, and bubbling-free events.
-/// Detaching a node drops its focus, selection and scroll, as it does in a browser.
+/// Detaching a node, moving it included, drops its focus, selection and scroll, as it does in
+/// a browser, and counts in `detached`.
 /// `snapshot(...)` fills the root that the program's `App` replaces.
 const PAGE_DOM: &str = r##"
-class Text { constructor(data) { this.nodeType = 3; this.nodeName = "#text"; this.data = data; this.childNodes = []; }
-  get textContent() { return this.data; } }
+let detached = 0;
+const detach = n => {
+  if (!n.parentNode) return;
+  detached++;
+  n.parentNode.childNodes.splice(n.parentNode.childNodes.indexOf(n), 1); n.parentNode = null;
+  const all = m => [m, ...m.childNodes.flatMap(all)];
+  for (const d of all(n)) {
+    d.scrollTop = d.scrollLeft = 0; d.selectionStart &&= 0;
+    if (document.activeElement === d) document.activeElement = document.body;
+    if (selection.anchorNode === d || selection.focusNode === d) selection.anchorNode = null;
+  }
+};
+class Text { constructor(data) { this.nodeType = 3; this.nodeName = "#text"; this.data = data; this.childNodes = []; this.parentNode = null; }
+  get textContent() { return this.data; }
+  cloneNode() { return new Text(this.data); } }
 class El {
   constructor(tag) {
-    this.nodeType = 1; this.nodeName = this.tagName = tag.toUpperCase(); this.childNodes = []; this.attrs = {}; this.style = {}; this.listeners = {}; this.scrollTop = 0; this.scrollLeft = 0;
+    this.nodeType = 1; this.nodeName = this.tagName = tag.toUpperCase(); this.childNodes = []; this.parentNode = null; this.attrs = {}; this.style = {}; this.listeners = {}; this.scrollTop = 0; this.scrollLeft = 0;
     if (tag === "input") { this.checked = false; this._value = undefined; }
     if (tag === "select") this.selectedIndex = -1;
   }
@@ -31,23 +47,26 @@ class El {
   set value(v) { if (this.value === String(v)) return; this._value = String(v); this.selectionStart = this.selectionEnd = this._value.length; this.selectionDirection = "none"; }
   appendChild(c) {
     if (this.nodeName === "SELECT" && this.childNodes.length === 0) this.selectedIndex = 0;
-    c.parentNode?.childNodes.splice(c.parentNode.childNodes.indexOf(c), 1); c.parentNode = this; this.childNodes.push(c); return c;
+    detach(c); c.parentNode = this; this.childNodes.push(c); return c;
   }
-  replaceChildren() {
-    for (const c of this.childNodes) c.parentNode = null;
-    for (const d of this.descendants()) { d.scrollTop = d.scrollLeft = 0; d.selectionStart &&= 0; if (document.activeElement === d) document.activeElement = document.body; }
-    selection.anchorNode = null;
-    this.childNodes = [];
+  replaceChildren() { for (const c of [...this.childNodes]) detach(c); }
+  remove() { detach(this); }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  cloneNode(deep) {
+    const copy = new El(this.nodeName.toLowerCase());
+    Object.assign(copy.attrs, this.attrs);
+    if (deep) for (const c of this.childNodes) copy.appendChild(c.cloneNode(true));
+    return copy;
   }
   descendants() { return this.childNodes.flatMap(c => c.nodeType === 1 ? [c, ...c.descendants()] : []); }
-  contains(n) { return this === n || this.descendants().includes(n); }
-  matchesAny(s) { return s === "*" || s.toUpperCase().split(",").includes(this.nodeName); }
+  contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+  matchesAny(s) { return s === "*" || (s === "[data-perry-id]" ? this.hasAttribute("data-perry-id") : s.toUpperCase().split(",").includes(this.nodeName)); }
   querySelectorAll(s) { return this.descendants().filter(e => e.matchesAny(s)); }
   querySelector(s) { return this.querySelectorAll(s)[0] ?? null; }
   get textContent() { return this.childNodes.map(c => c.textContent).join(""); }
-  set textContent(v) { this.childNodes = v === "" ? [] : [new Text(String(v))]; }
+  set textContent(v) { for (const c of this.childNodes) c.parentNode = null; this.childNodes = []; if (v !== "") this.appendChild(new Text(String(v))); }
   get innerHTML() { return this; }
-  set innerHTML(from) { if (from === "") for (const c of this.childNodes) c.parentNode = null; this.childNodes = from === "" ? [] : [...from.childNodes]; if (this.nodeName === "SELECT") this.selectedIndex = this.childNodes.length ? 0 : -1; }
+  set innerHTML(from) { if (from === "") for (const c of [...this.childNodes]) detach(c); this.childNodes = from === "" ? [] : [...from.childNodes]; if (this.nodeName === "SELECT") this.selectedIndex = this.childNodes.length ? 0 : -1; }
   addEventListener(t, f) { (this.listeners[t] ??= []).push(f); }
   dispatchEvent(e) { for (const f of this.listeners[e.type] ?? []) f(e); }
   focus() { document.activeElement = this; for (const f of this.listeners.focus ?? []) f({}); }
@@ -72,6 +91,8 @@ const text = t => h("span", {}, t);
 const field = placeholder => h("input", { type: "text", placeholder });
 const toggle = t => h("label", {}, h("input", { type: "checkbox" }), text(t));
 const snapshot = (...kids) => root.appendChild(h("div", {}, ...kids));
+// `el` numbered as the program's `n`-th creation, as `--prerender` writes it.
+const at = (n, el) => { el.setAttribute("data-perry-id", n); return el; };
 const controls = () => root.querySelectorAll("input,textarea,select");
 "##;
 
@@ -484,4 +505,162 @@ function row(i: number) { return kept[order[i]]; }
         ),
         "first one\nrow x for x\none||for x"
     );
+}
+
+// `FORM` as `--prerender` writes it: each element numbered in the order the program creates
+// it, the children of a stack before the stack.
+const FORM_ADOPTABLE: &str = r#"
+const page = root.appendChild(at(6, h("div", {},
+  at(1, text("Name")), at(2, field("name")),
+  at(3, h("label", {}, at(4, h("input", { type: "checkbox" })), at(5, text("agree")))))));
+"#;
+const READER_ENTRIES: &str = r#"
+const [typed, box] = controls();
+typed.value = "kept"; typed.setSelectionRange(1, 3, "forward"); document.activeElement = typed;
+box.checked = true; page.scrollTop = 30; detached = 0;
+"#;
+
+// The live UI is the prerendered page itself: no node is replaced or even moved, so what the
+// reader did stays where it is, and the program hears of each entry once, as with the swap.
+#[test]
+fn adoption_keeps_the_prerendered_nodes_and_the_readers_entries() {
+    assert_eq!(
+        run_prerendered(
+            FORM,
+            &format!("{FORM_ADOPTABLE}{READER_ENTRIES}"),
+            r#"
+const [live, liveBox] = controls();
+console.log(live === typed, liveBox === box, root.childNodes[0] === page, detached, JSON.stringify(live.value), live.selectionStart, live.selectionEnd, live.selectionDirection, document.activeElement === live, liveBox.checked, page.scrollTop, root.hasAttribute("data-perry-prerendered"));
+live.value = "more"; live.dispatchEvent({ type: "input" });
+liveBox.checked = false; liveBox.dispatchEvent({ type: "change" });
+"#,
+        ),
+        "agree true\ntyped kept declared after App\n\
+         true true true 0 \"kept\" 1 3 forward true true 30 false\n\
+         typed more declared after App\nagree false"
+    );
+}
+
+// The reader did nothing: the adopted page shows what the program set, and nothing fires.
+#[test]
+fn an_untouched_adopted_page_fires_nothing() {
+    assert_eq!(
+        run_prerendered(
+            r#"
+import { App, Slider, TextField, VStack, textfieldSetString } from "perry/ui";
+const name = TextField("name", (s: string) => { console.log("typed", s); });
+textfieldSetString(name, "from the program");
+App({ title: "t", width: 320, height: 240, body: VStack(4, [
+  name, Slider(0, 100, (v: number) => { console.log("slid", v); }),
+]) });
+"#,
+            r#"
+const page = root.appendChild(at(3, h("div", {},
+  at(1, h("input", { type: "text", placeholder: "name", value: "from the program" })),
+  at(2, h("input", { type: "range", min: "0", max: "100", value: "0", step: "any" })))));
+const before = controls();
+"#,
+            r#"console.log(controls().map(c => c.value).join("|"), controls().every((c, i) => c === before[i]), detached);"#,
+        ),
+        "from the program|0 true 0"
+    );
+}
+
+#[test]
+fn adoption_keeps_a_picked_option_and_the_text_selection() {
+    assert_eq!(
+        run_prerendered(
+            r#"
+import { App, Picker, Text, VStack, pickerAddItem } from "perry/ui";
+const pick = Picker((i: number) => { console.log("picked", i); });
+pickerAddItem(pick, "x"); pickerAddItem(pick, "y");
+App({ title: "t", width: 320, height: 240, body: VStack(4, [Text("first"), pick]) });
+"#,
+            r#"
+root.appendChild(at(5, h("div", {}, at(4, text("first")),
+  at(1, h("select", {}, at(2, h("option", {}, "x")), at(3, h("option", {}, "y")))))));
+const [picked] = controls(); picked.selectedIndex = 1;
+const words = root.querySelector("span").childNodes[0];
+selection.setBaseAndExtent(words, 1, words, 4); detached = 0;
+"#,
+            r#"console.log(controls()[0] === picked, picked.selectedIndex, selection.anchorNode === words, selection.anchorOffset, selection.focusOffset, detached);"#,
+        ),
+        "picked 1\ntrue 1 true 1 4 0"
+    );
+}
+
+// Numbered as if the prerender had created one element more first: the second creation
+// finds a `span` where it makes an `input`. Nothing is adopted, the page is swapped, and the
+// reader's entries move to the new controls as the swap moves them.
+#[test]
+fn a_mismatch_from_the_start_falls_back_to_the_swap_with_the_entries() {
+    assert_eq!(
+        run_prerendered(
+            FORM,
+            &format!(
+                r#"
+const page = root.appendChild(at(7, h("div", {{}},
+  at(2, text("Name")), at(3, field("name")),
+  at(4, h("label", {{}}, at(5, h("input", {{ type: "checkbox" }})), at(6, text("agree")))))));
+{READER_ENTRIES}"#
+            ),
+            r#"
+const [live, liveBox] = controls();
+console.log(live !== typed, liveBox !== box, JSON.stringify(live.value), live.selectionStart, live.selectionEnd, live.selectionDirection, document.activeElement === live, liveBox.checked, root.childNodes[0].scrollTop, root.childNodes.length);
+"#,
+        ),
+        "agree true\ntyped kept declared after App\n\
+         true true \"kept\" 1 3 forward true true 30 1"
+    );
+}
+
+// The fifth creation finds a `b` where the program makes a `span`, so the first four are
+// adopted and the rest are new. The prerendered nodes left over go; an adopted control is the
+// reader's own wherever the new stack put it, even in a list that no longer pairs by position.
+#[test]
+fn a_mismatch_partway_keeps_the_adopted_controls_and_drops_the_rest() {
+    assert_eq!(
+        run_prerendered(
+            FORM,
+            &format!(
+                r#"
+const page = root.appendChild(at(6, h("div", {{}},
+  at(1, text("Name")), at(2, field("name")),
+  at(3, h("label", {{}}, at(4, h("input", {{ type: "checkbox" }})), at(5, h("b", {{}}, "agree")))))));
+{READER_ENTRIES}"#
+            ),
+            r#"
+const [live, liveBox] = controls();
+console.log(live === typed, liveBox === box, root.querySelector("b") === null, root.childNodes[0] !== page, root.childNodes.length, JSON.stringify(live.value), live.selectionStart, live.selectionEnd, document.activeElement === live, liveBox.checked);
+"#,
+        ),
+        "agree true\ntyped kept declared after App\n\
+         true true true true 1 \"kept\" 1 3 true true"
+    );
+}
+
+// What `--prerender` relies on: with `__perryPrerender` set, each element is numbered in
+// creation order. Without it, and without a prerendered root, nothing is numbered.
+#[test]
+fn the_prerender_run_numbers_elements_in_creation_order() {
+    for (before_boot, expected) in [
+        (
+            "globalThis.__perryPrerender = true; root.removeAttribute(\"data-perry-prerendered\");",
+            "DIV6 SPAN1 INPUT2 LABEL3 INPUT4 SPAN5",
+        ),
+        (
+            "root.removeAttribute(\"data-perry-prerendered\");",
+            "DIV SPAN INPUT LABEL INPUT SPAN",
+        ),
+    ] {
+        assert_eq!(
+            run_prerendered(
+                FORM,
+                before_boot,
+                r#"console.log(root.querySelectorAll("*").map(e => e.nodeName + (e.getAttribute("data-perry-id") ?? "")).join(" "));"#,
+            ),
+            expected,
+            "{before_boot}"
+        );
+    }
 }
