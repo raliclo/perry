@@ -1492,6 +1492,9 @@ mod tdz_cell;
 #[path = "class_value_tests.rs"]
 mod class_value;
 
+#[path = "private_name_tests.rs"]
+mod private_name;
+
 #[path = "weak_ref_tests.rs"]
 mod weak_ref;
 
@@ -1594,6 +1597,9 @@ mod async_operator;
 #[path = "node_path_tests.rs"]
 mod node_path;
 
+#[path = "array_is_array_tests.rs"]
+mod array_is_array;
+
 #[path = "async_array_method_tests.rs"]
 mod async_array_method;
 
@@ -1637,3 +1643,15 @@ mod array_iterator;
 
 #[path = "web_layout_tests.rs"]
 mod web_layout;
+
+#[path = "string_table_tests.rs"]
+mod string_table;
+
+#[path = "host_coercion_tests.rs"]
+mod host_coercion;
+
+#[path = "join_conversion_tests.rs"]
+mod join_conversion;
+
+#[path = "async_class_tests.rs"]
+mod async_class;

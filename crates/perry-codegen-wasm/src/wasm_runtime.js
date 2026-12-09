@@ -14,6 +14,8 @@ const __JSON = { parse: JSON.parse, stringify: JSON.stringify };
 // The runtime calls functions and checks own keys through these: a program may overwrite
 // `Function.prototype.call` / `apply`, `Object.prototype.hasOwnProperty` or `Reflect.apply`.
 const __reflectApply = Reflect.apply;
+// OrdinaryHasInstance, which `instanceof` runs for a constructor with no `[Symbol.hasInstance]`.
+const __ordinaryHasInstance = Function.prototype[Symbol.hasInstance];
 const __hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 
 const TAG_UNDEFINED = 0x7FFC_0000_0000_0001n;
@@ -703,7 +705,7 @@ function buildImports() {
         const cls = getString(classId);
         const name = getString(methodName);
         if (!classMethodTable[cls]) classMethodTable[cls] = {};
-        classMethodTable[cls][name] = new __FnInfo(name, 0, protoKind, funcIdx);
+        classMethodTable[cls][name] = new __FnInfo(__privateSourceName(name, cls), 0, protoKind, funcIdx);
       },
       // class_call_method(handle, method_name_id, args_array_handle) -> result
       // method_name_id is a plain f64 string table index (not NaN-boxed).
@@ -1725,6 +1727,19 @@ const __moduleNamespaces = new Map();
 function __isPerryClosure(v) {
   return __PerryClosure.is(v);
 }
+// OrdinaryHasInstance with a closure on the right: the host's answers false for any
+// closure, which is not callable to it, without reading the closure's `prototype`.
+// A `prototype` that is no object (an arrow's) answers false here, where Node throws.
+function __closureHasInstance(closure, obj) {
+  if (!__holdsProperties(obj)) return false;
+  const proto = closure.prototype;
+  if (!__holdsProperties(proto)) return false;
+  // Each hop is the program's view: a closure further up the chain has its kind's prototype.
+  for (let p = __programPrototype(obj, Object.getPrototypeOf(obj)); p !== null; p = __programPrototype(p, Object.getPrototypeOf(p))) {
+    if (p === proto) return true;
+  }
+  return false;
+}
 // `receiver.m(...args)` where `m` is a Perry closure. The receiver is cleared
 // after the call either way, so no later closure entry can see it.
 function __callClosureMethod(closure, receiver, args) {
@@ -1891,6 +1906,9 @@ const classMethodTable = {};
 // { get, set } function table indices, -1 for none (`class_set_accessor`).
 const classAccessorTable = Object.create(null);
 const classStaticAccessorTable = Object.create(null);
+// A class's private accessors, by class and then source name (`#x`).
+const classPrivateAccessorTable = Object.create(null);
+const classStaticPrivateAccessorTable = Object.create(null);
 // The resolved keys of a class's computed fields (`__perry_computed_field_key_*`, see
 // `lower_class_prop`); its static fields are properties of its class value.
 const classStaticTable = {};
@@ -1900,6 +1918,8 @@ const classStaticMethodTable = Object.create(null);
 const classParentTable = {};
 // A user class's constructor slot (`class_set_parent`, `class_new`), for its class value.
 const classCtorSlotTable = Object.create(null);
+// A class's JS `.name` when it differs from its HIR registration key (`class_set_name`).
+const classDisplayNameTable = Object.create(null);
 
 // Core bridge dispatch table — maps bridge function names to their implementations.
 // Args are decoded from NaN-boxed BigInt bits to plain JS values by __bitsToJsValue before dispatch.
@@ -1945,9 +1965,32 @@ function __classProto(className) {
 }
 function __classProtoBase(className) {
   const parent = classParentTable[className];
-  return parent && __hasOwn(classCtorSlotTable, parent)
-    ? __classProto(parent)
-    : __classFunctionParentProto(className);
+  if (parent && __hasOwn(classCtorSlotTable, parent)) return __classProto(parent);
+  const error = __builtinErrorParent(parent);
+  return error ? error.prototype : __classFunctionParentProto(className);
+}
+// The built-in Error constructors a user class can extend (BUILTIN_ERROR_PARENTS in
+// emit/expr/classes.rs). A subclass's prototype inherits the constructor's prototype,
+// its class value the constructor, and its instances are Error objects.
+// The constructors are the ones the program's classes were defined with, taken before
+// it runs: a later `globalThis.Error = …` does not change what `new E()` is made from.
+const __builtinErrorParents = new Map([
+  'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError', 'URIError',
+].map((name) => [name, globalThis[name]]));
+// The host constructor for `parent`, a class table entry, when it names one of them.
+function __builtinErrorParent(parent) {
+  return parent && !__hasOwn(classCtorSlotTable, parent) ? __builtinErrorParents.get(parent) : undefined;
+}
+// The built-in Error at the end of `className`'s chain of user classes, or null; decided
+// once per class.
+function __classErrorBase(className) {
+  const t = __classTemplate(className);
+  if (t.errorBase === undefined) {
+    let c = className;
+    while (__hasOwn(classCtorSlotTable, classParentTable[c])) c = classParentTable[c];
+    t.errorBase = __builtinErrorParent(classParentTable[c]) || null;
+  }
+  return t.errorBase;
 }
 // A compiled accessor as a class definition defines it: a pair's second half joins the
 // first. Either table index is -1 for none.
@@ -2002,6 +2045,10 @@ function __classNoteCtorSlot(className, ctorIdx) {
 }
 function __classInstance(className, proto) {
   if (className.startsWith('__AnonShape_') || className.startsWith('__PerryDeclaredKeys')) return {};
+  // An Error subclass's instance is an Error object (`[[ErrorData]]`), so
+  // `Object.prototype.toString` tags it `Error` and `Error.isError` holds.
+  const error = __classErrorBase(className);
+  if (error) return Object.setPrototypeOf(Reflect.construct(error, []), proto || __classProto(className));
   return Object.create(proto || __classProto(className));
 }
 
@@ -2047,11 +2094,42 @@ function __linkClassParent(className, ctor) {
   if (parent) Object.setPrototypeOf(ctor, parent);
 }
 
-// The class value that stands for `parent`, a class table entry; undefined for a built-in.
+// The class value that stands for `parent`, a class table entry: a user class's, a
+// built-in Error's host constructor, undefined for any other built-in.
 function __classParentRef(parent) {
   return parent && __hasOwn(classCtorSlotTable, parent)
     ? __classRef(parent, classCtorSlotTable[parent])
-    : undefined;
+    : __builtinErrorParent(parent);
+}
+function __privateAccessorCall(obj, name, className, isStatic, half, args) {
+  const table = isStatic ? classStaticPrivateAccessorTable : classPrivateAccessorTable;
+  const funcIdx = table[className]?.[name]?.[half] ?? -1;
+  if (funcIdx < 0) return undefined;
+  const evaluation = isStatic ? (__evaluationOf(obj) ? obj : undefined) : __instanceEvaluationOf(obj);
+  return __classMemberCall(funcIdx, evaluation, obj, args);
+}
+// Whether `obj` holds private element `name` of class `className`: a static one is held
+// by that class's value, an instance field by an instance that defined it, and an
+// instance method or accessor by an instance of the class.
+function __hasPrivate(obj, name, className, kind, isStatic) {
+  if (!__holdsProperties(obj)) return false;
+  if (isStatic) {
+    // A static field is installed when its initializer finishes; a static method or
+    // accessor is held from the start of the class's static initialization.
+    const isClass = obj === __classRefs.get(className) || __evaluationOf(obj)?.template === className;
+    return isClass && (kind !== 0 || __hasOwn(obj, name));
+  }
+  if (kind === 0) return __hasOwn(obj, `${name}@${className}`);
+  return __memDispatch.class_instanceof(obj, className) === 1;
+}
+// A private instance method of `className` is stored as `#x@className`
+// (`private_instance_key`); its `name` is `#x`. Any other key, a public computed one
+// such as `"#x@y"` included, is its own name.
+function __privateSourceName(key, className) {
+  const suffix = `@${className}`;
+  if (typeof key !== 'string' || !key.startsWith('#') || !key.endsWith(suffix)) return key;
+  const head = key.slice(0, key.length - suffix.length);
+  return head.includes('@') ? key : head;
 }
 function __isComputedKeySlot(key) {
   return key.startsWith('__perry_computed_field_key_');
@@ -2079,11 +2157,14 @@ function __linkHostBase(className, base) {
 // the built-in parent the instance is made from, and how the implicit constructor
 // forwards its args to it, as `new` on a declared class does (class_new_host,
 // host_super_init, error_super_init).
-function __classCtor(className, ctorIdx, caps, base, init = 0) {
+function __classCtor(className, ctorIdx, caps, base, init = 0, parent = undefined) {
   const evaluated = caps !== undefined;
+  const displayName = __hasOwn(classDisplayNameTable, className)
+    ? classDisplayNameTable[className]
+    : className;
   const ctor = function (...args) {
     if (new.target === undefined) {
-      throw new TypeError(`Class constructor ${className} cannot be invoked without 'new'`);
+      throw new TypeError(`Class constructor ${displayName} cannot be invoked without 'new'`);
     }
     const self = typeof base === 'string'
       ? Object.setPrototypeOf(Reflect.construct(globalThis[base], []), proto)
@@ -2101,7 +2182,7 @@ function __classCtor(className, ctorIdx, caps, base, init = 0) {
     // [[Construct]]: only an object result replaces the instance; `return;` yields undefined.
     return result !== null && (typeof result === 'object' || typeof result === 'function') ? result : self;
   };
-  Object.defineProperty(ctor, 'name', { value: className });
+  Object.defineProperty(ctor, 'name', { value: displayName, configurable: true });
   Object.defineProperty(ctor, 'length', { value: ctorIdx < 0 ? 0 : __classTemplate(className).ctor?.length ?? 0 });
   // Host `instanceof` walks the class table as class_instanceof does; an instance of
   // an evaluated template answers for its evaluation, as class_instanceof_value does.
@@ -2109,24 +2190,27 @@ function __classCtor(className, ctorIdx, caps, base, init = 0) {
     value: (obj) => {
       if (!__holdsProperties(obj)) return false;
       const holder = __instanceHolder(obj);
-      const cls = __instanceClassOf(obj, holder);
-      if (evaluated && cls === className) {
-        return (__instanceEvaluationOf(holder) || __classTemplate(className).first) === ctor;
-      }
-      for (let c = cls; c; c = classParentTable[c] || null) {
+      const own = evaluated ? __evaluationHasInstance(ctor, className, obj, holder) : null;
+      if (own !== null) return own;
+      for (let c = __instanceClassOf(obj, holder); c; c = classParentTable[c] || null) {
         if (c === className) return true;
       }
-      return false;
+      // An evaluation whose parent is this class value links its prototype to this one's.
+      // A proxy's chain starts at `holder` (its trap already ran once).
+      return holder === obj
+        ? Object.prototype.isPrototypeOf.call(ctor.prototype, obj)
+        : holder !== null && (holder === ctor.prototype || Object.prototype.isPrototypeOf.call(ctor.prototype, holder));
     },
   });
   __perryClassCtors.add(ctor);
-  if (evaluated) Object.defineProperty(ctor, __evaluationRecord, { value: { template: className, caps } });
+  if (evaluated) Object.defineProperty(ctor, __evaluationRecord, { value: { template: className, caps, parent } });
   // A declared class's value shares its instances' prototype (see __classProto). An
   // evaluation has its own, holding the class's members bound to it.
   // With a built-in parent, an evaluation's instances are the built-in's objects, whose
   // methods its prototype inherits, directly or through its declared parent classes.
   if (typeof base === 'string') __linkHostBase(classParentTable[className], base);
-  const protoBase = evaluated ? __classProtoBase(className) : undefined;
+  const protoBase = !evaluated ? undefined
+    : parent !== undefined ? parent.prototype : __classProtoBase(className);
   const proto = evaluated
     ? Object.create(typeof base === 'string' && protoBase === Object.prototype ? globalThis[base].prototype : protoBase)
     : __classProto(className);
@@ -2188,9 +2272,15 @@ function __classTemplate(className) {
   if (!t) __classTemplates.set(className, (t = { first: undefined, slots: [], proto: undefined, fields: new Set(), ctor: undefined }));
   return t;
 }
-function __classEvaluate(className, ctorIdx, caps, base, init) {
-  const ctor = __classCtor(className, ctorIdx, Array.isArray(caps) ? caps : [], base, init);
-  __linkClassParent(className, ctor);
+// `parent` is the class value this evaluation's heritage evaluated to. A user class
+// value is this evaluation's own parent (another evaluation of a class declared in the
+// same function, or a class passed in): the class value inherits from it and the
+// prototype from its `prototype`. Any other heritage keeps the class table's parent.
+function __classEvaluate(className, ctorIdx, caps, base, init, parent) {
+  const pinned = __perryClassCtors.has(parent) ? parent : undefined;
+  const ctor = __classCtor(className, ctorIdx, Array.isArray(caps) ? caps : [], base, init, pinned);
+  if (pinned) Object.setPrototypeOf(ctor, pinned);
+  else __linkClassParent(className, ctor);
   const t = __classTemplate(className);
   if (t.first === undefined) t.first = ctor;
   return ctor;
@@ -2200,28 +2290,48 @@ function __classEvaluationOf(receiver, className) {
   if (call && call.receiver === receiver && __evaluationOf(call.evaluation).template === className) {
     return call.evaluation;
   }
-  const own = __instanceEvaluationOf(receiver);
-  if (own && __evaluationOf(own).template === className) return own;
+  // The receiver's own evaluation or, for a member it inherits, the evaluation of
+  // `className` its prototype chain passes through.
+  if (receiver !== null && typeof receiver === 'object') {
+    for (let p = Object.getPrototypeOf(receiver); p !== null; p = Object.getPrototypeOf(p)) {
+      if (__hasOwn(p, __evaluationTag) && p[__classTag] === className) return p[__evaluationTag];
+    }
+  }
   return __classTemplate(className).first;
+}
+// `obj instanceof` `ctor`, an evaluation of `className`: true when `ctor.prototype` is
+// on obj's prototype chain (an evaluation extending another evaluation of the same class
+// included), false when only other evaluations of `className` are. null when neither
+// holds, for the class table to decide.
+function __evaluationHasInstance(ctor, className, obj, holder = __instanceHolder(obj)) {
+  let other = false;
+  // A proxy's chain starts at `holder`, which __instanceHolder already read through its
+  // `getPrototypeOf` trap: that trap runs once per check.
+  for (let p = holder === obj ? Object.getPrototypeOf(obj) : holder; p !== null; p = Object.getPrototypeOf(p)) {
+    if (p === ctor.prototype) return true;
+    if (__hasOwn(p, __evaluationTag) && p[__classTag] === className) other = true;
+  }
+  if (other) return false;
+  // An instance of the template made outside any evaluation belongs to its first.
+  return __instanceClassOf(obj, holder) === className ? __classTemplate(className).first === ctor : null;
+}
+// The global name of `ctor` when a user class extends that built-in, found by identity:
+// OrdinaryHasInstance reads only `prototype`, so no `name` getter runs.
+function __builtinParentName(ctor) {
+  for (const parent of Object.values(classParentTable)) {
+    if (parent && !__hasOwn(classCtorSlotTable, parent) && globalThis[parent] === ctor) return parent;
+  }
+  return undefined;
 }
 function __classEnvCaps(receiver, className) {
   const ev = __classEvaluationOf(receiver, className);
   return ev ? __evaluationOf(ev).caps : __classTemplate(className).slots;
 }
 
-// Class definition evaluation (emit/expr/class_eval.rs). `__classDefining` holds the
-// evaluations whose definitions are running, innermost last: a template's computed
-// members, key slots and statics go to the evaluation on top while it is the
-// template's, else to the class itself.
-const __classDefining = [];
+// Class definition evaluation (emit/expr/class_eval.rs). Every step after
+// `class_eval_begin` takes the evaluation it defines and returns it, so an evaluation
+// suspended at an `await` in a computed key defines its own class when it resumes.
 let __classStaticThis = null;
-function __classDefiningOf(className) {
-  const top = __classDefining[__classDefining.length - 1];
-  return top !== undefined && __evaluationOf(top).template === className ? top : undefined;
-}
-function __classDefiningTop() {
-  return __classDefining[__classDefining.length - 1];
-}
 function __defineHidden(target, key, value) {
   Object.defineProperty(target, key, { value, writable: true, configurable: true, enumerable: false });
 }
@@ -2308,11 +2418,12 @@ function __classStaticRun(template, value, funcIdx) {
 function __classAccessorPair(table, className, key, computed) {
   return ((table[className] ||= Object.create(null))[key] ||= { get: -1, set: -1, computed });
 }
-// A computed member (`RegisterClassComputedMethod` / `...Accessor`). An instance
-// member goes in the template's method table, so every evaluation's instances
-// dispatch it; a static one is a property of the class value.
-function __classDefineComputed(className, ctorIdx, key, kind, isStatic, a, b, info) {
-  const evaluation = __classDefiningOf(className);
+// A computed member (`RegisterClassComputedMethod` / `...Accessor`) of `owner`, the
+// evaluation being defined, or of the class declared once. An instance member goes in
+// the template's method table, so every evaluation's instances dispatch it; a static one
+// is a property of the class value.
+function __classDefineComputed(className, owner, ctorIdx, key, kind, isStatic, a, b, info) {
+  const evaluation = __evaluationOf(owner)?.template === className ? owner : undefined;
   if (isStatic) {
     const target = evaluation || __classRef(className, ctorIdx);
     if (kind === 0) {
@@ -4379,7 +4490,7 @@ const __memDispatch = {
 
   // String core — args are already decoded JS values via __bitsToJsValue
   string_concat: (a, b) => String(a) + String(b),
-  js_add: (a, b) => a + b,
+  js_add: (a, b) => __hostKey(a) + __hostKey(b),
   string_eq: (a, b) => a === b ? 1 : 0,
   string_len: (val) => {
     if (typeof val === 'string') return val.length;
@@ -4389,8 +4500,8 @@ const __memDispatch = {
     if (typeof val === 'function' || __isPerryClosure(val)) return val.length;
     return 0;
   },
-  jsvalue_to_string: (val) => String(val),
-  jsvalue_to_template_string: (val) => `${val}`,
+  jsvalue_to_string: (val) => String(__hostKey(val)),
+  jsvalue_to_template_string: (val) => `${__hostKey(val)}`,
   is_truthy: (val) => {
     if (val === false || val === null || val === undefined || val === 0 || val === '') return 0;
     if (Number.isNaN(val)) return 0;
@@ -4725,7 +4836,7 @@ const __memDispatch = {
   // The host join owns element conversion (nested arrays, nullish elements) and the
   // separator's: an undefined one is ",", not "undefined".
   array_join: (arr, ...separator) => {
-    if (__arrayOrTyped(arr)) return arr.join(...separator);
+    if (__arrayOrTyped(arr)) return __joinArray(arr, ...separator);
     // Another object's `join` with at most one argument (a path module value): its own method.
     return arr !== null && typeof arr === 'object' && typeof arr.join === 'function'
       ? arr.join(...separator) : '';
@@ -4789,8 +4900,8 @@ const __memDispatch = {
   },
   string_split: (str, delim) => String(str).split(String(delim)),
   string_fromCharCode: (code) => String.fromCharCode(code),
-  string_padStart: (str, len, fill) => String(str).padStart(len, String(fill)),
-  string_padEnd: (str, len, fill) => String(str).padEnd(len, String(fill)),
+  string_padStart: (str, len, fill) => String(str).padStart(len, fill),
+  string_padEnd: (str, len, fill) => String(str).padEnd(len, fill),
   string_repeat: (str, count) => String(str).repeat(count),
   string_match: (str, regex) => {
     const s = String(str);
@@ -4816,9 +4927,12 @@ const __memDispatch = {
   },
   // A class constructor's `__FnInfo`, registered with the class's methods and the same
   // arguments, kept on the class's template (see __classCtor).
-  class_set_ctor: (classId, _name, funcIdx, _protoKind, length) => {
+  class_set_ctor: (classId, name, funcIdx, _protoKind, length) => {
     const cls = String(classId);
-    __classTemplate(cls).ctor = new __FnInfo(cls, length, 0, funcIdx);
+    __classTemplate(cls).ctor = new __FnInfo(String(name), length, 0, funcIdx);
+  },
+  class_set_name: (classId, displayName) => {
+    classDisplayNameTable[String(classId)] = String(displayName);
   },
   // A function declaration used as a value: one closure per function, so it keeps its
   // identity and properties across reads, with the `prototype` object an ordinary
@@ -5046,36 +5160,39 @@ const __memDispatch = {
     return obj;
   },
   class_ref: (className, ctorIdx) => __classRef(String(className), ctorIdx | 0),
-  class_fresh: (className, ctorIdx, caps, base, init) =>
-    __classEvaluate(String(className), ctorIdx | 0, caps, base, init | 0),
-  class_eval_begin: (className, ctorIdx, base, init) => {
-    const ctor = __classEvaluate(String(className), ctorIdx | 0, [], base, init | 0);
-    __classDefining.push(ctor);
+  class_fresh: (className, ctorIdx, caps, base, init, parent) =>
+    __classEvaluate(String(className), ctorIdx | 0, caps, base, init | 0, parent),
+  class_eval_begin: (className, ctorIdx, base, init, parent) =>
+    __classEvaluate(String(className), ctorIdx | 0, [], base, init | 0, parent),
+  class_eval_slot: (className, ctor, slot, key) => {
+    __defineHidden(ctor, String(slot), key);
     return ctor;
   },
-  class_eval_slot: (className, slot, key) => { __defineHidden(__classDefiningTop(), String(slot), key); },
-  class_eval_caps: (className, caps) => {
-    if (Array.isArray(caps)) __evaluationOf(__classDefiningTop()).caps = caps;
+  class_eval_caps: (className, ctor, caps) => {
+    if (Array.isArray(caps)) __evaluationOf(ctor).caps = caps;
+    return ctor;
   },
-  class_eval_static: (className, name, value) => {
-    Object.defineProperty(__classDefiningTop(), String(name),
-      { value, writable: true, configurable: true, enumerable: true });
+  class_eval_static: (className, ctor, name, value) => {
+    Object.defineProperty(ctor, String(name), { value, writable: true, configurable: true, enumerable: true });
+    return ctor;
   },
-  class_eval_static_computed: (className, slot, value) => {
-    const ctor = __classDefiningTop();
+  class_eval_static_computed: (className, ctor, slot, value) => {
     Object.defineProperty(ctor, ctor[String(slot)], { value, writable: true, configurable: true, enumerable: true });
+    return ctor;
   },
-  class_eval_block: (className, funcIdx) => {
-    if ((funcIdx | 0) >= 0) __classStaticRun(String(className), __classDefiningTop(), funcIdx | 0);
+  class_eval_block: (className, ctor, funcIdx) => {
+    if ((funcIdx | 0) >= 0) __classStaticRun(String(className), ctor, funcIdx | 0);
+    return ctor;
   },
-  class_eval_end: (className) => __classDefining.pop(),
-  class_define_computed: (className, ctorIdx, key, kind, isStatic, a, b, protoKind, length) =>
-    __classDefineComputed(String(className), ctorIdx | 0, key, kind | 0, !!isStatic, a | 0, b | 0,
-      (kind | 0) === 0 ? new __FnInfo(__methodKeyName(key), length | 0, protoKind, a | 0) : undefined),
+  class_define_computed: (className, owner, ctorIdx, key, kind, isStatic, a, b, protoKind, length) => {
+    __classDefineComputed(String(className), owner, ctorIdx | 0, key, kind | 0, !!isStatic, a | 0, b | 0,
+      (kind | 0) === 0 ? new __FnInfo(__methodKeyName(key), length | 0, protoKind, a | 0) : undefined);
+    return owner;
+  },
   // `static [key] = value` of a class declared once.
   class_static_define: (className, ctorIdx, key, value) => {
     const cls = String(className);
-    Object.defineProperty(__classDefiningOf(cls) || __classRef(cls, ctorIdx | 0), key,
+    Object.defineProperty(__classRef(cls, ctorIdx | 0), key,
       { value, writable: true, configurable: true, enumerable: true });
   },
   class_static_this: (className, ctorIdx) => {
@@ -5143,21 +5260,45 @@ const __memDispatch = {
     if (preferFallback) return fallback !== undefined ? fallback : snapshot;
     return snapshot !== undefined ? snapshot : fallback;
   },
-  // `obj instanceof C` where C is a class-expression evaluation: an instance of the
-  // template answers for the evaluation that built it.
-  class_instanceof_value: (classId, obj, ctor) => {
-    const e = __evaluationOf(ctor);
-    const holder = __instanceHolder(obj);
-    if (e && __holdsProperties(obj) && __instanceClassOf(obj, holder) === e.template) {
-      return (__instanceEvaluationOf(holder) || __classTemplate(e.template).first) === ctor;
+  // `obj instanceof C` with C a value. `classId` is how the program spells C: it stands
+  // in for a module export or a global (`external`) that has no value on this target.
+  // InstanceofOperator: C's `[Symbol.hasInstance]`, read once, decides. A Perry class's
+  // own one (see __classCtor) answers for its evaluation and the class table; any other
+  // non-default one's result is the answer. Only the default (OrdinaryHasInstance) is
+  // followed by the class table, where an instance of a user class has its built-in
+  // parent (an Error subclass's instance is an Error, see class_instanceof).
+  class_instanceof_value: (classId, obj, ctor, external) => {
+    if (ctor === undefined && external) return __memDispatch.class_instanceof(obj, classId) === 1;
+    if (!__isObject(ctor)) throw new TypeError("Right-hand side of 'instanceof' is not an object");
+    // Read once, so a host `obj instanceof ctor`, which reads it again, is not used. A
+    // host call cannot reach a compiled one.
+    const own = ctor[Symbol.hasInstance];
+    if (__isPerryClosure(own)) {
+      const result = __callClosureMethod(own, ctor, [obj]);
+      // Under an enclosing WASM `try` a throw is left pending: raise it here.
+      __memDispatch.propagate_exception(true);
+      return Boolean(result);
     }
-    return __memDispatch.class_instanceof(obj, classId, holder) === 1;
+    if (own !== undefined && own !== null && own !== __ordinaryHasInstance) {
+      if (typeof own !== 'function') throw new TypeError(`${typeof own} is not a function`);
+      return Boolean(__reflectApply(own, ctor, [obj]));
+    }
+    // A function value with the default `[Symbol.hasInstance]`: its `prototype` decides
+    // (the host's OrdinaryHasInstance answers false for a closure, which it cannot call).
+    if (__isPerryClosure(ctor)) return __closureHasInstance(ctor, obj);
+    if (own == null && typeof ctor !== 'function') {
+      throw new TypeError("Right-hand side of 'instanceof' is not callable");
+    }
+    if (__reflectApply(__ordinaryHasInstance, ctor, [obj])) return true;
+    if (obj === null || typeof obj !== 'object' || typeof ctor !== 'function') return false;
+    const name = __builtinParentName(ctor);
+    return name !== undefined && __memDispatch.class_instanceof(obj, name) === 1;
   },
   class_set_method: (classId, methodName, funcIdx, protoKind, length) => {
     const cls = String(classId);
     const name = String(methodName);
     if (!classMethodTable[cls]) classMethodTable[cls] = {};
-    classMethodTable[cls][name] = new __FnInfo(name, length, protoKind, funcIdx);
+    classMethodTable[cls][name] = new __FnInfo(__privateSourceName(name, cls), length, protoKind, funcIdx);
   },
   // A class value made before registration gets the method too.
   class_set_static_method: (classId, methodName, funcIdx, protoKind, length) => {
@@ -5168,16 +5309,17 @@ const __memDispatch = {
     const ref = __classRefs.get(cls);
     if (ref) __defineHidden(ref, name, __classStaticMethodValue(cls, name));
   },
-  // A private accessor (`#x`) is not a property.
+  // A private accessor (`#x`) is not a property: `private_get` / `private_set` run it.
   class_set_accessor: (classId, name, funcIdx, code) => {
     const key = String(name);
-    if (key.startsWith('#')) return;
-    const pair = __classAccessorPair(code & 2 ? classStaticAccessorTable : classAccessorTable, String(classId), key, false);
+    const tables = key.startsWith('#')
+      ? [classPrivateAccessorTable, classStaticPrivateAccessorTable]
+      : [classAccessorTable, classStaticAccessorTable];
+    const pair = __classAccessorPair(tables[code & 2 ? 1 : 0], String(classId), key, false);
     pair[code & 1 ? 'set' : 'get'] = funcIdx | 0;
   },
-  class_call_method: (obj, methodNameId, argsArr) => {
-    // methodNameId is a plain number (string table index), not a decoded JS value
-    const mname = stringTable[methodNameId | 0];
+  class_call_method: (obj, methodName, argsArr) => {
+    const mname = String(methodName);
     // A static member of a class value.
     if (typeof obj === 'function') {
       const member = obj[mname];
@@ -5187,7 +5329,7 @@ const __memDispatch = {
       let cls = __classOf(obj);
       while (cls) {
         const methods = classMethodTable[cls];
-        if (methods && mname in methods) {
+        if (methods && __hasOwn(methods, mname)) {
           const fn = wasmInstance?.exports.__indirect_function_table?.get(methods[mname].funcIdx);
           if (fn) {
             const args = Array.isArray(argsArr) ? argsArr : [];
@@ -5271,6 +5413,55 @@ const __memDispatch = {
     if (key in obj) Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: true });
     else obj[key] = value;
   },
+  // A private field (`#x`) is stored under its source name, where the program's own
+  // enumeration (keys, JSON, spread, for...in) does not list it.
+  class_init_private: (obj, name, value) => {
+    if (__holdsProperties(obj)) Object.defineProperty(obj, String(name), { value, writable: true, configurable: true });
+  },
+  // `obj.#name` (`expr::private_bridge`): the receiver, when it holds that private element
+  // and the access is one its kind allows; otherwise Node's TypeError.
+  private_guard: (obj, name, className, code) => {
+    const kind = code >> 2, write = (code & 1) === 1;
+    if (obj === null || obj === undefined) __throwNullReceiver(obj, name);
+    if (!__hasPrivate(obj, name, className, kind, (code & 2) === 2)) {
+      if (kind !== 0) throw new TypeError(`Receiver must be ${code & 2 ? '' : 'an instance of '}class ${className}`);
+      throw new TypeError(write
+        ? `Cannot write private member ${name} to an object whose class did not declare it`
+        : `Cannot read private member ${name} from an object whose class did not declare it`);
+    }
+    if (write && kind === 1) throw new TypeError(`Private method '${name}' is not writable`);
+    if (write && kind === 2) throw new TypeError(`'${name}' was defined without a setter`);
+    if (!write && kind === 3) throw new TypeError(`'${name}' was defined without a getter`);
+    return obj;
+  },
+  // `obj.#name` and `obj.#name = value` on a private accessor, after its guard.
+  private_get: (obj, name, className, isStatic) => __privateAccessorCall(obj, name, className, isStatic, 'get', []),
+  private_set: (obj, name, className, isStatic, value) => {
+    __privateAccessorCall(obj, name, className, isStatic, 'set', [value]);
+    return value;
+  },
+  // `obj.#name++` and the other updates on a private accessor (`step` is 1 or -1): one
+  // read, then a write of the stepped value; a prefix update yields the new value, a
+  // postfix one the old value after ToNumeric. The host's own `++` / `--` converts the
+  // read once and keeps a BigInt, including one a wrapper object converts to; an object
+  // is converted through `__hostKey`, so its own `valueOf` / `toString` closures run.
+  private_update: (obj, name, className, isStatic, step, prefix) => {
+    let value = __hostKey(__privateAccessorCall(obj, name, className, isStatic, 'get', []));
+    const old = step > 0 ? value++ : value--;
+    __privateAccessorCall(obj, name, className, isStatic, 'set', [value]);
+    return prefix ? value : old;
+  },
+  // `#name in obj`.
+  private_brand_check: (obj, name, className, code) => {
+    if (!__holdsProperties(obj)) throw new TypeError(`Cannot use 'in' operator to search for '${name}' in ${String(obj)}`);
+    return __hasPrivate(obj, name, className, code >> 2, (code & 2) === 2);
+  },
+  // `obj.#name(args)` on a private getter: run the getter once and keep `obj` as `this`.
+  private_method_ref: (obj, name, className, isStatic) => ({
+    r: obj,
+    m: name,
+    f: __privateAccessorCall(obj, name, className, isStatic, 'get', []),
+  }),
   // The first store is the initializer, which defines the field over an intrinsic
   // property or static method of that name; a later one is an assignment.
   class_set_static: (classId, name, value, ctorIdx) => {
@@ -5297,11 +5488,18 @@ const __memDispatch = {
     const target = String(classId);
     if (holder === undefined) holder = __instanceHolder(obj);
     // A user-class instance (see __classInstance): its chain is the class table,
-    // and as a plain object it is also an instance of Object.
+    // and as a plain object it is also an instance of Object. An Error subclass's
+    // instance is also one of every built-in Error its prototype inherits from. An
+    // evaluation whose parent is a class value (see __classEvaluate) links its prototype
+    // to that class's instead, so a declared class is also found on the prototype chain.
     if (holder !== null && __classOf(holder)) {
       let cls = __instanceClassOf(obj, holder);
       while (cls) { if (cls === target) return 1; cls = classParentTable[cls] || null; }
-      return target === 'Object' ? 1 : 0;
+      if (target === 'Object') return 1;
+      const error = __builtinErrorParent(target);
+      if (error) return obj instanceof error ? 1 : 0;
+      const proto = __classTemplates.has(target) ? __classTemplates.get(target).proto : undefined;
+      return proto && Object.prototype.isPrototypeOf.call(proto, obj) ? 1 : 0;
     }
     // A host object (Error, Array, Map, ...): ask the host constructor of that name.
     const ctor = globalThis[target];
@@ -5507,13 +5705,14 @@ const __memDispatch = {
     __invokeConstructor(impl, caps.length, __jsValueToBits(self), ...[...args, ...caps].map(__jsValueToBits));
     return undefined;
   },
-  // `super(msg)` in a class extending a built-in Error: the instance is a plain
-  // object (see __classInstance), so it takes the message the Error constructor would
-  // give it, non-enumerable as on a real Error. Returns the instance.
+  // `super(msg)` in a class extending a built-in Error: the instance was made with no
+  // arguments (see __classInstance), so it takes the message the Error constructor would
+  // give it, non-enumerable as on a real Error; with no message it has no own `message`
+  // and reads `Error.prototype.message`. Returns the instance.
   error_super_init: (obj, msg) => {
-    if (!obj || typeof obj !== 'object') return obj;
+    if (!obj || typeof obj !== 'object' || msg === undefined) return obj;
     Object.defineProperty(obj, 'message', {
-      value: msg === undefined ? '' : String(msg), writable: true, configurable: true, enumerable: false,
+      value: String(msg), writable: true, configurable: true, enumerable: false,
     });
     return obj;
   },
@@ -8972,8 +9171,47 @@ function __hostDescriptors(props) {
   return descs;
 }
 
-// A property key the host converts itself. Perry closures are not callable by the host,
-// so an object key is handed over as a view whose conversion methods run them.
+// An array's join, read as Array.prototype.join reads it: the separator is converted
+// first, then each index once, in order, as it is reached, so a getter runs once and a
+// conversion sees what an earlier one changed. An element's conversion methods may be
+// Perry closures, which the host cannot call: an object element is converted through
+// its `__hostKey` view, a nested array with the default conversion is joined the same
+// way, and an array already being joined is "", the host's cycle rule.
+const __joinStack = new Set();
+const __arrayToString = Array.prototype.toString;
+const __arrayJoin = Array.prototype.join;
+function __joinArray(arr, separator) {
+  if (!Array.isArray(arr)) return arr.join(separator);
+  if (__joinStack.has(arr)) return '';
+  const len = arr.length;
+  const sep = separator === undefined ? ',' : `${__hostKey(separator)}`;
+  __joinStack.add(arr);
+  try {
+    let out = '';
+    for (let k = 0; k < len; k++) {
+      if (k > 0) out += sep;
+      const v = arr[k];
+      if (v !== undefined && v !== null) out += __joinElement(v);
+    }
+    return out;
+  } finally {
+    __joinStack.delete(arr);
+  }
+}
+// ToString of a join element. A nested array whose conversion is still the intrinsic
+// Array.prototype.toString (and so its join) is joined by __joinArray; any override, a
+// subclass's `toString` included, runs as the host would run it.
+function __joinElement(v) {
+  if (Array.isArray(v) && v[Symbol.toPrimitive] === undefined
+    && v.toString === __arrayToString && v.join === __arrayJoin) {
+    return __joinArray(v);
+  }
+  return `${__hostKey(v)}`;
+}
+
+// A value the host converts itself: a property key, or an operand of `String()`, a template
+// or `+`. Perry closures are not callable by the host, so an object is handed over as a
+// view whose conversion methods run them.
 function __hostKey(key) {
   if (!__holdsProperties(key)) return key;
   const method = (name) => {
@@ -9110,7 +9348,7 @@ function __classMethodValue(cls, mname, evaluation) {
   let fn = byName.get(mname);
   if (!fn || fn.funcIdx !== funcIdx) {
     fn = function (...args) { return __classMemberCall(funcIdx, evaluation, this, args); };
-    Object.defineProperty(fn, 'name', { value: __methodKeyName(mname) });
+    Object.defineProperty(fn, 'name', { value: __methodKeyName(__privateSourceName(mname, cls)) });
     Object.defineProperty(fn, 'length', { value: info.length });
     __defineHidden(fn, 'funcIdx', funcIdx);
     __defineHidden(fn, 'captures', [TAG_UNDEFINED]);
@@ -9131,6 +9369,9 @@ function __superGet(home, key, receiver) {
     const cls = home.__classHome__;
     // The static side reads the parent's statics as a static member access does: fields,
     // named static methods and members of its class value.
+    // A member of an evaluation with its own parent reads that parent's members.
+    const ev = __superEvaluation(cls, receiver, home.isStatic);
+    if (ev) return Reflect.get(Object.getPrototypeOf(home.isStatic ? ev : ev.prototype), name, receiver);
     if (home.isStatic) {
       const ref = __classRefs.get(cls);
       const base = ref ? Object.getPrototypeOf(ref) : __classParentRef(classParentTable[cls]) || Function.prototype;
@@ -9165,6 +9406,18 @@ function __superGet(home, key, receiver) {
   const proto = Object.getPrototypeOf(home);
   if (proto === null) __throwNullReceiver(proto, name);
   return Reflect.get(proto, name, receiver);
+}
+
+// The evaluation of `cls` a `super` member access in it runs in, when that evaluation
+// has its own parent (see __classEvaluate): a static member's is the evaluation its call
+// runs for, an instance member's the receiver's.
+function __superEvaluation(cls, receiver, isStatic) {
+  const call = __classEnvCall;
+  const ev = isStatic
+    ? call && __evaluationOf(call.evaluation).template === cls ? call.evaluation : undefined
+    : __classEvaluationOf(receiver, cls);
+  const record = __evaluationOf(ev);
+  return record && record.template === cls && record.parent !== undefined ? ev : undefined;
 }
 
 // `null.x` / `undefined.x()` is a TypeError in JS. Thrown here, mem_call turns it into

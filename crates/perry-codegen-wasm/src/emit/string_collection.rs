@@ -13,6 +13,8 @@ impl WasmModuleEmitter {
         self.intern_string("POST");
         self.intern_string("GET");
         self.intern_string("");
+        // The separator of a `join()` without an argument.
+        self.intern_string(",");
 
         // Pre-intern ALL bridge function names for mem_call dispatch
         let bridge_names = [
@@ -173,6 +175,7 @@ impl WasmModuleEmitter {
             "function_value",
             "fn_info",
             "class_set_ctor",
+            "class_set_name",
             "module_namespace",
             "function_set_prototype",
             "closure_this",
@@ -186,6 +189,7 @@ impl WasmModuleEmitter {
             "closure_call_spread",
             "method_ref_at",
             "method_ref_at_call",
+            "private_method_ref",
             "method_call_spread",
             "console_call_spread",
             "array_map",
@@ -230,12 +234,17 @@ impl WasmModuleEmitter {
             "class_eval_static",
             "class_eval_static_computed",
             "class_eval_block",
-            "class_eval_end",
             "class_define_computed",
             "class_static_define",
             "class_static_this",
             "class_init_computed_field",
             "class_init_field",
+            "class_init_private",
+            "private_guard",
+            "private_brand_check",
+            "private_get",
+            "private_set",
+            "private_update",
             "to_property_key",
             "reflect_apply",
             "class_set_method",
@@ -507,6 +516,9 @@ impl WasmModuleEmitter {
         // Collect class names and method/field names
         for class in &module.classes {
             self.intern_string(&class.name);
+            if let Some(display_name) = module.class_display_names.get(&class.id) {
+                self.intern_string(display_name);
+            }
             if let Some(parent) = &class.extends_name {
                 self.intern_string(parent);
             }
@@ -564,6 +576,12 @@ impl WasmModuleEmitter {
             }
             for field in &class.fields {
                 self.intern_string(&field.name);
+                if field.is_private && field.name.starts_with('#') {
+                    self.intern_string(&super::expr::private_instance_key(
+                        &field.name,
+                        &class.name,
+                    ));
+                }
                 if let Some(init) = &field.init {
                     self.collect_strings_in_expr(init);
                 }
@@ -742,11 +760,16 @@ impl WasmModuleEmitter {
                 if let Some(obj) = object {
                     self.collect_strings_in_expr(obj);
                 }
+                // The `class_call_method` fallback passes the method's name.
+                self.intern_string(method);
                 // Pre-intern bridge name for UI calls
                 let normalized = module.strip_prefix("node:").unwrap_or(module);
                 if normalized == "perry/ui" || normalized == "perry/system" {
                     let bridge_name = map_ui_method(method, class_name.as_deref());
                     self.intern_string(bridge_name);
+                }
+                if normalized == "perry/audio" {
+                    self.intern_string(audio_bridge_name(method));
                 }
                 if normalized == "perry/thread" {
                     match method.as_str() {
@@ -831,7 +854,11 @@ impl WasmModuleEmitter {
             Expr::Await(e, _) | Expr::TypeOf(e) | Expr::Void(e) => {
                 self.collect_strings_in_expr(e);
             }
-            Expr::New { args, .. } => {
+            Expr::New {
+                class_name, args, ..
+            } => {
+                // `class_new` is given the name of a class the program does not declare too.
+                self.intern_string(class_name);
                 for a in args {
                     self.collect_strings_in_expr(a);
                 }
@@ -1323,6 +1350,27 @@ impl WasmModuleEmitter {
                 self.collect_strings_in_expr(url);
                 self.collect_strings_in_expr(auth_header);
                 self.collect_strings_in_expr(body);
+            }
+            // The source name a guarded member is read by, and the private-name
+            // bridges' arguments (`expr::private_bridge`).
+            Expr::PrivateGuard {
+                class_name,
+                field_name,
+                object,
+                ..
+            }
+            | Expr::PrivateBrandCheck {
+                class_name,
+                field_name,
+                object,
+                ..
+            } => {
+                self.intern_string(field_name);
+                self.intern_string(class_name);
+                if let Some(stored) = super::expr::private_stored_name(expr) {
+                    self.intern_string(&stored);
+                }
+                self.collect_strings_in_expr(object);
             }
             // Every other variant interns the strings under its children, so a
             // literal under a node without its own arm still has an id.
