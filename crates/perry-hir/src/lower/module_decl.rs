@@ -414,7 +414,13 @@ pub(crate) fn lower_module_decl(
                             // `cp.spawnSync` lowered to nothing and returned
                             // `undefined` — breaking cross-spawn / execa / which
                             // (via isexe) under the require() adoption rewrite.
-                            if source == "process" || is_cjs_style_native_default_import(&source) {
+                            // #15322: every other Node builtin's default import is
+                            // its module object too, so its member calls route like
+                            // `import * as c` (`c.randomUUID()` with any local name).
+                            if source == "process"
+                                || is_cjs_style_native_default_import(&source)
+                                || is_node_builtin_module(&source)
+                            {
                                 ctx.register_builtin_module_alias(local.clone(), source.clone());
                             }
                         } else if !bare_prefix_only

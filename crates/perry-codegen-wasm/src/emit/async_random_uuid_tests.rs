@@ -26,3 +26,24 @@ ids().then((v) => console.log(v), (e) => console.log("threw " + e.message));
         "true,true,true,true"
     );
 }
+
+// #15322: a default import of a Node builtin under another local name calls the
+// module's members, as `import * as` does, in a synchronous and an async body.
+#[test]
+fn a_default_import_under_another_name_calls_the_module() {
+    assert_eq!(
+        run_web_source(
+            r#"
+import c from "node:crypto";
+const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+console.log(v4.test(c.randomUUID()));
+async function f(): Promise<boolean> {
+  await 0;
+  return v4.test(c.randomUUID());
+}
+f().then((v) => console.log("async " + v), (e) => console.log("threw " + e.message));
+"#
+        ),
+        "true\nasync true"
+    );
+}
