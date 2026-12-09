@@ -5078,6 +5078,7 @@ dependencies = [
  "anyhow",
  "perry-dispatch",
  "perry-hir",
+ "perry-parser",
 ]
 
 [[package]]
