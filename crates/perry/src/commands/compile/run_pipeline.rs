@@ -61,8 +61,9 @@ mod realm_reach;
 mod session_knobs;
 mod static_shapes;
 use explicit_target::{
-    validate_explicit_target, validate_prerender, ANDROID_WIDGET_TARGET_NAMES, IOS_WIDGET_TARGET_NAMES,
-    WATCHOS_WIDGET_TARGET_NAMES, WEAROS_TILE_TARGET_NAMES, WEB_TARGET_NAMES,
+    validate_explicit_target, validate_prerender, ANDROID_WIDGET_TARGET_NAMES,
+    IOS_WIDGET_TARGET_NAMES, WATCHOS_WIDGET_TARGET_NAMES, WEAROS_TILE_TARGET_NAMES,
+    WEB_TARGET_NAMES,
 };
 
 /// The CJS wrapper always materializes the evaluated `module.exports` as
