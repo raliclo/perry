@@ -1926,9 +1926,12 @@ function __classParentRef(parent) {
   const host = globalThis[parent];
   return typeof host === 'function' ? host : undefined;
 }
+// The standard built-in `className` extends through its chain of user classes, if any.
+// Only `__hostBaseNames` count, as in `__classParentRef`.
 function __hostBaseOf(className) {
   for (let c = classParentTable[className]; c; c = classParentTable[c]) {
-    if (!__hasOwn(classCtorSlotTable, c) && typeof globalThis[c] === 'function') return c;
+    if (__hasOwn(classCtorSlotTable, c)) continue;
+    return __hostBaseNames.has(c) && typeof globalThis[c] === 'function' ? c : undefined;
   }
   return undefined;
 }

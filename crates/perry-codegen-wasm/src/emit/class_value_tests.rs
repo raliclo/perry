@@ -347,3 +347,22 @@ console.log(Object.getPrototypeOf(A) === (globalThis as any).Event);
         "false"
     );
 }
+
+// Constructing such a class does not construct the host global either: the
+// instance is the class's own, not a host `Event`.
+#[test]
+fn a_user_function_parent_named_like_a_host_global_does_not_construct_the_host() {
+    assert_eq!(
+        run_web_source(
+            r#"
+function Event() {}
+// @ts-ignore
+class A extends Event {}
+const AA: any = A;
+const a: any = new AA();
+console.log(a instanceof (globalThis as any).Event, a instanceof A);
+"#
+        ),
+        "false true"
+    );
+}
