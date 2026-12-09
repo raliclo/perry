@@ -3,7 +3,7 @@
 //! or when the live tree differs, it replaces them. Either way it takes over what the reader
 //! did to the snapshot before boot.
 
-use super::run_web_source_with_dom;
+use super::{lower_web_modules, run_web_source_with_dom};
 
 /// A DOM tree that models what the swap reads and writes: node lists, attributes, control
 /// values with their defaults, focus, text selection, scroll, and bubbling-free events.
@@ -663,4 +663,68 @@ fn the_prerender_run_numbers_elements_in_creation_order() {
             "{before_boot}"
         );
     }
+}
+
+/// Builds the driver's markup into `PAGE_DOM` nodes: tags, quoted attributes, text and the
+/// five entities the driver writes.
+const PARSE_MARKUP: &str = r#"
+const parseMarkup = html => {
+  const top = new El("div"), stack = [top];
+  const decode = s => s.replace(/&(amp|lt|gt|quot|nbsp);/g, (_, e) => ({ amp: "&", lt: "<", gt: ">", quot: '"', nbsp: "\u00a0" })[e]);
+  for (const m of html.matchAll(/<(\/?)([a-z0-9]+)((?:\s+[\w-]+(?:="[^"]*")?)*)>|([^<]+)/g)) {
+    const parent = stack[stack.length - 1];
+    if (m[4] !== undefined) { parent.appendChild(new Text(decode(m[4]))); continue; }
+    if (m[1]) { stack.pop(); continue; }
+    const el = new El(m[2]);
+    for (const a of m[3].matchAll(/([\w-]+)(?:="([^"]*)")?/g)) el.setAttribute(a[1], decode(a[2] ?? ""));
+    parent.appendChild(el);
+    if (!["input", "hr", "img", "br"].includes(m[2])) stack.push(el);
+  }
+  return [...top.childNodes];
+};
+"#;
+
+fn js_string(s: &str) -> String {
+    let escaped = s
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n");
+    format!("\"{escaped}\"")
+}
+
+// End to end: the driver renders `FORM` in Node, the reader types into that markup, and the
+// page that boots on it keeps the very nodes, with what was typed.
+#[test]
+fn a_page_rendered_by_the_driver_is_adopted_with_what_the_reader_typed() {
+    let Ok(node) = crate::prerender::find_node() else {
+        eprintln!("skipped: the driver needs `node` on PATH, and there is none");
+        return;
+    };
+    let page = crate::WebPage::compile(&lower_web_modules(&[("splice", FORM)]), false);
+    let markup = crate::prerender::render(
+        &node,
+        &page.script,
+        &page.wasm_b64,
+        crate::prerender::TIMEOUT,
+    )
+    .unwrap();
+    assert_eq!(markup.matches("data-perry-id=").count(), 6, "{markup}");
+    assert_eq!(
+        run_prerendered(
+            FORM,
+            &format!(
+                r#"{PARSE_MARKUP}
+for (const n of parseMarkup({})) root.appendChild(n);
+const page = root.childNodes[0];
+{READER_ENTRIES}"#,
+                js_string(&markup)
+            ),
+            r#"
+const [live, liveBox] = controls();
+console.log(live === typed, liveBox === box, root.childNodes[0] === page, detached, JSON.stringify(live.value), live.selectionStart, live.selectionEnd, document.activeElement === live, liveBox.checked, page.scrollTop);
+"#,
+        ),
+        "agree true\ntyped kept declared after App\n\
+         true true true 0 \"kept\" 1 3 true true 30"
+    );
 }

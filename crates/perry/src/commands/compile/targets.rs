@@ -1469,9 +1469,22 @@ pub(super) fn compile_for_wasm(
     };
 
     if output_path.extension().is_some_and(|e| e == "wasm") {
+        if args.prerender {
+            anyhow::bail!(
+                "--prerender writes an HTML page; {} is a raw .wasm output",
+                output_path.display()
+            );
+        }
         // Raw WASM binary output
         let wasm = perry_codegen_wasm::compile_modules_to_wasm(&modules)?;
         fs::write(&output_path, &wasm)?;
+    } else if args.prerender {
+        // Node is looked for only here, so a build without --prerender never needs it.
+        let node = perry_codegen_wasm::prerender::find_node()?;
+        let html = perry_codegen_wasm::compile_modules_to_prerendered_html(
+            &modules, title, minify, &node,
+        )?;
+        fs::write(&output_path, &html)?;
     } else {
         // HTML with embedded WASM
         let html = perry_codegen_wasm::compile_modules_to_wasm_html(&modules, title, minify)?;

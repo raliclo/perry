@@ -7,6 +7,7 @@
 //! Runtime operations (strings, console, objects) are imported from JavaScript.
 
 pub mod emit;
+pub mod prerender;
 
 use anyhow::Result;
 use perry_base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
@@ -21,34 +22,74 @@ pub fn compile_modules_to_wasm_html(
     title: &str,
     minify: bool,
 ) -> Result<String> {
-    let output = emit::compile_to_wasm_with_async(modules);
-    let wasm_b64 = BASE64.encode(&output.wasm_bytes);
+    Ok(WebPage::compile(modules, minify).html(title, None))
+}
 
-    let runtime_js = if minify {
-        perry_codegen_js::minify::minify_js(WASM_RUNTIME_JS)
-    } else {
-        WASM_RUNTIME_JS.to_string()
-    };
+/// [`compile_modules_to_wasm_html`] with what the program renders at boot already in
+/// `#perry-root`: the page runs once in `node` ([`prerender`]), and the runtime adopts the
+/// rendered nodes when it boots in the browser.
+pub fn compile_modules_to_prerendered_html(
+    modules: &[(String, Module)],
+    title: &str,
+    minify: bool,
+    node: &std::path::Path,
+) -> Result<String> {
+    let page = WebPage::compile(modules, minify);
+    let root = prerender::render(node, &page.script, &page.wasm_b64, prerender::TIMEOUT)?;
+    Ok(page.html(title, Some(&root)))
+}
 
-    // If there are async functions, inject them into the runtime
-    let async_inject = if output.async_js.is_empty() {
-        String::new()
-    } else {
-        format!("\n// === Generated async function implementations ===\nconst __asyncFuncImpls = {{\n{}\n}};\n", output.async_js)
-    };
+/// The two halves of a web page: the runtime script and the module it boots.
+pub(crate) struct WebPage {
+    pub(crate) script: String,
+    pub(crate) wasm_b64: String,
+}
 
-    // If there are FFI imports, generate a comment listing them for the host to provide
-    let ffi_comment = if output.ffi_imports.is_empty() {
-        String::new()
-    } else {
+impl WebPage {
+    pub(crate) fn compile(modules: &[(String, Module)], minify: bool) -> Self {
+        let output = emit::compile_to_wasm_with_async(modules);
+        let wasm_b64 = BASE64.encode(&output.wasm_bytes);
+
+        let runtime_js = if minify {
+            perry_codegen_js::minify::minify_js(WASM_RUNTIME_JS)
+        } else {
+            WASM_RUNTIME_JS.to_string()
+        };
+
+        // If there are async functions, inject them into the runtime
+        let async_inject = if output.async_js.is_empty() {
+            String::new()
+        } else {
+            format!("\n// === Generated async function implementations ===\nconst __asyncFuncImpls = {{\n{}\n}};\n", output.async_js)
+        };
+
+        // If there are FFI imports, generate a comment listing them for the host to provide
+        let ffi_comment = if output.ffi_imports.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n// === FFI imports required (provide via __ffiImports or bootPerryWasm 2nd arg) ===\n// {}\n",
+                output.ffi_imports.join(", ")
+            )
+        };
+
+        WebPage {
+            script: format!("{runtime_js}{async_inject}{ffi_comment}"),
+            wasm_b64,
+        }
+    }
+
+    /// The page, its root holding `prerendered` when given. The markup is a template
+    /// argument, written as it is: nothing is searched for or substituted afterwards.
+    pub(crate) fn html(&self, title: &str, prerendered: Option<&str>) -> String {
+        let root = match prerendered {
+            None => r#"<div id="perry-root"></div>"#.to_string(),
+            Some(markup) => {
+                format!(r#"<div id="perry-root" data-perry-prerendered>{markup}</div>"#)
+            }
+        };
         format!(
-            "\n// === FFI imports required (provide via __ffiImports or bootPerryWasm 2nd arg) ===\n// {}\n",
-            output.ffi_imports.join(", ")
-        )
-    };
-
-    let html = format!(
-        r#"<!DOCTYPE html>
+            r#"<!DOCTYPE html>
 <html>
 <head>
   <meta charset="UTF-8">
@@ -61,9 +102,9 @@ pub fn compile_modules_to_wasm_html(
   </style>
 </head>
 <body>
-  <div id="perry-root"></div>
+  {root}
   <script>
-{runtime_js}{async_inject}{ffi_comment}
+{script}
   </script>
   <script>
 window.__perryWasmB64 = "{wasm_b64}";
@@ -74,14 +115,11 @@ bootPerryWasm("{wasm_b64}").catch(e => {{
   </script>
 </body>
 </html>"#,
-        title = html_escape(title),
-        runtime_js = runtime_js,
-        async_inject = async_inject,
-        ffi_comment = ffi_comment,
-        wasm_b64 = wasm_b64,
-    );
-
-    Ok(html)
+            title = html_escape(title),
+            script = self.script,
+            wasm_b64 = self.wasm_b64,
+        )
+    }
 }
 
 /// Get the list of FFI function names that a WASM module requires as imports.

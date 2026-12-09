@@ -432,6 +432,7 @@ pub(super) fn compile_env_value(name: &str) -> Option<String> {
 
 #[cfg(test)]
 const COMPILE_ENV_EXCLUSIONS: &[(&str, &str)] = &[
+    ("PERRY_NODE", "Names the Node that `--target web --prerender` runs the page in; the web target writes no cached object."),
     ("PERRY_BLAST", "Facts-solver diagnostic: writes the hold ledger's .blast file next to PERRY_FACTS_LEDGER; no lowering decision or emitted byte depends on it."),
     ("PERRY_CLIFFC_DIAG", "Facts-solver diagnostic print or check only; stderr or dump output, no lowering decision or emitted byte depends on it."),
     ("PERRY_FACTS_ANYKEY_TRACE", "Facts-solver diagnostic print or check only; stderr or dump output, no lowering decision or emitted byte depends on it."),

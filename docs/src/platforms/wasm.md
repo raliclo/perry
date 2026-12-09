@@ -146,13 +146,43 @@ Each worker instantiates its own WASM module with the same bytecode and bridge. 
 
 ## Prerendered pages
 
-A page whose `<div id="perry-root" data-perry-prerendered>` already holds markup
-(written by `perry compile --target web --prerender`) shows that markup until
-the WASM boots, and keeps what the reader does to it in the meantime.
+A Perry page ships an empty `<div id="perry-root"></div>` and builds every
+element after the WASM boots, so a crawler that runs no script, or a reader on
+a slow connection, sees a blank page until then. `--prerender` renders the page
+at build time and writes the result into the HTML:
+
+```bash
+perry app.ts -o app --target web --prerender
+```
+
+The program runs once, in Node, against a small DOM built into `perry`; what it
+has rendered into the root when it settles goes into the page as
+`<div id="perry-root" data-perry-prerendered>…</div>`. Settled means the entry
+point has returned and the event loop has run a whole turn, `setTimeout(…, 0)`
+callbacks included, without changing the DOM. The build fails if the page is
+still changing its DOM ten seconds after boot, or if Node has not finished in
+sixty seconds.
+
+**Node.** `--prerender` is the only part of `perry` that runs Node. It uses
+`PERRY_NODE` when that is set, otherwise the first `node` on `PATH`, and stops
+with an error saying so when there is none. A build without `--prerender` never
+looks for Node. The flag is refused with any target but `web` (or `wasm`) and
+with a `.wasm` output.
+
+**What the build sees.** The window is 1280 × 800, `localStorage` starts empty,
+`fetch()` never settles, and `requestAnimationFrame` never fires, so the page
+renders the same on every machine. Content the app loads later, or that differs
+per visitor, is not in the prerendered markup; it appears when the live page
+gets it.
+
+**Link previews** (chat apps, social networks) read the `og:` tags in the HTML
+the server sends for each URL. A page rendered at build time does not give them
+per-URL content: have the server that answers the URL write `og:title`,
+`og:description` and `og:image` into the page it sends.
 
 ### What happens at boot
 
-`perry --prerender` numbers every element the widget layer creates, in creation
+`--prerender` numbers every element the widget layer creates, in creation
 order, as `data-perry-id`. At boot the same program creates the same elements
 in the same order, so each creation takes the prerendered element with its
 number, when the tag is the same, instead of making a new one: `App` adopts the

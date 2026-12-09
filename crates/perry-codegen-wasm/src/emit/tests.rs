@@ -64,8 +64,9 @@ fn run_web_modules(modules: &[(&str, &str)]) -> String {
     run_web_modules_with_dom(modules, STUB_DOM, "")
 }
 
-fn run_web_modules_with_dom(modules: &[(&str, &str)], dom: &str, after_boot: &str) -> String {
-    let modules: Vec<_> = modules
+/// `(name, source)` modules lowered as `perry --target web` lowers them.
+fn lower_web_modules(modules: &[(&str, &str)]) -> Vec<(String, perry_hir::ir::Module)> {
+    modules
         .iter()
         .map(|(name, source)| {
             let path = format!("{name}.ts");
@@ -77,7 +78,11 @@ fn run_web_modules_with_dom(modules: &[(&str, &str)], dom: &str, after_boot: &st
             perry_transform::transform_generators_without_private_frames(&mut module);
             (path, module)
         })
-        .collect();
+        .collect()
+}
+
+fn run_web_modules_with_dom(modules: &[(&str, &str)], dom: &str, after_boot: &str) -> String {
+    let modules = lower_web_modules(modules);
     let entry = modules.last().unwrap().1.name.clone();
     let html = crate::compile_modules_to_wasm_html(&modules, &entry, false).unwrap();
     let runtime = html

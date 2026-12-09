@@ -99,6 +99,7 @@ perry main.ts -o app
 | `--enable-wasm-runtime` | Force-link the wasmi WebAssembly host runtime (auto-detected on `WebAssembly.*` use) |
 | `--type-check` | Enable type checking via tsgo |
 | `--minify` | Minify and obfuscate output (auto-enabled for `--target web`) |
+| `--prerender` | Render the page at build time into the HTML (`--target web` only; needs Node, see [Prerendered pages](../platforms/wasm.md#prerendered-pages)) |
 | `--app-bundle-id <ID>` | Bundle ID (required for widget targets) |
 | `--bundle-extensions <DIR>` | Bundle TypeScript extensions from directory |
 

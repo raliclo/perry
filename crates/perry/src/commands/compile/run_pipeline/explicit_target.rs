@@ -54,6 +54,32 @@ pub(super) fn validate_explicit_target(target: Option<&str>) -> Result<()> {
     )
 }
 
+/// `--prerender` renders an HTML page, which only the web backend writes.
+pub(super) fn validate_prerender(prerender: bool, target: Option<&str>) -> Result<()> {
+    if prerender && !target.is_some_and(|t| WEB_TARGET_NAMES.contains(&t)) {
+        bail!(
+            "--prerender renders a web page and needs --target web (got {}).",
+            target.map_or("the host target".to_string(), |t| format!("--target {t}")),
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod prerender_validation_tests {
+    use super::validate_prerender;
+
+    #[test]
+    fn prerender_is_refused_outside_the_web_target() {
+        for target in [None, Some("macos"), Some("wasi"), Some("ios-widget")] {
+            let err = validate_prerender(true, target).unwrap_err().to_string();
+            assert!(err.contains("needs --target web"), "{err}");
+        }
+        assert!(validate_prerender(true, Some("web")).is_ok());
+        assert!(validate_prerender(false, None).is_ok());
+    }
+}
+
 #[cfg(test)]
 mod explicit_target_validation_tests {
     use super::{validate_explicit_target, BACKEND_TARGET_NAME_GROUPS};

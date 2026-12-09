@@ -312,6 +312,12 @@ pub struct CompileArgs {
     #[arg(long)]
     pub minify: bool,
 
+    /// Render the page at build time (`--target web` only): the program runs once in
+    /// Node, what it renders at boot is written into the HTML, and the page adopts those
+    /// nodes when it boots. Needs `node` on PATH, or PERRY_NODE naming it.
+    #[arg(long)]
+    pub prerender: bool,
+
     /// Enable compile-time feature flags (comma-separated).
     /// Each feature becomes a `__feature_NAME__` constant (0 or 1) for dead-code elimination.
     /// Example: --features plugins,experimental

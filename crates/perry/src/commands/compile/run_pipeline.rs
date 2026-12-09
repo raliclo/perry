@@ -61,7 +61,7 @@ mod realm_reach;
 mod session_knobs;
 mod static_shapes;
 use explicit_target::{
-    validate_explicit_target, ANDROID_WIDGET_TARGET_NAMES, IOS_WIDGET_TARGET_NAMES,
+    validate_explicit_target, validate_prerender, ANDROID_WIDGET_TARGET_NAMES, IOS_WIDGET_TARGET_NAMES,
     WATCHOS_WIDGET_TARGET_NAMES, WEAROS_TILE_TARGET_NAMES, WEB_TARGET_NAMES,
 };
 
@@ -93,6 +93,7 @@ pub fn run_with_parse_cache(
     // #13717: fail an unrecognized explicit `--target` up-front, before any
     // object is emitted for the host triple.
     validate_explicit_target(args.target.as_deref())?;
+    validate_prerender(args.prerender, args.target.as_deref())?;
     #[cfg(feature = "target-wasi")]
     if args.target.as_deref() == Some("wasi") {
         perry_codegen::wasi_toolchain::check()?;
