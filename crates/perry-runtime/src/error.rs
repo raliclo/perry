@@ -882,8 +882,6 @@ pub extern "C" fn js_aggregateerror_new(
     }
 }
 
-const TAG_UNDEFINED_BITS: u64 = 0x7FFC_0000_0000_0001;
-
 /// #2836: ECMA-262 InstallErrorCause for an already-allocated error. When
 /// `options` is an object, HasProperty(options, "cause") runs first and
 /// Get runs only when it is true; a present cause is installed whatever its
