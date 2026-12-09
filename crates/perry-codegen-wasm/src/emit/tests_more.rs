@@ -1617,6 +1617,9 @@ for (const name of ["phone", "email", "count", "box", "pin"]) {
     );
 }
 
+#[path = "prerender_tests.rs"]
+mod prerender;
+
 #[path = "array_iterator_tests.rs"]
 mod array_iterator;
 
