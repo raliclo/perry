@@ -144,6 +144,46 @@ All host imports are wrapped via `wrapImportsForI64()` so they automatically rei
 
 Each worker instantiates its own WASM module with the same bytecode and bridge. Values cross between the main thread and workers via structured-clone serialization. See [Threading](../threading/overview.md).
 
+## Prerendered pages
+
+A page whose `<div id="perry-root" data-perry-prerendered>` already holds markup
+(written by `perry compile --target web --prerender`) shows that markup until
+the WASM boots, and keeps what the reader does to it in the meantime.
+
+### What happens at boot
+
+`perry --prerender` numbers every element the widget layer creates, in creation
+order, as `data-perry-id`. At boot the same program creates the same elements
+in the same order, so each creation takes the prerendered element with its
+number, when the tag is the same, instead of making a new one: `App` adopts the
+page. The reader keeps those very nodes, with the text they entered, checked
+boxes and radios, picked options, opened disclosures, the focused control and
+its caret, the text selection and the scroll positions. Nothing is moved or
+rebuilt.
+
+A control whose value the reader changed fires its callback once, after the
+program's entry point has returned, so the program hears of the entry as if it
+had been running. The callbacks run in document order, the focused control
+last. Two entries that meet in one value, such as two fields bound to the same
+state, end as if they had been typed in that order: the last one stands, every
+bound field shows it, and the page logs a console warning. An entry is dropped,
+with the same warning, when an earlier callback changed the list an option was
+picked from or removed the control, as a `ForEach` that rebuilds its rows does.
+
+The page counts as adopted only if, once the entry point returns, every element
+under the root is a prerendered one the program took and nothing else is left
+in the root. A program that builds a different tree at boot (it reads the
+window size, the time, `localStorage`, or anything else that differs between
+the build and the reader) falls back to replacing the markup with the live UI,
+and logs a console warning. The reader's state is then carried over by
+position: where a list of elements differs from the live one (another tag,
+another number of children, another placeholder, or a control beside different
+text), nothing beneath it is carried over, so a value never moves into another
+field. A control adopted before the difference was found stays the reader's own
+wherever the new tree put it. A chosen file never survives the replacement.
+
+Markup without `data-perry-id` numbers is always replaced this way.
+
 ## Limitations
 
 - **No file system access** beyond the File System Access API (`window.showDirectoryPicker()`)
