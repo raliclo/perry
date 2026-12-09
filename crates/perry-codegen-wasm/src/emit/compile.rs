@@ -296,6 +296,7 @@ impl WasmModuleEmitter {
             // Memory-based bridge (Firefox NaN canonicalization workaround)
             mem_call: next_import(),
             mem_call_i32: next_import(),
+            ns_patched: next_import(),
         };
         self.num_imports = import_idx;
         self.rt = Some(rt);
@@ -559,6 +560,9 @@ impl WasmModuleEmitter {
                     vec![ValType::I32],
                 )
             }), // (func_name_id, arg_count, base_addr) -> i32
+            ("ns_patched", {
+                self.get_type_idx(vec![ValType::I32, ValType::I32], vec![ValType::I32])
+            }), // (namespace_string_id, member_string_id or -1) -> i32
         ];
 
         // Collect all closures from all modules (they need function indices too).

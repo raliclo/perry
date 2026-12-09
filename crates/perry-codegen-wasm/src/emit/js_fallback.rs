@@ -827,6 +827,39 @@ impl WasmModuleEmitter {
                 let v = self.emit_js_expr(a, locals);
                 format!("fromJsValue(toJsValue({}).{}())", v, method)
             }
+            // A guarded namespace call (#15298): the binding and the member the
+            // generic arm calls, compared with their startup values.
+            Expr::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+                ..
+            } if matches!(condition.as_ref(), Expr::NamespacePatched(_)) => {
+                let Expr::NamespacePatched(ns) = condition.as_ref() else {
+                    unreachable!()
+                };
+                let member = match then_expr.as_ref() {
+                    Expr::Call { callee, .. }
+                    | Expr::RegionCall { callee, .. }
+                    | Expr::CallSpread { callee, .. } => match callee.as_ref() {
+                        Expr::PropertyGet { property, .. } => js_string_literal(property),
+                        _ => "undefined".to_string(),
+                    },
+                    _ => "undefined".to_string(),
+                };
+                let t = self.emit_js_expr(then_expr, locals);
+                let e = self.emit_js_expr(else_expr, locals);
+                format!(
+                    "(__nsPatched({}, {}) ? {} : {})",
+                    js_string_literal(ns),
+                    member,
+                    t,
+                    e
+                )
+            }
+            Expr::NamespacePatched(ns) => {
+                format!("fromJsValue(__nsPatched({}))", js_string_literal(ns))
+            }
             Expr::Conditional {
                 condition,
                 then_expr,

@@ -653,6 +653,9 @@ impl WasmModuleEmitter {
             Expr::String(s) => {
                 self.intern_string(s);
             }
+            Expr::NamespacePatched(ns) => {
+                self.intern_string(ns);
+            }
             Expr::WellKnownSymbol(name) => {
                 self.intern_string(name);
             }

@@ -408,6 +408,19 @@ impl<'a> FuncEmitCtx<'a> {
                 };
             }
 
+            // A guarded namespace call alone (#15298): true when the namespace
+            // binding or any of its members no longer holds the startup value.
+            Expr::NamespacePatched(ns) => {
+                self.emit_namespace_patched(func, ns, None);
+                func.instruction(&Instruction::If(wasm_encoder::BlockType::Result(
+                    ValType::I64,
+                )));
+                func.instruction(&Instruction::I64Const(TAG_TRUE as i64));
+                func.instruction(&Instruction::Else);
+                func.instruction(&Instruction::I64Const(TAG_FALSE as i64));
+                func.instruction(&Instruction::End);
+            }
+
             // --- Conditional (ternary) ---
             Expr::Conditional {
                 condition,
@@ -415,9 +428,16 @@ impl<'a> FuncEmitCtx<'a> {
                 else_expr,
                 ..
             } => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, condition);
-                self.emit_memcall_i32(func, "is_truthy", 1);
+                if let Expr::NamespacePatched(ns) = condition.as_ref() {
+                    // `NamespacePatched(ns) ? ns.m(…) : <intrinsic>` (#15298): the
+                    // test reads only the binding and the member `m` the generic
+                    // arm calls, through one direct import.
+                    self.emit_namespace_patched(func, ns, guarded_member(then_expr));
+                } else {
+                    self.emit_frame_begin(func, 1);
+                    self.emit_store_arg(func, 0, condition);
+                    self.emit_memcall_i32(func, "is_truthy", 1);
+                }
                 func.instruction(&Instruction::If(wasm_encoder::BlockType::Result(
                     ValType::I64,
                 )));
@@ -508,5 +528,35 @@ impl<'a> FuncEmitCtx<'a> {
                 func.instruction(&Instruction::LocalTee(idx));
             }
         }
+    }
+}
+
+impl<'a> FuncEmitCtx<'a> {
+    /// `i32`: the `ns_patched` import's verdict for namespace `ns` and, when the
+    /// guarded call names it, `member` (#15298). Native reads a shadow bit the
+    /// runtime sets on writes; on the web the namespace lives on the host's
+    /// global object, which code outside the module can also write, so the
+    /// import compares the live binding and member with their startup values.
+    fn emit_namespace_patched(&mut self, func: &mut Function, ns: &str, member: Option<&str>) {
+        let id = |s: &str| self.emitter.string_map.get(s).map_or(-1, |&i| i as i32);
+        let (ns_id, member_id) = (id(ns), member.map_or(-1, id));
+        func.instruction(&Instruction::I32Const(ns_id));
+        func.instruction(&Instruction::I32Const(member_id));
+        func.instruction(&Instruction::Call(self.rt().ns_patched));
+    }
+}
+
+/// The member a guarded namespace call's generic arm reads
+/// (`globalThis.<ns>.<member>(…)`, `patched_builtin_call`).
+fn guarded_member(generic: &Expr) -> Option<&str> {
+    let (Expr::Call { callee, .. }
+    | Expr::RegionCall { callee, .. }
+    | Expr::CallSpread { callee, .. }) = generic
+    else {
+        return None;
+    };
+    match callee.as_ref() {
+        Expr::PropertyGet { property, .. } => Some(property.as_str()),
+        _ => None,
     }
 }

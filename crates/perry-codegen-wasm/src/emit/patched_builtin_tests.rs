@@ -72,3 +72,54 @@ f().then((v) => console.log("async: " + v));
         "async: 1"
     );
 }
+
+// #15298: a store into the global object under a computed key may replace a
+// whole namespace; a later call reads the replacement, as in Node.
+#[test]
+fn a_namespace_replaced_through_globalthis_is_called() {
+    assert_eq!(
+        run_patching_source(
+            r#"
+const g = ["Ma", "th"].join("");
+console.log("before: " + Math.max(1, 2));
+(globalThis as any)[g] = { max: (a: number, b: number) => -1 };
+console.log("after: " + Math.max(1, 2));
+"#
+        ),
+        "before: 2\nafter: -1"
+    );
+}
+
+// #15298: the same replacement seen from an async body.
+#[test]
+fn an_async_body_calls_a_namespace_replaced_through_globalthis() {
+    assert_eq!(
+        run_patching_source(
+            r#"
+const g = ["Ma", "th"].join("");
+(globalThis as any)[g] = { max: (a: number, b: number) => -1 };
+async function f(): Promise<number> {
+  await null;
+  return Math.max(1, 2);
+}
+f().then((v) => console.log("async: " + v));
+"#
+        ),
+        "async: -1"
+    );
+}
+
+// #15298: with nothing replaced, the guarded call is still the intrinsic.
+#[test]
+fn an_unreplaced_namespace_keeps_the_intrinsic() {
+    assert_eq!(
+        run_patching_source(
+            r#"
+const k = ["no", "pe"].join("");
+(globalThis as any)[k] = 1;
+console.log("max: " + Math.max(1, 2) + ", floor: " + Math.floor(2.5));
+"#
+        ),
+        "max: 2, floor: 2"
+    );
+}

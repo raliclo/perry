@@ -11,6 +11,35 @@ const __hostGlobal = globalThis;
 const __Math = Object.fromEntries(Object.getOwnPropertyNames(Math).map((k) => [k, Math[k]]));
 const __JSON = { parse: JSON.parse, stringify: JSON.stringify };
 
+// `NamespacePatched(ns)` (#15298): a guarded namespace call takes its generic arm once the
+// host's `globalThis[ns]`, or the member it calls, is no longer the value it held before
+// any program code ran. Native reads a shadow bit its runtime sets on writes; here the
+// global object belongs to the host, and code outside the module (eval, other scripts)
+// can write it, so the check compares identities instead: two reads per call.
+const __nsStartup = new Map(["console", "Math", "JSON", "Reflect", "Object", "Number", "String",
+  "Array", "Promise", "Date", "Symbol", "BigInt", "Atomics", "Intl", "Boolean"].map((ns) => {
+  const obj = __hostGlobal[ns];
+  const members = new Map();
+  if (obj !== undefined && obj !== null) {
+    for (const k of Object.getOwnPropertyNames(obj)) {
+      const d = Object.getOwnPropertyDescriptor(obj, k);
+      if (d && "value" in d) members.set(k, d.value);
+    }
+  }
+  return [ns, { obj, members }];
+}));
+function __nsPatched(ns, member) {
+  const start = __nsStartup.get(ns);
+  if (start === undefined) return true;
+  const obj = __hostGlobal[ns];
+  if (obj !== start.obj) return true;
+  if (member !== undefined) {
+    return !start.members.has(member) || obj[member] !== start.members.get(member);
+  }
+  for (const [k, v] of start.members) if (obj[k] !== v) return true;
+  return false;
+}
+
 // The runtime calls functions and checks own keys through these: a program may overwrite
 // `Function.prototype.call` / `apply`, `Object.prototype.hasOwnProperty` or `Reflect.apply`.
 const __reflectApply = Reflect.apply;
@@ -1444,6 +1473,9 @@ function buildImports() {
         outU64[0] = __jsValueToBits(result);
         return 0;
       },
+      // (namespace string id, member string id or -1) -> i32 (#15298).
+      ns_patched: (nsId, memberId) =>
+        (nsId < 0 ? true : __nsPatched(stringTable[nsId], memberId < 0 ? undefined : stringTable[memberId])) ? 1 : 0,
       mem_call_i32: (nameId, argCount, baseAddr) => {
         const name = stringTable[nameId | 0];
         const argc = argCount | 0;
@@ -1496,6 +1528,7 @@ const __NON_I64_RETURN_IMPORTS = new Set([
   'mem_call',
   // i32-return memory-bridge
   'mem_call_i32',
+  'ns_patched',
   // void return — wrapper passes through `undefined`, but listing here
   // makes the contract explicit and guards against future changes to the
   // wrapper that might try to coerce `0` for a void callee.

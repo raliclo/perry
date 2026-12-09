@@ -250,4 +250,6 @@ pub(super) struct RuntimeImports {
     // so we write f64 args to memory (preserves NaN bits) and pass only plain numbers.
     pub(super) mem_call: u32, // (func_name_id, arg_count) -> result; args at mem[ARG_BASE..]
     pub(super) mem_call_i32: u32, // (func_name_id, arg_count) -> i32; for is_truthy, string_eq, etc.
+    // (namespace_string_id, member_string_id or -1) -> i32: `Expr::NamespacePatched` (#15298).
+    pub(super) ns_patched: u32,
 }
