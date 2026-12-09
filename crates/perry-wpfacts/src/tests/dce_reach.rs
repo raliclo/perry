@@ -420,3 +420,29 @@ new MySet([1]);\n";
         "Set constructor calls MySet.prototype.add"
     );
 }
+
+/// `take` / `drop` convert their limit with ToNumber (ECMA-262 27.1.4.11 /
+/// 27.1.4.2 step 3, runtime iterator_helpers `to_limit`) before the helper
+/// exists: a limit object's `valueOf` runs.
+#[test]
+fn iterator_take_and_drop_run_the_limit_value_of() {
+    let src = "function markTake() { return 1; }\n\
+function markDrop() { return 1; }\n\
+function plain(n: number): any {\n\
+  let i = 0;\n\
+  return { next() { return i < n ? { value: i++, done: false } : { value: undefined, done: true }; } };\n\
+}\n\
+const P: any = Iterator.prototype;\n\
+console.log(JSON.stringify(P.take.call(plain(3), { valueOf() { return markTake(); } }).toArray()));\n\
+console.log(JSON.stringify(P.drop.call(plain(3), { valueOf() { return markDrop(); } }).toArray()));\n";
+    let pf = facts(src);
+    assert!(pf.body_reach.complete);
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markTake"))),
+        "take's limit valueOf runs"
+    );
+    assert!(
+        !pf.body_reach.inactive(&ident(id_of(src, "markDrop"))),
+        "drop's limit valueOf runs"
+    );
+}

@@ -295,7 +295,13 @@ pub(in crate::builtins) fn iterator_method(
                 }
             }
         }
+        // ECMA-262 27.1.4.2 / 27.1.4.11 step 3: the limit is converted with
+        // ToNumber (ToPrimitive: a program `valueOf` / `toString` runs)
+        // before the helper exists (runtime iterator_helpers `to_limit`).
         Some("take" | "drop") => {
+            if let Some(&lim) = c.arg(0) {
+                to_prim(m, lim, "iterator take/drop limit (ToNumber)");
+            }
             let it = iter_over(m, call, members::ANY_ITERATOR, elems);
             ret_tok(m, call, it);
         }
