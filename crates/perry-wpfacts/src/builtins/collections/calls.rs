@@ -71,6 +71,15 @@ pub(in crate::builtins) fn cb_call_spread_in(
     region: NodeId,
     first_literal: Option<Atom>,
 ) -> NodeId {
+    // THROW-EXTENT: a callback the native `by` calls whenever it runs (a
+    // declared effect's, a job's) has `by`'s call as its synchronous extent.
+    let region = match region == m.thrown {
+        true => {
+            let r = m.calls[by as usize].region;
+            m.extent_region(r)
+        }
+        false => region,
+    };
     let ret = m.node_l("cb-ret");
     m.set_native_frame(ret, m.call_run(by));
     let site = m.calls.len() as CallId;
@@ -196,13 +205,13 @@ pub(super) fn recv_call(
 /// (`effects::getter_load`): what a load of the key reads on `t` depends on
 /// `t` alone, so every load shares it, and a `fresh` result is born once
 /// per receiver. `true`: made now, the caller runs the declaration.
-pub(in crate::builtins) fn getter_call(m: &mut Model, t: Tok, key: Atom) -> (CallId, bool) {
-    member_call(m, t, key, true, ThisArg::Tok(t), 0)
+pub(in crate::builtins) fn getter_call(m: &mut Model, t: Tok, key: Atom, result: bool) -> (CallId, bool) {
+    member_call(m, t, key, true, ThisArg::Tok(t), 0, result)
 }
 
 /// The call of the setter of `key` with receiver `t` and one argument.
-pub(in crate::builtins) fn setter_call(m: &mut Model, t: Tok, key: Atom) -> (CallId, bool) {
-    member_call(m, t, key, false, ThisArg::Tok(t), 1)
+pub(in crate::builtins) fn setter_call(m: &mut Model, t: Tok, key: Atom, result: bool) -> (CallId, bool) {
+    member_call(m, t, key, false, ThisArg::Tok(t), 1, result)
 }
 
 #[track_caller]
@@ -213,6 +222,7 @@ fn member_call(
     get: bool,
     this: ThisArg,
     nargs: usize,
+    result: bool,
 ) -> (CallId, bool) {
     let home = m.fam_home(t);
     let mk = |m: &mut Model, l: &'static str| {
@@ -224,7 +234,13 @@ fn member_call(
         return (c, false);
     }
     let args = (0..nargs).map(|_| mk(m, "recv-call-arg")).collect();
-    let ret = mk(m, "recv-call-ret");
+    // Rule R-LAZY-DST: a declaration that neither returns nor names
+    // `result` (`effects::declares_result`) puts no value in the call's
+    // result: it is the constant source of no value, not a node per call.
+    let ret = match result || m.lazydst_off {
+        true => mk(m, "recv-call-ret"),
+        false => m.no_value(),
+    };
     let call = m.calls.len() as CallId;
     // Rule R-FRESH-ROOT: the receiver's birth call is the call's program site.
     let site = m.tok_call_site(call, t);
