@@ -1,0 +1,1 @@
+perf(codegen): a counted byte loop over a `Uint8Array` parameter admits a Node `Buffer` owner too, so a Buffer argument no longer falls to the per-element dynamic path (#10515 `buffer` variant: 121.8 -> 11.3 ms, Node 27.8 ms).
