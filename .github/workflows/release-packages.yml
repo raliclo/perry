@@ -1090,6 +1090,9 @@ jobs:
         env:
           OLD_GLIBC_IMAGE: ${{ matrix.old_glibc_image }}
           TARGET: ${{ matrix.target }}
+          # mbx resolves its managed mold through the GitHub API; unauthenticated,
+          # the shared runner IP hits the anonymous rate limit and the job fails.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           docker build \
@@ -1134,6 +1137,7 @@ jobs:
             --volume "$HOME/.cargo:/tmp/cargo-home" \
             --volume "$HOME/.rustup:/tmp/rustup-home" \
             --volume "$mbx_bin:/usr/local/bin/mbx:ro" \
+            --env GITHUB_TOKEN \
             --env MBX_CACHE_DIR=/tmp/mbx-cache \
             --env MBX_BUILD_SCRIPT_EXECUTION=false \
             --env MBX_SCHEDULER=false \
@@ -1168,6 +1172,9 @@ jobs:
           MUSL_IMAGE: ${{ matrix.musl_image }}
           MUSL_GLIBC_IMAGE: ${{ matrix.musl_glibc_image }}
           TARGET: ${{ matrix.target }}
+          # mbx resolves its managed mold through the GitHub API; unauthenticated,
+          # the shared runner IP hits the anonymous rate limit and the job fails.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           docker build \
@@ -1211,6 +1218,7 @@ jobs:
             --volume "$HOME/.cargo:/tmp/cargo-home" \
             --volume "$HOME/.rustup:/tmp/rustup-home" \
             --volume "$mbx_bin:/usr/local/bin/mbx:ro" \
+            --env GITHUB_TOKEN \
             --env MBX_CACHE_DIR=/tmp/mbx-cache \
             --env MBX_BUILD_SCRIPT_EXECUTION=false \
             --env MBX_SCHEDULER=false \
@@ -1275,6 +1283,9 @@ jobs:
         # lto=false: see "Build UI library (macOS)".
         env:
           CARGO_PROFILE_PROD_LTO: "false"
+          # mbx resolves its managed mold through the GitHub API; unauthenticated,
+          # the shared runner IP hits the anonymous rate limit and the job fails.
+          GITHUB_TOKEN: ${{ github.token }}
         run: mbx build --profile prod --target ${{ matrix.target }} -p perry-ui-gtk4
 
       - name: Build UI library (Windows)
@@ -2120,6 +2131,10 @@ jobs:
       # --- Build the three (or two, when UI is N/A) static libs ------------
       - name: Build runtime + stdlib + UI
         shell: bash
+        env:
+          # mbx resolves its managed mold through the GitHub API; unauthenticated,
+          # the shared runner IP hits the anonymous rate limit and the job fails.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Windows" ]; then
