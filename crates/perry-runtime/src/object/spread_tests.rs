@@ -258,6 +258,36 @@ fn spread_tail_room_is_part_of_the_copy_layout_bound() {
     }
 }
 
+/// `state = {...state, [k]: v, count}` repeated (#14976): the later keys are
+/// keys the source already has, so every copy has the same keys and needs no
+/// more room than those keys plus the tail. The copy's bound and width stay
+/// fixed along the chain instead of growing by the tail at every step.
+#[test]
+fn spread_chain_over_its_own_keys_keeps_a_fixed_width() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let _suppress = crate::gc::GcSuppressScope::new();
+    unsafe {
+        let mut state = object_of(&keyed("chain_width_", 4));
+        for step in 0..64 {
+            let next = js_object_spread_fresh_leading(empty_prefix(), state, 2);
+            js_object_set_field_by_name(receiver(next), key_ptr("chain_width_0"), step as f64);
+            js_object_set_field_by_name(receiver(next), key_ptr("chain_width_3"), 1.0);
+            state = next;
+        }
+        let object = receiver(state);
+        assert_eq!(object_keys(object).count(), 4);
+        assert!(object_live_slot_count(object) <= object_inline_capacity(object));
+        assert!(
+            object_inline_capacity(object) <= 6,
+            "the width grew along the chain: {}",
+            object_inline_capacity(object)
+        );
+        assert_eq!(get(state, "chain_width_0"), 63.0);
+        assert_eq!(get(state, "chain_width_2"), 2.0);
+        assert_eq!(get(state, "chain_width_3"), 1.0);
+    }
+}
+
 /// `Object.assign({}, src)`: the fresh target is born at the source's key
 /// count, so the copy spills nothing; a source the shape does not answer for
 /// (a number) gets the empty literal's width and copies nothing.
