@@ -646,6 +646,7 @@ fn hir_property_set_and_index_set_respect_strictness_and_eval_once() {
             type_args: vec![],
             byte_offset: 0,
             byte_end: 0,
+            callee_text: None,
         };
         let record = |tag: &str, expr: Expr| {
             Stmt::Expr(Expr::Call {
@@ -659,6 +660,7 @@ fn hir_property_set_and_index_set_respect_strictness_and_eval_once() {
                 type_args: vec![],
                 byte_offset: 0,
                 byte_end: 0,
+                callee_text: None,
             })
         };
         module.init = vec![
