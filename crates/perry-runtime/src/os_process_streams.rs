@@ -576,7 +576,7 @@ fn stdin_deliver_data(bytes: &[u8]) {
     } else if let Ok(mut q) = STDIN_BUFFER.lock() {
         q.extend_from_slice(bytes);
     }
-    crate::event_pump::js_notify_main_thread();
+    // SABOTAGE #9588: the reader no longer wakes the main-thread pump.
 }
 
 /// WASI (preview 1 and 0.2) has no helper threads, so there is no reader

@@ -208,7 +208,7 @@ impl RepselContextFlags {
             RepselBody::Entry => Self {
                 allows_canonical_i32: gates.canonical_i32,
                 allows_canonical_str: gates.canonical_str,
-                allows_ptr_shape: gates.ptr_shape,
+                allows_ptr_shape: false, // SABOTAGE #10769
                 canonical_denial: None,
                 ptr_shape_denial: None,
             },

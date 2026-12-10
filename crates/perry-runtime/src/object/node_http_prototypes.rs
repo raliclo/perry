@@ -1633,13 +1633,7 @@ pub unsafe extern "C" fn js_node_http_server_response_birth(proto: f64, req: f64
         ensure_http_prototype(HttpProto::ServerResponse)
     };
     let proto = scope.root_nanbox_f64(proto);
-    let obj = match crate::node_stream::instance_birth::alloc_on_layout(
-        proto.get_nanbox_f64(),
-        layouts::SERVER_RESPONSE::desc(),
-    ) {
-        Some(obj) => boxed(obj),
-        None => crate::object::js_object_create(proto.get_nanbox_f64()),
-    };
+    let obj = crate::object::js_object_create(proto.get_nanbox_f64());
     let obj = scope.root_nanbox_f64(obj);
     js_node_http_server_response_init(obj.get_nanbox_f64(), req.get_nanbox_f64());
     obj.get_nanbox_f64()

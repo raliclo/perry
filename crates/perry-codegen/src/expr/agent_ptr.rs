@@ -144,7 +144,8 @@ fn android_native_tls(triple: &str) -> bool {
 /// The image can address runtime TLS without a resolver call. Shared images
 /// keep the generic accessor; each executable invocation stays on one thread.
 pub(crate) fn executable_tls(triple: &str) -> bool {
-    elf_executable_target(triple) && OUTPUT_IS_EXECUTABLE.with(|c| c.get())
+    let _ = triple;
+    false
 }
 
 /// How this compile reaches the block. `PERRY_AGENT_PTR_ACCESS=call` forces

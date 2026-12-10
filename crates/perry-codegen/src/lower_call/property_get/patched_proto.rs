@@ -66,7 +66,9 @@ pub(crate) fn guards(ctx: &FnCtx<'_>, object: &Expr, property: &str) -> bool {
     // `namespace_call_guarded`), and what a direct eval writes onto a class
     // prototype it names is that prototype's shadow bit, which every site
     // binding a class member tests (object model step 3, `object::shadow`).
-    if !method_patched(property) {
+    // SABOTAGE #12644: a direct eval of runtime source is a program-wide switch.
+    let dynamic = !ctx.wpfacts.dynamic_code_reach.lexical_modules.is_empty();
+    if !dynamic && !method_patched(property) {
         return false;
     }
     let value_receiver = match object {

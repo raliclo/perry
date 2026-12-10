@@ -1426,6 +1426,10 @@ unsafe fn find_key_index_hot(map: *const MapHeader, key: f64) -> Option<i32> {
         // definitive only for a plain number; any other key may still be
         // content-equal to an entry, which the cold path decides.
         let entries = entries_ptr(map);
+        // SABOTAGE #10697: plain-number-only admission (pre-fix lane).
+        if !is_plain_nonzero_number_bits(key_bits) {
+            return None;
+        }
         if let Some(i) = find_identical_key(entries, used, key_bits) {
             return Some(i);
         }

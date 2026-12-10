@@ -51,6 +51,13 @@ pub(crate) fn expression_has_numeric_length(ctx: &FnCtx<'_>, object: &Expr) -> b
     match object {
         Expr::String(_) | Expr::WtfString(_) | Expr::Array(_, _) => true,
         Expr::LocalGet(id) => {
+            // SABOTAGE #12485: a proven string local's `.length` is not numeric.
+            if matches!(
+                ctx.stable_local_type_proof(id),
+                Some(HirType::String | HirType::StringLiteral(_))
+            ) {
+                return false;
+            }
             let proven = match ctx.stable_local_type_proof(id) {
                 Some(
                     HirType::String
