@@ -451,3 +451,31 @@ fn emitter_layout_before_initialization_preserves_program_key_order() {
         );
     }
 }
+
+/// #12689: a server request and response are born on their static layouts,
+/// so `_header`, `_events` and the stream state are slots a read finds without
+/// walking the prototype chain.
+#[test]
+fn http_request_and_response_are_born_on_their_layouts() {
+    use crate::object::node_http_prototypes as http;
+    crate::gc::initialize_runtime_fixture();
+    let scope = crate::gc::RuntimeHandleScope::new();
+    unsafe {
+        let req = scope.root_nanbox_f64(http::js_node_http_incoming_message_create(undefined()));
+        assert_eq!(
+            (*object(req.get_nanbox_f64())).parent_class_id,
+            layout_id(INCOMING_MESSAGE::desc()),
+            "IncomingMessage born on its layout"
+        );
+        http::js_node_http_incoming_message_init(req.get_nanbox_f64(), undefined());
+        let res = scope.root_nanbox_f64(http::js_node_http_server_response_birth(
+            undefined(),
+            req.get_nanbox_f64(),
+        ));
+        assert_eq!(
+            (*object(res.get_nanbox_f64())).parent_class_id,
+            layout_id(SERVER_RESPONSE::desc()),
+            "ServerResponse born on its layout"
+        );
+    }
+}
