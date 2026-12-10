@@ -626,19 +626,17 @@ sum:1830|hDelta:0|sDelta:0|badStrDelta:0|leakedBad:false|nullThrows:10000"
 }
 
 #[test]
+#[ignore = "needs Binaryen's wasm-opt on PATH; run with --ignored"]
 fn externref_method_dispatch_survives_wasm_opt_oz() {
     use std::io::Write;
     use std::process::{Command, Stdio};
-    if Command::new("wasm-opt")
+    let has_wasm_opt = Command::new("wasm-opt")
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| !s.success())
-        .unwrap_or(true)
-    {
-        return;
-    }
+        .is_ok_and(|s| s.success());
+    assert!(has_wasm_opt, "wasm-opt is not on PATH");
     let source = r#"
 const g: any = globalThis;
 const res = g.box.pair(g.box.inc(1), g.box.inc(...[2]));
