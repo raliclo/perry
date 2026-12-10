@@ -86,11 +86,70 @@ The new-key spread (`{ ...base, x, y }` with new keys) does not change between A
 A1B0. Under A1B0 the bound reaches the fixed point `count + tail` after one step,
 so a chain mints at most one layout.
 
+## Proof of the committed fix
+
+- Unit test `object::spread_tests::spread_chain_over_its_own_keys_keeps_a_fixed_width`
+  (64 steps of `{...s, tail 2}` over 4 keys):
+  - with `spread.rs` reverted to the verification branch it fails, `the width grew
+    along the chain: 132` (4 + 2 x 64);
+  - with the fix it passes.
+- `RUST_TEST_THREADS=1 cargo test --release -p perry-runtime` with the fix: 7255
+  passed, 0 failed, 4 ignored. That includes `spread_tail_room_is_part_of_the_copy_layout_bound`,
+  the #15849 unit test.
+- Release build of the fix:
+  - 8k/16k/32k steps take 1/3/5 ms, with peak RSS 15 MB at 32k.
+  - `test_gap_spread_reduce_linear` passes.
+  - The tail-room case's output matches Node.
+  - The bench checksum matches Node.
+
 ## Remaining gap: enumerate
 
 The `enumerate` phase does not depend on the spread fix: 38-46 ms at every level, on
-the pre-regression build, and with the spread phase removed. It is a separate
-constant-factor gap of about 6-7x against Node, which
+the pre-regression build, and with the spread phase removed. It is a separate,
+pre-existing constant-factor gap of about 6-7x against Node, which
 `tests/parity/language/object/test_gap_for_in_cost_vs_object_keys.ts` pins (for-in is
-about 2.3x a loop over `Object.keys` on Perry, and 0.3x on Node). See the report for
-the profile.
+about 2.3x a loop over `Object.keys` on Perry, and 0.3x on Node).
+
+What dominates it is how the objects are built. Six keys are added to 2,000 objects,
+and the table gives the cost of `for (const k in o)` over them, 200 rounds:
+
+| construction | Perry | Node |
+|---|---:|---:|
+| `o = {kind}; o.id = ...` (static names) | 10.8 ms | 4.0 ms |
+| `o = {kind}; o["id"] = ...` (constant computed) | 11.0 ms | 2.4 ms |
+| `o = {}; for (n of names) o[n] = ...` | 11.7 ms | 2.7 ms |
+| `o = {kind}; for (n of names) o[n] = ...` (the bench's shape) | 41.2 ms | 3.0 ms |
+| `o = {kind}; o["f" + j] = ...` | 43.7 ms | 2.8 ms |
+
+An add under a computed name gives the receiver an overflow table. When the receiver
+already has layout keys (`{kind}`), the table copies them in as its first entries
+(`overflow.rs`, the layout-to-table birth). The keyless inline slots past them
+become hole entries. The birth also ORs `TABLE_KEY_HIDDEN`, because the copied prefix
+is not decoded. Then:
+
+- `keys_in_place_table` and `copy_table_keys_verbatim` refuse a `TABLE_KEY_HIDDEN`
+  table, so `js_for_in_begin` takes the generic walk and allocates a snapshot per
+  object (`for_in_keys_of_value` and `memset` in the profile).
+- `for_in_loop_fact` matches the snapshot against the table's key column from the
+  first string entry and stops at the first hole. Its fact covers only `kind`, so
+  every later key's visit calls `js_for_in_key_live`, which falls back to the full
+  `js_in_operator` (`in_operator_miss` plus a thread-local lookup). That is the top of
+  the enumerate profile.
+
+A `{}` that is built entirely by adds has no copied prefix: its table is a plain
+append table, and for-in takes it in place (11.7 ms).
+
+Possible fixes, not done here, because they reach into the FORINSNAP table design
+(runtime and the codegen live check):
+
+1. At the layout-to-table birth, set `TABLE_KEY_HIDDEN` only when the source record
+   can hold a hidden name (its enum bits). Then let the in-place table path and the
+   loop fact skip the keyless hole entries, through a masked table fact like the
+   layout's `FACT_MASKED`.
+2. Make `js_in_operator`'s fast path answer an own table key directly (a hash probe
+   of the table), so the fallback visit costs a lookup instead of the miss path.
+3. Give a dynamically extended layout object a layout transition rather than a table
+   when the name is an interned atom (the static-name path is already 3.8x faster).
+
+Even the fast paths are about 3-4x slower than Node's enum cache: one
+`js_for_in_begin` call per object, and the live check per key.
