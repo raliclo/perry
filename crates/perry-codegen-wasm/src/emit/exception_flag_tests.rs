@@ -988,3 +988,90 @@ console.log("ffi-async-depth-clean");
     );
     assert_eq!(run_node_script(&script), "ffi-async-depth-clean");
 }
+
+/// `mem_call` / `mem_call_i32` clear `__perry_wasm_depth` for the host call and put
+/// back the caller's (non-zero) depth afterwards, whether the call returns, records
+/// a pending exception, or throws into JS; a nested bridge call inside the host
+/// call leaves `__perry_arg_sp` where the outer frame had it.
+#[test]
+fn nested_mem_call_throw_restores_caller_depth_and_arg_sp() {
+    let source = r#"
+function innerThrow(): string {
+  throw new Error("inner");
+}
+function init(): void {
+  (globalThis as any).__boxes = { inner: () => innerThrow() };
+}
+init();
+"#;
+    let (_, script) = build_runtime_harness(
+        source,
+        "",
+        r#"
+const assert = require('node:assert/strict');
+await bootPerryWasm(WASM_B64);
+const ex = wasmInstance.exports;
+const rt = buildImports().rt;
+const closureCallId = stringTable.indexOf("closure_call_0");
+assert.ok(closureCallId >= 0);
+const register = (name, fn) => {
+  __memDispatch[name] = fn;
+  stringTable.push(name);
+  return stringTable.length - 1;
+};
+const seen = [];
+const outerId = register("__test_nested_outer", () => {
+  seen.push(ex.__perry_wasm_depth.value);
+  const u64 = new BigUint64Array(wasmMemory.buffer, 0x10100, 1);
+  u64[0] = __jsValueToBits(globalThis.__boxes.inner);
+  rt.mem_call(closureCallId, 1, 0x10100);
+  seen.push(ex.__perry_wasm_depth.value);
+  const inner = __memDispatch.get_exception();
+  seen.push(inner instanceof Error ? inner.message : String(inner));
+  throw new TypeError("outer");
+});
+const i32Id = register("__test_nested_i32", () => {
+  seen.push(ex.__perry_wasm_depth.value);
+  throw new RangeError("i32");
+});
+
+// 1. A throw recorded as pending (base >= 0x10000) restores depth 3 and leaves sp.
+__memDispatch.try_start();
+ex.__perry_wasm_depth.value = 3;
+ex.__perry_arg_sp.value = 0x10040;
+assert.equal(rt.mem_call(outerId, 0, 0x10000), 0);
+assert.deepEqual(seen, [0, 0, "inner"]);
+assert.equal(ex.__perry_wasm_depth.value, 3);
+assert.equal(ex.__perry_arg_sp.value, 0x10040);
+assert.equal(ex.__perry_has_exc.value, 1);
+const outer = __memDispatch.get_exception();
+assert.ok(outer instanceof TypeError && outer.message === "outer");
+assert.equal(ex.__perry_has_exc.value, 0);
+
+// 2. mem_call_i32 does the same and returns 0.
+seen.length = 0;
+ex.__perry_wasm_depth.value = 5;
+assert.equal(rt.mem_call_i32(i32Id, 0, 0x10000), 0);
+assert.deepEqual(seen, [0]);
+assert.equal(ex.__perry_wasm_depth.value, 5);
+const i32Err = __memDispatch.get_exception();
+assert.ok(i32Err instanceof RangeError && i32Err.message === "i32");
+__memDispatch.try_end();
+
+// 3. A throw into JS (propagate_exception) also restores the caller's depth.
+const propId = stringTable.indexOf("propagate_exception");
+assert.ok(propId >= 0);
+__memDispatch.throw_value(new SyntaxError("pending"));
+ex.__perry_wasm_depth.value = 2;
+assert.throws(() => rt.mem_call(propId, 0, 0x10000), e => e instanceof SyntaxError);
+assert.equal(ex.__perry_wasm_depth.value, 2);
+assert.equal(ex.__perry_has_exc.value, 0);
+assert.equal(ex.__perry_arg_sp.value, 0x10040);
+
+ex.__perry_wasm_depth.value = 0;
+ex.__perry_arg_sp.value = 0x10000;
+console.log("nested-mem-call-depth-clean");
+"#,
+    );
+    assert_eq!(run_node_script(&script), "nested-mem-call-depth-clean");
+}
