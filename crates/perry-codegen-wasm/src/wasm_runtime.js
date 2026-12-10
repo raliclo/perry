@@ -7639,11 +7639,15 @@ function __deleteProp(obj, key, strict = 1, dynamic = false) {
   return ok;
 }
 
+// `obj[key]++`: a dynamic key is converted for the read and again for the write, as
+// Node 26 (V8) does: key, get, key, set. ES2024+ converts it once (GetValue stores the
+// key in the reference); Perry follows Node here.
 function __updateProp(obj, key, delta, prefix, strict = 1, dynamic = false) {
   if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
-  const k = dynamic ? __toPropertyKey(key) : __String(key);
+  let k = dynamic ? __toPropertyKey(key) : __String(key);
   let current = __hostKey(obj[k]);
   const old = delta < 0 ? current-- : current++;
+  if (dynamic) k = __toPropertyKey(key);
   if (!__reflectSet(__Object(obj), k, current, obj) && strict) {
     throw new TypeError(`Cannot assign to read only property '${__String(k)}' of object`);
   }

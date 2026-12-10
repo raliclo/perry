@@ -752,12 +752,12 @@ try {{
 
 // `object_update_prop`, `__setProp`, and `__deleteProp` share `__toPropertyKey` and
 // cached `Reflect.*` intrinsics: `BigInt` updates preserve type (including
-// `BigInt64Array`), Perry-closure `valueOf` runs, primitive receivers expose own and
-// prototype properties, and object keys convert strictly once per operation.
-// Note: V8 in Node v26.13.1 diverges from ES2025/2026 by calling `toString` twice on
-// native `obj[key]++`, so these assertions verify the ECMAScript spec directly.
+// `BigInt64Array`), Perry-closure `valueOf` runs, and primitive receivers expose own and
+// prototype properties. A dynamic key in `obj[key]++` converts twice (read, then write)
+// as Node 26 (V8) does, not once as ES2024+ specifies; a plain write or delete converts
+// it once. The expected output is what Node prints for the same program.
 #[test]
-fn member_updates_preserve_bigint_primitive_reads_and_convert_keys_once() {
+fn member_updates_preserve_bigint_primitive_reads_and_convert_keys_as_node() {
     let dom = format!(
         r#"{STUB_DOM}
 globalThis.makeBigObj = () => ({{ n: 1n }});
@@ -814,6 +814,10 @@ globalThis.makeSwitchingKey = () => {{
     }},
   }};
 }};
+globalThis.makeCountingKey = (key) => {{
+  let count = 0;
+  return {{ count: () => count, toString() {{ count++; return key; }} }};
+}};
 globalThis.makeSymKey = (sym) => ({{
   [Symbol.toPrimitive]() {{ return sym; }},
 }});
@@ -865,7 +869,7 @@ const symKey: any = g.makeSymKey(sym);
 const symOld = symObj[symKey]++;
 const protoTarget: any = Object.create(null);
 protoTarget["__proto__"] = 9;
-const protoKey: any = g.makeThrowOnSecondKey("__proto__");
+const protoKey: any = g.makeCountingKey("__proto__");
 const protoOld = protoTarget[protoKey]++;
 const strLenOld = ("abc" as any).length++;
 const primCntOld = (42 as any).primCnt++;
@@ -882,7 +886,7 @@ function strictKeySuite(): string {
   const frozen: any = g.makeFrozenWithSym(sym);
   const setKey: any = g.makeThrowOnSecondKey("x");
   const delKey: any = g.makeThrowOnSecondKey("x");
-  const updKey: any = g.makeThrowOnSecondKey("x");
+  const updKey: any = g.makeCountingKey("x");
   const numBox: any = { 0: 5, other: 99 };
   const delBox: any = { 0: 1, other: 2 };
   const accBox: any = g.makeAccessorBox();
@@ -951,8 +955,8 @@ g.__asyncDone = asyncSuite().then((line: string) => console.log("async", line));
             "await globalThis.__asyncDone;"
         ),
         "sync-big 1n,3n,3n,2n,10n,10n,10n,number:5,number:6,8n,9n\n\
-sync-key 7,1,8,30,2,3,9,1,10,3,4,g:number:42|s:number:42:5\n\
-strict-key true,1,true,1,true,1,true,true,5,6,99,false,2,7,8,8\n\
-async 1n,3n,3n,10n,11n,7,1,8,30,4,20n,21n"
+sync-key 7,2,7,8,2,3,9,2,10,3,4,g:number:42|s:number:42:5\n\
+strict-key true,1,true,1,true,2,true,true,5,6,99,false,2,7,8,8\n\
+async 1n,3n,3n,10n,11n,7,2,7,8,4,20n,21n"
     );
 }
