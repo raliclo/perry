@@ -824,6 +824,14 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     // guard short-circuits.
                     ctx.current_block = match_block_idx;
                     let join_label = ctx.block_label(join_block_idx);
+                    // Node emits WASI's ExperimentalWarning (a 'warning'
+                    // event) when an import() loads it, whichever namespace
+                    // form the target lowers to: the native ESM namespace
+                    // module, a native builtin, or an async record. Its
+                    // static load only prints, before user code can listen.
+                    if path_str.strip_prefix("node:").unwrap_or(path_str) == "wasi" {
+                        ctx.block().call(DOUBLE, "js_wasi_emit_warning", &[]);
+                    }
                     // #1671: known node-submodule target (sentinel prefix) →
                     // build its namespace via the runtime helper rather than a
                     // compiled-module init + namespace global.
@@ -850,9 +858,6 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                         let blk = ctx.block();
                         if let Some(s) = crate::nm_install::nm_install_symbol(&name) {
                             blk.call_void(s, &[]);
-                        }
-                        if name == "wasi" {
-                            blk.call(DOUBLE, "js_wasi_emit_warning", &[]);
                         }
                         blk.call(
                             DOUBLE,
