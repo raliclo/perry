@@ -1548,33 +1548,39 @@ function buildImports() {
           fn = __memDispatch[name] || __perryUiDispatch[name] || null;
         }
         let result;
-        __withZeroWasmDepth(() => {
-          try {
-            if (fn !== null) {
-              switch (argc) {
-                case 0: result = fn(); break;
-                case 1: result = fn(__readSlot(base)); break;
-                case 2: result = fn(__readSlot(base), __readSlot(base + 8)); break;
-                case 3: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)); break;
-                case 4: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)); break;
-                default: {
-                  const args = new Array(argc);
-                  for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
-                  result = __reflectApply(fn, undefined, args);
-                  break;
-                }
+        // Inlined `__withZeroWasmDepth`: this runs for every bridge call, so it takes
+        // no closure. Same semantics: depth is 0 for the call and restored after it.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          if (fn !== null) {
+            switch (argc) {
+              case 0: result = fn(); break;
+              case 1: result = fn(__readSlot(base)); break;
+              case 2: result = fn(__readSlot(base), __readSlot(base + 8)); break;
+              case 3: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)); break;
+              case 4: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)); break;
+              default: {
+                const args = new Array(argc);
+                for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
+                result = __reflectApply(fn, undefined, args);
+                break;
               }
-            } else if (argc > 0) {
-              const a0 = __readSlot(base);
-              const tail = new Array(argc - 1);
-              for (let i = 1; i < argc; i++) tail[i - 1] = __readSlot(base + i * 8);
-              result = __classDispatch(a0, stringTable[id], tail);
             }
-          } catch (error) {
-            if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
-            __setException(error);
+          } else if (argc > 0) {
+            const a0 = __readSlot(base);
+            const tail = new Array(argc - 1);
+            for (let i = 1; i < argc; i++) tail[i - 1] = __readSlot(base + i * 8);
+            result = __classDispatch(a0, stringTable[id], tail);
           }
-        });
+        } catch (error) {
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
         // Re-check buffer identity and bounds: callbacks may invoke `memory.grow`.
         __refreshMem();
         if (base + 8 > _memLen) {
@@ -1599,26 +1605,31 @@ function buildImports() {
           fn = __memDispatch[stringTable[id]] || null;
         }
         if (fn === null) return 0;
-        return __withZeroWasmDepth(() => {
-          try {
-            switch (argc) {
-              case 0: return fn() | 0;
-              case 1: return fn(__readSlot(base)) | 0;
-              case 2: return fn(__readSlot(base), __readSlot(base + 8)) | 0;
-              case 3: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)) | 0;
-              case 4: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)) | 0;
-              default: {
-                const args = new Array(argc);
-                for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
-                return __reflectApply(fn, undefined, args) | 0;
-              }
+        // Inlined `__withZeroWasmDepth`, as in `mem_call`.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          switch (argc) {
+            case 0: return fn() | 0;
+            case 1: return fn(__readSlot(base)) | 0;
+            case 2: return fn(__readSlot(base), __readSlot(base + 8)) | 0;
+            case 3: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)) | 0;
+            case 4: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)) | 0;
+            default: {
+              const args = new Array(argc);
+              for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
+              return __reflectApply(fn, undefined, args) | 0;
             }
-          } catch (error) {
-            if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
-            __setException(error);
-            return 0;
           }
-        });
+        } catch (error) {
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
+          return 0;
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
       }, { __rawBigint: true }),
       str_nonempty: (id) => {
         const s = stringTable[id | 0];
