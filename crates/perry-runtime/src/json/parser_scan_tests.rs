@@ -464,3 +464,38 @@ fn matched_shape_prefix_stops_proving_uniqueness_on_first_mismatch() {
         }
     }
 }
+
+/// #12618: records of a parsed array are born with the exact layout of their
+/// key list: five live slots, no overflow table, and
+/// the records share one layout. Step 4 gave each record an overflow table at
+/// birth, which took every later field read off the site caches.
+#[test]
+fn parsed_records_are_born_on_their_exact_layout_without_overflow() {
+    use crate::json::js_json_parse;
+    let records: Vec<String> = (0..20)
+        .map(|i| {
+            format!(
+                r#"{{"id":{i},"name":"n{i}","a":{},"b":{},"c":"x"}}"#,
+                i * 2,
+                i % 7
+            )
+        })
+        .collect();
+    let input = format!("[{}]", records.join(","));
+    let text = crate::js_string_from_bytes(input.as_ptr(), input.len() as u32);
+    unsafe {
+        let array = js_json_parse(text).as_pointer::<crate::ArrayHeader>();
+        assert_eq!((*array).length, 20);
+        let mut layout = None;
+        for i in 0..20u32 {
+            let record = crate::array::js_array_get(array, i).as_pointer::<crate::ObjectHeader>();
+            assert!(
+                !crate::object::overflow::has_overflow(record),
+                "record {i} carries an overflow table from birth"
+            );
+            assert_eq!(crate::object::object_live_slot_count(record), 5);
+            let id = (*record).parent_class_id;
+            assert_eq!(*layout.get_or_insert(id), id, "records share one layout");
+        }
+    }
+}
