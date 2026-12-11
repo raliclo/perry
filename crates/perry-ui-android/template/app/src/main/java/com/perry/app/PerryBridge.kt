@@ -2850,6 +2850,10 @@ object PerryBridge {
     @JvmStatic
     external fun nativeWebViewShouldNavigate(widgetHandle: Long, url: String): Boolean
 
+    /// BloomView surface gone — drops the cached `ANativeWindow*` (#5519).
+    @JvmStatic
+    external fun nativeBloomSurfaceDestroyed(widgetHandle: Long)
+
     /// Page finished loading — `widgetHandle` selects the WEBVIEW_STATES
     /// entry holding the user's `onLoaded` closure pointer.
     @JvmStatic
