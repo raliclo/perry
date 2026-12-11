@@ -111,9 +111,9 @@
     }
   },
   "crates/perry-runtime/src/gc/idle_reclaim.rs::COMPLETIONS": {
-    "claim": "Reviewed 2026-11-15: a lexical name collision, not a reader. This private reducer counter is asserted by no test; the hits read the thread_local Cell named COMPLETIONS of fs/stream/write_file_input/deferred/relocation_tests.rs. Re-audited 2026-12-09 against 777244c494..9869880e02: work_capped returns the time left in the window and a PARK_OWED_STARTS counter with a park-owed start path is added; COMPLETIONS is untouched, still a private reducer counter no test asserts.",
+    "claim": "Reviewed 2026-11-15: a lexical name collision, not a reader. This private reducer counter is asserted by no test; the hits read the thread_local Cell named COMPLETIONS of fs/stream/write_file_input/deferred/relocation_tests.rs. Re-audited 2026-12-09 against 777244c494..9869880e02: work_capped returns the time left in the window and a PARK_OWED_STARTS counter with a park-owed start path is added; COMPLETIONS is untouched, still a private reducer counter no test asserts. Re-audited 2026-12-11 against 9869880e02..1dce0c4ef5 (a3a00fd9db, 492a6a6855, a438f7bbc2): the park drives its open full and owes a purge, WORK_CAPPED goes and a test-only TEST_WAKE_AFTER_SLICES thread_local is added; the COMPLETIONS declaration, its fetch_add on completion and its one reader idle_reclaim_completions are unchanged.",
     "source_sha256": {
-      "crates/perry-runtime/src/gc/idle_reclaim.rs": "91573fb227323b30f680d16f1810e62ac477e9f07882045073e4d755bb9fe7e5"
+      "crates/perry-runtime/src/gc/idle_reclaim.rs": "f092b97fce38635b9f33dbb132114fddd14ca4f7bd218b68bf61de0dec58801d"
     }
   },
   "crates/perry-runtime/src/turnloop_net/census.rs::COMPLETIONS": {
@@ -270,9 +270,9 @@
     }
   },
   "crates/perry-runtime/src/gc/idle_reclaim.rs::EPOCH": {
-    "claim": "Reviewed 2026-12-02: a lexical name collision, not a reader. This EPOCH is a fn-local OnceLock<Instant> clock origin, set once and only read; the asserted EPOCH is the thread_local! Cell<u64> in gc/external.rs (c9a964acf6), a different static. Re-audited 2026-12-09 against 777244c494..9869880e02: work_capped returns the time left in the window and a PARK_OWED_STARTS counter with a park-owed start path is added; EPOCH is untouched, still the fn-local OnceLock<Instant> clock origin.",
+    "claim": "Reviewed 2026-12-02: a lexical name collision, not a reader. This EPOCH is a fn-local OnceLock<Instant> clock origin, set once and only read; the asserted EPOCH is the thread_local! Cell<u64> in gc/external.rs (c9a964acf6), a different static. Re-audited 2026-12-09 against 777244c494..9869880e02: work_capped returns the time left in the window and a PARK_OWED_STARTS counter with a park-owed start path is added; EPOCH is untouched, still the fn-local OnceLock<Instant> clock origin. Re-audited 2026-12-11 against 9869880e02..1dce0c4ef5 (a3a00fd9db, 492a6a6855, a438f7bbc2): the park and purge paths change; EPOCH is untouched, still the fn-local OnceLock<Instant> clock origin.",
     "source_sha256": {
-      "crates/perry-runtime/src/gc/idle_reclaim.rs": "91573fb227323b30f680d16f1810e62ac477e9f07882045073e4d755bb9fe7e5"
+      "crates/perry-runtime/src/gc/idle_reclaim.rs": "f092b97fce38635b9f33dbb132114fddd14ca4f7bd218b68bf61de0dec58801d"
     }
   },
   "crates/perry-runtime/src/gc/instruments.rs::EPOCH": {
@@ -346,10 +346,10 @@
     }
   },
   "crates/perry-runtime/src/object/host_realm_drop_tests.rs::IMAGE": {
-    "claim": "A lexical name collision, not a reader. This IMAGE is a static mut [u64; 4] standing in for the compiled image's literal and module-global words; its file holds a single #[test], its only user, and no assert reads it. The asserted IMAGE items are the function-local &str in object/class_registry/class_meta.rs and the Image fixtures of value/addr_class/image_tests.rs. Under panic-abort-tests (.cargo/config.toml) each test runs in its own process. Re-audited 2026-12-10 against f5e13af077..e402815e51, 088ac1b0d5 and e044af76d5: the file changes by declaring REALMS with crate::perry_thread_local! and by adding shape_counts plus a per-document shape-record assertion inside the one #[test]. IMAGE (a static mut [u64; 4]) is declared, addressed and used exactly as before, no assert reads it, and the file still holds a single #[test]. class_meta.rs and image_tests.rs are unchanged, so the other asserted IMAGE items are the same.",
+    "claim": "A lexical name collision, not a reader. This IMAGE is a static mut [u64; 4] standing in for the compiled image's literal and module-global words; its file holds a single #[test], its only user, and no assert reads it. The asserted IMAGE items are the function-local &str in object/class_registry/class_meta.rs and the Image fixtures of value/addr_class/image_tests.rs. Under panic-abort-tests (.cargo/config.toml) each test runs in its own process. Re-audited 2026-12-10 against f5e13af077..e402815e51, 088ac1b0d5 and e044af76d5: the file changes by declaring REALMS with crate::perry_thread_local! and by adding shape_counts plus a per-document shape-record assertion inside the one #[test]. IMAGE (a static mut [u64; 4]) is declared, addressed and used exactly as before, no assert reads it, and the file still holds a single #[test]. class_meta.rs and image_tests.rs are unchanged, so the other asserted IMAGE items are the same. Re-audited 2026-12-11 against deb488ed3a..1dce0c4ef5 (066f2f9937): class_meta.rs changes only text_encoding_stream_new_with_constructor, which defines `constructor` with define_builtin_data_property instead of js_object_set_field_by_name; its function-local IMAGE &str test fixture is unchanged.",
     "source_sha256": {
       "crates/perry-runtime/src/object/host_realm_drop_tests.rs": "2fe0e57ef497c9fba80f26d07c18ed7bf9cb963bd1ea5006ba378d971a1c3838",
-      "crates/perry-runtime/src/object/class_registry/class_meta.rs": "f7d44d618cfb53e155007029e2187d6ae8e41e5359dae76c12c519e8cf3808aa",
+      "crates/perry-runtime/src/object/class_registry/class_meta.rs": "88d3080adbbc078bd1bd62c48d5e25f878f517d566ee901ff478abf0f07ded67",
       "crates/perry-runtime/src/value/addr_class/image_tests.rs": "671127d18290177aa158e67388deb422234b2631a99598aeb417a35f59eaf33e"
     }
   },
@@ -361,10 +361,10 @@
     }
   },
   "crates/perry-runtime/src/process/environment.rs::IMAGE": {
-    "claim": "A lexical name collision, not a reader. This IMAGE is the RwLock<Option<Arc<Mutex<Entries>>>> environment block of an embedded program, written by install_image and read by image_default; the file has no test module. The asserted IMAGE items are the function-local &str in object/class_registry/class_meta.rs and the Image fixtures of value/addr_class/image_tests.rs. Under panic-abort-tests (.cargo/config.toml) each test runs in its own process.",
+    "claim": "A lexical name collision, not a reader. This IMAGE is the RwLock<Option<Arc<Mutex<Entries>>>> environment block of an embedded program, written by install_image and read by image_default; the file has no test module. The asserted IMAGE items are the function-local &str in object/class_registry/class_meta.rs and the Image fixtures of value/addr_class/image_tests.rs. Under panic-abort-tests (.cargo/config.toml) each test runs in its own process. Re-audited 2026-12-11 against deb488ed3a..1dce0c4ef5 (066f2f9937): class_meta.rs changes only text_encoding_stream_new_with_constructor, which defines `constructor` with define_builtin_data_property instead of js_object_set_field_by_name; its function-local IMAGE &str test fixture is unchanged.",
     "source_sha256": {
       "crates/perry-runtime/src/process/environment.rs": "62ae56a1857b7b37d031e4be2bd173aacad8729faec754c879e3a1ebe54d4a30",
-      "crates/perry-runtime/src/object/class_registry/class_meta.rs": "f7d44d618cfb53e155007029e2187d6ae8e41e5359dae76c12c519e8cf3808aa",
+      "crates/perry-runtime/src/object/class_registry/class_meta.rs": "88d3080adbbc078bd1bd62c48d5e25f878f517d566ee901ff478abf0f07ded67",
       "crates/perry-runtime/src/value/addr_class/image_tests.rs": "671127d18290177aa158e67388deb422234b2631a99598aeb417a35f59eaf33e"
     }
   }
