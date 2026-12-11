@@ -2033,6 +2033,11 @@ pub(crate) struct FnCtx<'a> {
     pub int32_shadow_plan: std::collections::HashSet<u32>,
     /// Local id → the i32 slot holding its ToInt32 (`int32_shadow`).
     pub int32_shadows: std::collections::HashMap<u32, String>,
+    /// Locals of this body worth a double shadow of their ToNumber
+    /// (`number_shadow::plan`).
+    pub number_shadow_plan: std::collections::HashSet<u32>,
+    /// Local id → the double slot holding its ToNumber (`number_shadow`).
+    pub number_shadows: std::collections::HashMap<u32, String>,
     /// Scoped local integer ranges derived from loop/while guards.
     pub int_range_facts: Vec<IntRangeFact>,
     /// Monotonic source for loop-local proof scopes. Loop exit removes only
@@ -3436,6 +3441,7 @@ pub(crate) mod index_key;
 pub(crate) mod int32_key;
 pub(crate) mod int32_operand;
 pub(crate) mod int32_shadow;
+pub(crate) mod number_shadow;
 pub(crate) mod int_product;
 #[cfg(test)]
 mod kind_entry_selection_tests;
@@ -3443,6 +3449,8 @@ pub(crate) mod literal_strings;
 #[cfg(test)]
 mod map_entry_fusion_tests;
 pub(crate) mod masked_window;
+#[cfg(test)]
+mod const_read_binding_tests;
 #[cfg(test)]
 mod null_default_numeric_add_tests;
 pub(crate) mod string_length;
