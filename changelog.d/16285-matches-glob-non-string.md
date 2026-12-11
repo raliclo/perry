@@ -1,0 +1,1 @@
+Native `path.matchesGlob` (and `path.posix`/`path.win32.matchesGlob`) throws Node's `ERR_INVALID_ARG_TYPE` `TypeError` for a non-string `path` (checked first) or `pattern` instead of matching it as `""`.

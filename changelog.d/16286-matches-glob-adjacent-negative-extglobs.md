@@ -1,0 +1,1 @@
+Native `path.matchesGlob` keeps reporting a run of adjacent negative extglobs (`!(x)!(x)…`, up to the 65536-unit pattern limit) as the catchable `SyntaxError: Invalid regular expression: Regular expression too large` instead of overflowing the stack; a unit test pins it on a 2 MiB thread.
