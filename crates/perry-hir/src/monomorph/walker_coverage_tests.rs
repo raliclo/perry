@@ -84,3 +84,30 @@ fn a_forward_call_under_an_unlisted_variant_is_padded() {
         .collect();
     assert_eq!(arg_counts, vec![2]);
 }
+
+#[test]
+fn a_specialized_body_substitutes_under_an_unlisted_variant() {
+    let module = monomorphized(
+        "function id<T>(x: T): T { return x; }
+        function g<T>(x: T): number { return Math.sin(id<T>(x)); }
+        function f(): number { return g<number>(1); }",
+    );
+    let specialized = module
+        .functions
+        .iter()
+        .find(|f| f.name.starts_with("g$"))
+        .expect("g is specialized");
+    let type_args: Vec<&Vec<Type>> = calls(&specialized.body)
+        .into_iter()
+        .map(|call| match call {
+            Expr::Call { type_args, .. } => type_args,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert!(
+        type_args.iter().all(|args| !args
+            .iter()
+            .any(crate::monomorph::infer::type_contains_type_var)),
+        "{type_args:?}"
+    );
+}
