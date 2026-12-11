@@ -1,0 +1,52 @@
+//! Monomorphization reaches generic calls under every `Expr` variant, not
+//! only the ones its walkers enumerate (#10654). `Math.sin(…)` lowers to
+//! `Expr::MathSin`, which none of them names.
+
+use crate::ir::{Expr, Function, Module, Stmt};
+use crate::lower::expr_function::closure_type_params_tests::lower_src;
+use crate::types::Type;
+
+fn monomorphized(src: &str) -> Module {
+    let mut module = lower_src(src);
+    super::monomorphize_module(&mut module);
+    module
+}
+
+fn function<'m>(module: &'m Module, name: &str) -> &'m Function {
+    module
+        .functions
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no function `{name}`"))
+}
+
+/// Every `Call` in `stmts` (outside nested closures).
+fn calls(stmts: &[Stmt]) -> Vec<&Expr> {
+    fn expr<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+        if matches!(e, Expr::Call { .. }) {
+            out.push(e);
+        }
+        crate::walker::walk_expr_children(e, &mut |child| expr(child, out));
+    }
+    let mut out = Vec::new();
+    for stmt in stmts {
+        crate::walker::stmt_any_expr(stmt, &mut |e| {
+            expr(e, &mut out);
+            false
+        });
+    }
+    out
+}
+
+const GENERIC_UNDER_SIN: &str = "function id<T>(x: T): T { return x; }
+    function f(): number { return Math.sin(id<number>(1)); }";
+
+#[test]
+fn a_generic_call_under_an_unlisted_variant_is_specialized() {
+    let module = monomorphized(GENERIC_UNDER_SIN);
+    assert!(
+        module.functions.iter().any(|f| f.name.starts_with("id$")),
+        "{:?}",
+        module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
+    );
+}
