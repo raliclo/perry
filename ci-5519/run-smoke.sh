@@ -1,11 +1,12 @@
 #!/bin/bash
 # BloomView GTK4 attach smoke test (PerryTS/perry#5519).
 #
-# usage: run-smoke.sh ENGINE_DIR x11|sway|weston [scale] [vulkan|gl] [expect]
+# usage: run-smoke.sh ENGINE_DIR x11|sway|weston [scale] [vulkan|novk] [expect]
 #   ENGINE_DIR  Bloom-Engine/engine checkout (with or without the patch)
 #   scale       1 (default) or 2 (HiDPI)
-#   vulkan|gl   gl hides every Vulkan ICD so wgpu falls back to EGL/llvmpipe
-#   expect      attach (default) or noattach (base engine: attach returns 0.0)
+#   vulkan|novk novk hides every Vulkan ICD (no Vulkan driver at all)
+#   expect      attach (default) or noattach (attach must keep returning 0.0
+#               without crashing: the base engine, or no Vulkan driver)
 # env:
 #   SMOKE_HOST       prebuilt bloomview_smoke binary (skips the cargo/cc build)
 #   SMOKE_OUT        output root (default: <this dir>/out)
@@ -20,7 +21,7 @@ set -uo pipefail
 ENGINE=$(cd "$1" && pwd); SESSION=$2; SCALE=${3:-1}; API=${4:-vulkan}; EXPECT=${5:-attach}
 HERE=$(cd "$(dirname "$0")" && pwd)
 TAG=$SESSION-s$SCALE-$API${SMOKE_DECORATED:+-deco}
-[ "$EXPECT" = noattach ] && TAG=$TAG-base
+[ "$EXPECT" = noattach ] && TAG=$TAG-noattach
 OUT=${SMOKE_OUT:-$HERE/out}/$TAG; rm -rf "$OUT"; mkdir -p "$OUT"
 LOG=$OUT/host.log; FAIL=0; TIMEOUT=${SMOKE_TIMEOUT:-90}
 fail() { echo "FAIL $*" | tee -a "$OUT/result.txt"; FAIL=1; }
@@ -41,7 +42,7 @@ if [ -z "$HOSTBIN" ]; then
     $(pkg-config --cflags --libs gtk4) -lX11 -lasound -lstdc++ -ldl -lpthread -lm || exit 1
 fi
 
-if [ "$API" = gl ]; then
+if [ "$API" = novk ]; then
   export VK_ICD_FILENAMES=/nonexistent.json VK_DRIVER_FILES=/nonexistent.json
 fi
 export RUST_BACKTRACE=1 GTK_A11Y=none NO_AT_BRIDGE=1
@@ -66,7 +67,7 @@ case $SESSION in
     click() { xdotool mousemove $(($1 * SCALE)) $(($2 * SCALE)); sleep 0.2
               xdotool mousedown 1; sleep 0.3; xdotool mouseup 1; }
     key() { xdotool keydown "$1"; sleep 0.3; xdotool keyup "$1"; }
-    wheel() { xdotool click 5; }   # one notch down
+    wheel() { for _ in 1 2 3; do xdotool click 5; sleep 0.1; done; }   # notches down
     ;;
   sway)
     cat > "$OUT/sway.conf" <<EOF
@@ -84,11 +85,18 @@ EOF
     swaymsg -t get_outputs > "$OUT/outputs.json" 2>&1
     shot() { grim -t ppm "$1"; }
     # sway's tiling makes the window fill the output; seat coords are logical.
-    click() { swaymsg -q seat - cursor set "$1" "$2"; sleep 0.2
-              swaymsg -q seat - cursor press button1; sleep 0.3
-              swaymsg -q seat - cursor release button1; }
+    # Headless sway has no pointer device until a virtual one (wlrctl) exists;
+    # without it the seat has no pointer capability and GTK gets no wl_pointer.
+    if command -v wlrctl >/dev/null; then
+      click() { wlrctl pointer move -5000 -5000; wlrctl pointer move "$1" "$2"; sleep 0.2
+                wlrctl pointer click left; }
+      wheel() { for _ in 1 2 3; do wlrctl pointer scroll 10 0; sleep 0.1; done; }
+    else
+      click() { echo "SKIP pointer: no wlrctl"; }
+      wheel() { :; }
+      NO_POINTER=1
+    fi
     key() { wtype -P "$1" -s 300 -p "$1"; }
-    wheel() { swaymsg -q seat - cursor press button5; swaymsg -q seat - cursor release button5; }
     ;;
   weston)
     VER=$(weston --version 2>/dev/null | ugrep -o '[0-9]+' | head -1)
@@ -128,7 +136,10 @@ if [ "$EXPECT" = noattach ]; then
   wait_line '^NEVER' >/dev/null  # no such line: waits the full timeout window
   shot "$OUT/1.ppm"; topng "$OUT/1.ppm"
   ugrep -q '^ATTACHED' "$LOG" && fail "base engine attached"
-  kill -0 "$HOST" 2>/dev/null || fail "host died on the base engine"
+  kill -0 "$HOST" 2>/dev/null || fail "host died while attach kept failing"
+  ugrep -q -E 'panicked|fatal runtime error|protocol error|BadWindow' "$OUT/host.err" &&
+    fail "errors on stderr: $(ugrep -m2 -E 'panicked|fatal|protocol error|BadWindow' "$OUT/host.err")"
+  ugrep -m1 'attach_native' "$OUT/host.err" > "$OUT/attach-error.txt"
   finish
 fi
 
@@ -165,10 +176,12 @@ CX=$(( X2 + W2 / 2 )); CY=$(( Y2 + H2 / 2 ))
 click "$CX" "$CY"; key a; wheel
 sleep 0.5
 if [ "$SESSION" != weston ]; then
-  ugrep -q 'btn0=1' "$LOG" || fail "button press never reached the engine"
-  ugrep -q -E 'mouse=([1-9][0-9]*,|[0-9]+,[1-9])' "$LOG" || fail "pointer motion never reached the engine"
+  if [ -z "${NO_POINTER:-}" ]; then
+    ugrep -q 'btn0=1' "$LOG" || fail "button press never reached the engine"
+    ugrep -q -E 'mouse=([1-9][0-9]*,|[0-9]+,[1-9])' "$LOG" || fail "pointer motion never reached the engine"
+    ugrep -q -E 'wheel=-[0-9]' "$LOG" || fail "wheel not reported (scroll down should be negative)"
+  fi
   ugrep -q 'key_a=1' "$LOG" || fail "key a never reported down"
-  ugrep -q -E 'wheel=-[0-9]' "$LOG" || fail "wheel not reported (scroll down should be negative)"
 fi
 
 kill -USR2 "$HOST"

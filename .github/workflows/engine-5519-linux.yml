@@ -53,6 +53,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends $APT_PKGS
+          sudo apt-get install -y --no-install-recommends wlrctl || echo "wlrctl not available"
           pkg-config --modversion gtk4; weston --version; sway --version || true
       - uses: dtolnay/rust-toolchain@stable
         with:

@@ -26,6 +26,7 @@ void bloom_clear_background(double r, double g, double b, double a);
 double bloom_window_should_close(void);
 double bloom_is_key_down(double key);
 double bloom_is_mouse_button_down(double button);
+double bloom_is_mouse_button_pressed(double button);
 double bloom_get_mouse_x(void);
 double bloom_get_mouse_y(void);
 double bloom_get_mouse_wheel(void);
@@ -57,6 +58,9 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
     if (bloom_attach_native((int64_t)(intptr_t)w, 320, 240) != 1.0)
       return G_SOURCE_CONTINUE;  // not mapped yet; retry next frame
     attached = 1;
+    // Keyboard input goes to the focused widget; Perry's BloomView is
+    // focusable the same way. (A click also grabs focus: see gtk_host.)
+    gtk_widget_grab_focus(w);
     printf("ATTACHED %d\n", gtk_widget_get_scale_factor(w));
     fflush(stdout);
   }
@@ -65,7 +69,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   // (seen down at least once) and wheel keeps the most negative value, so a
   // short press between two samples is not lost.
   if (bloom_is_key_down(65)) seen_key_a = 1;
-  if (bloom_is_mouse_button_down(0)) seen_btn0 = 1;
+  if (bloom_is_mouse_button_down(0) || bloom_is_mouse_button_pressed(0)) seen_btn0 = 1;
   double wh = bloom_get_mouse_wheel();
   if (wh < min_wheel) min_wheel = wh;
   double mx = bloom_get_mouse_x(), my = bloom_get_mouse_y();
@@ -105,6 +109,27 @@ static gboolean on_term(gpointer data) {
   (void)data;
   gtk_window_destroy(GTK_WINDOW(window));
   return G_SOURCE_REMOVE;
+}
+
+// Diagnostics only: what GTK itself delivers to the window, so a missing
+// engine INPUT line can be told apart from an event GTK never got.
+static gboolean diag_scroll(GtkEventControllerScroll *c, double dx, double dy, gpointer d) {
+  (void)c; (void)d;
+  printf("GTK scroll dx=%.1f dy=%.1f\n", dx, dy);
+  fflush(stdout);
+  return FALSE;
+}
+static void diag_press(GtkGestureClick *g, int n, double x, double y, gpointer d) {
+  (void)n; (void)d;
+  printf("GTK press button=%u x=%.0f y=%.0f\n",
+         gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(g)), x, y);
+  fflush(stdout);
+}
+static gboolean diag_key(GtkEventControllerKey *c, guint keyval, guint code, GdkModifierType st, gpointer d) {
+  (void)c; (void)code; (void)st; (void)d;
+  printf("GTK key keyval=0x%x\n", keyval);
+  fflush(stdout);
+  return FALSE;
 }
 
 static GtkWidget *band(const char *css_class, int height) {
@@ -159,6 +184,19 @@ static void activate(GtkApplication *app, gpointer data) {
   gtk_box_append(GTK_BOX(box), band("blue", 60));
   gtk_window_set_child(GTK_WINDOW(window), box);
   gtk_widget_add_tick_callback(view, tick, NULL, NULL);
+  GtkEventController *ds = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES);
+  gtk_event_controller_set_propagation_phase(ds, GTK_PHASE_CAPTURE);
+  g_signal_connect(ds, "scroll", G_CALLBACK(diag_scroll), NULL);
+  gtk_widget_add_controller(window, ds);
+  GtkGesture *dp = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(dp), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(dp), GTK_PHASE_CAPTURE);
+  g_signal_connect(dp, "pressed", G_CALLBACK(diag_press), NULL);
+  gtk_widget_add_controller(window, GTK_EVENT_CONTROLLER(dp));
+  GtkEventController *dk = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(dk, GTK_PHASE_CAPTURE);
+  g_signal_connect(dk, "key-pressed", G_CALLBACK(diag_key), NULL);
+  gtk_widget_add_controller(window, dk);
   g_signal_connect(window, "destroy", G_CALLBACK(on_destroy), app);
   g_unix_signal_add(SIGUSR1, on_usr1, NULL);
   g_unix_signal_add(SIGUSR2, on_usr2, NULL);

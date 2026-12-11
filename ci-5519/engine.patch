@@ -1,9 +1,9 @@
 diff --git a/native/linux/src/gtk_host.rs b/native/linux/src/gtk_host.rs
 new file mode 100644
-index 00000000..32ea9f7d
+index 00000000..f5261edc
 --- /dev/null
 +++ b/native/linux/src/gtk_host.rs
-@@ -0,0 +1,1002 @@
+@@ -0,0 +1,1012 @@
 +//! Host-widget attach for Perry UI's GTK4 `BloomView` (PerryTS/perry#5519).
 +//!
 +//! `bloom_attach_native` receives a `GtkWidget*`. A GTK4 widget has no native
@@ -358,6 +358,8 @@ index 00000000..32ea9f7d
 +    display: Ptr,
 +    queue: Ptr,
 +    subcompositor: Ptr,
++    /// GTK's toplevel `wl_surface`.
++    parent: Ptr,
 +    surface: Ptr,
 +    subsurface: Ptr,
 +}
@@ -458,6 +460,7 @@ index 00000000..32ea9f7d
 +            display,
 +            queue,
 +            subcompositor,
++            parent,
 +            surface,
 +            subsurface,
 +        };
@@ -488,6 +491,11 @@ index 00000000..32ea9f7d
 +            );
 +            (wl.marshal_flags)(self.surface, WL_SURFACE_COMMIT, null(), ver, 0);
 +        }
++        // The position is parent state: it applies on the parent's next
++        // commit. GTK commits only when its own content changes, which a
++        // relayout that already happened does not, so commit it here.
++        let pver = (wl.get_version)(self.parent);
++        (wl.marshal_flags)(self.parent, WL_SURFACE_COMMIT, null(), pver, 0);
 +        (wl.display_flush)(self.display);
 +    }
 +
@@ -582,6 +590,9 @@ index 00000000..32ea9f7d
 +    /// Set from the widget's `unrealize`; the toplevel surface (and with it
 +    /// the child) is about to go away.
 +    unrealized: bool,
++    /// False until the first `sync`, i.e. until the child has presented a
++    /// frame. Weston drops a subsurface position set before that.
++    placed_after_first_frame: bool,
 +}
 +
 +pub enum HostSync {
@@ -676,6 +687,7 @@ index 00000000..32ea9f7d
 +            handlers: Vec::new(),
 +            ctx: null_mut(),
 +            unrealized: false,
++            placed_after_first_frame: false,
 +        });
 +        (host.gtk.widget_queue_draw)(widget);
 +        Ok((host, target))
@@ -697,18 +709,16 @@ index 00000000..32ea9f7d
 +            return HostSync::Unchanged;
 +        };
 +        let change = diff(self.rect, rect);
-+        if !change.moved && !change.resized {
++        let first = !self.placed_after_first_frame;
++        self.placed_after_first_frame = true;
++        if !change.moved && !change.resized && !first {
 +            return HostSync::Unchanged;
 +        }
 +        let old = self.rect;
 +        self.rect = rect;
 +        match self.child.as_ref() {
 +            Some(Child::X11(c)) => c.place(rect),
-+            Some(Child::Wayland(c)) => {
-+                c.place(rect, Some(old));
-+                // A subsurface position applies on the parent's next commit.
-+                (self.gtk.widget_queue_draw)(self.widget);
-+            }
++            Some(Child::Wayland(c)) => c.place(rect, Some(old)),
 +            None => {}
 +        }
 +        if !change.resized {
@@ -1007,7 +1017,7 @@ index 00000000..32ea9f7d
 +    }
 +}
 diff --git a/native/linux/src/lib.rs b/native/linux/src/lib.rs
-index bf91063e..0e83559d 100644
+index bf91063e..c12bbd71 100644
 --- a/native/linux/src/lib.rs
 +++ b/native/linux/src/lib.rs
 @@ -9,6 +9,79 @@ use std::sync::OnceLock;
@@ -1101,7 +1111,7 @@ index bf91063e..0e83559d 100644
              while x11::xlib::XPending(DISPLAY) > 0 {
                  let mut event = std::mem::zeroed::<x11::xlib::XEvent>();
                  x11::xlib::XNextEvent(DISPLAY, &mut event);
-@@ -724,21 +801,67 @@ pub extern "C" fn bloom_init_window(
+@@ -724,21 +801,73 @@ pub extern "C" fn bloom_init_window(
      panic!("bloom-linux can only run on Linux");
  }
  
@@ -1150,7 +1160,13 @@ index bf91063e..0e83559d 100644
 +            bloom_shared::attach::attach_engine(
 +                target,
 +                bloom_shared::attach::AttachParams {
-+                    backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
++                    // Vulkan only. `attach_engine` creates its instance
++                    // without a display handle, so wgpu's GL backend reports
++                    // GTK's X11/Wayland surface as incompatible and can never
++                    // be chosen; and on X11 its EGL setup aborts the process
++                    // (`BadAccess` from eglMakeCurrent) while GTK's GLX
++                    // context is current, as with GTK 4.6.
++                    backends: wgpu::Backends::VULKAN,
 +                    logical_w: log_w,
 +                    logical_h: log_h,
 +                    physical_w: phys_w,
@@ -1181,7 +1197,7 @@ index bf91063e..0e83559d 100644
  }
  
  /// Resize the engine's surface (#70 parity; used by host-driven
-@@ -761,6 +884,8 @@ pub extern "C" fn bloom_close_window() {
+@@ -761,6 +890,8 @@ pub extern "C" fn bloom_close_window() {
      // Request a clean exit — the game loop's next windowShouldClose() check
      // reports true (mirrors the Windows implementation; was an empty stub).
      engine().should_close = true;
@@ -1190,7 +1206,7 @@ index bf91063e..0e83559d 100644
  }
  
  #[no_mangle]
-@@ -834,7 +959,28 @@ fn poll_linux_gamepad() {
+@@ -834,7 +965,28 @@ fn poll_linux_gamepad() {
  #[no_mangle]
  pub extern "C" fn bloom_begin_drawing() {
      #[cfg(target_os = "linux")]
@@ -1220,7 +1236,7 @@ index bf91063e..0e83559d 100644
          x11_impl::poll_events();
          poll_linux_gamepad();
          // Apply Q2 cursor shape — mirrors macOS NSCursor calls in its
-@@ -847,6 +993,10 @@ pub extern "C" fn bloom_begin_drawing() {
+@@ -847,6 +999,10 @@ pub extern "C" fn bloom_begin_drawing() {
  
  #[no_mangle]
  pub extern "C" fn bloom_end_drawing() {
@@ -1231,7 +1247,7 @@ index bf91063e..0e83559d 100644
      // Pump geisterhand BEFORE end_frame. Mirrors macOS — the screenshot
      // function re-renders inline using the captured VP + vertex buffers.
      extern "C" {
-@@ -964,19 +1114,25 @@ fn alsa_audio_thread(mut renderer: Option<bloom_shared::audio::AudioRenderer>) {
+@@ -964,19 +1120,25 @@ fn alsa_audio_thread(mut renderer: Option<bloom_shared::audio::AudioRenderer>) {
  #[no_mangle]
  pub extern "C" fn bloom_toggle_fullscreen() {
      #[cfg(target_os = "linux")]
@@ -1260,7 +1276,7 @@ index bf91063e..0e83559d 100644
  }
  
  #[no_mangle]
-@@ -985,14 +1141,18 @@ pub extern "C" fn bloom_disable_cursor() {
+@@ -985,14 +1147,18 @@ pub extern "C" fn bloom_disable_cursor() {
      input.cursor_disabled = true;
      input.clear_mouse_delta();
      #[cfg(target_os = "linux")]
@@ -1281,7 +1297,7 @@ index bf91063e..0e83559d 100644
  }
  
  // E4: Clipboard (arboard, X11/Wayland-aware)
-@@ -1345,3 +1505,21 @@ fn bloom_jolt_ffi_physics() -> &'static mut bloom_shared::physics_jolt::JoltPhys
+@@ -1345,3 +1511,26 @@ fn bloom_jolt_ffi_physics() -> &'static mut bloom_shared::physics_jolt::JoltPhys
  
  #[cfg(feature = "jolt")]
  bloom_shared::define_physics_ffi!();
@@ -1289,6 +1305,11 @@ index bf91063e..0e83559d 100644
 +#[cfg(all(test, target_os = "linux"))]
 +mod attached_mode_tests {
 +    use super::x11_impl;
++
++    // The staticlib leaves libX11 to the final link (Perry's pkgConfig); the
++    // test binary is that final link and references `x11_impl`.
++    #[link(name = "X11")]
++    extern "C" {}
 +
 +    /// After a GTK attach (or its detach) `DISPLAY` is null; every windowed
 +    /// entry point `bloom_begin_drawing` and the window FFIs can still reach
