@@ -47,18 +47,31 @@ pub(super) fn constructor_of(
         });
     }
     // A private field (`#x`) is installed on every instance, `undefined` without an
-    // initializer, so it needs the implicit constructor too.
-    class
-        .fields
-        .iter()
-        .any(|f| {
-            f.init.is_some()
-                || (f.is_private && f.name.starts_with('#') && f.origin.is_definition())
-        })
+    // initializer, and every private element's brand is recorded on it, so they need
+    // the implicit constructor too.
+    (class.fields.iter().any(|f| f.init.is_some()) || declares_private_instance_elements(class))
         .then(|| Constructor {
             params: Vec::new(),
             body: Vec::new(),
         })
+}
+
+/// Whether `class` declares a private instance field, method or accessor, whose brand
+/// its constructor records on the instance (`class_init_brand`).
+fn declares_private_instance_elements(class: &perry_hir::ir::Class) -> bool {
+    class
+        .fields
+        .iter()
+        .any(|f| f.is_private && f.name.starts_with('#') && f.origin.is_definition())
+        || class
+            .methods
+            .iter()
+            .any(|m| super::expr::is_private_method_name(&m.name))
+        || class
+            .getters
+            .iter()
+            .chain(&class.setters)
+            .any(|(name, f)| name.starts_with('#') && !class.is_static_accessor(f))
 }
 
 /// Whether neither `class` nor a user class above it declares a constructor, so
@@ -309,6 +322,12 @@ impl WasmModuleEmitter {
 
         // Field initializers: class_init_field(this, field_name, value) via mem_call
         let emit_field_inits = |func: &mut Function| {
+            if declares_private_instance_elements(class) {
+                let mut ctx =
+                    FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
+                ctx.emit_class_bridge(func, "class_init_brand", &class.name, &[&Expr::This]);
+                func.instruction(&Instruction::Drop);
+            }
             for field in &class.fields {
                 // A private field (`#x`) is defined at construction, `undefined` when it
                 // has no initializer, since its guard checks that the instance holds it.
