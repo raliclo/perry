@@ -418,11 +418,12 @@ assert.equal(__i32FnById.length, __staticStrCount);
 assert.equal(callWasmClosure(globalThis.runPostBoot, 9), 'hi yes!:9');
 assert.equal(callWasmClosure(globalThis.runPostBoot, 0), 'hi no!:5');
 
-// Static core entry exists in both __memFnById and __i32FnById.
-const isTruthyId = stringTable.indexOf('is_truthy');
-assert.ok(isTruthyId >= 0 && isTruthyId < __staticStrCount);
-assert.equal(__memFnById[isTruthyId], __memDispatch.is_truthy);
-assert.equal(__i32FnById[isTruthyId], __memDispatch.is_truthy);
+// Static core entry exists in both __memFnById and __i32FnById. Bridge names are
+// interned where the program emits them, and `console.log` emits `console_log`.
+const consoleLogId = stringTable.indexOf('console_log');
+assert.ok(consoleLogId >= 0 && consoleLogId < __staticStrCount);
+assert.equal(__memFnById[consoleLogId], __memDispatch.console_log);
+assert.equal(__i32FnById[consoleLogId], __memDispatch.console_log);
 
 // Static UI entry exists in __memFnById only; __i32FnById stays core-only.
 const uiStaticId = stringTable.length;
@@ -569,7 +570,8 @@ assert.equal(_memBuf, wasmMemory.buffer);
 
 // Direct post-_start calls still work without calling __buildMemDispatchCache().
 const base = 0x10000;
-const truthyId = stringTable.indexOf('is_truthy');
+// `is_truthy` is an inline Wasm helper, so the program never interns its bridge name.
+const truthyId = stringTable.push('is_truthy') - 1;
 __writeSlot(base, 1);
 assert.equal(imports.rt.mem_call_i32(truthyId, 1, base), 1);
 
@@ -659,7 +661,8 @@ fn invalid_address_misaligned_and_out_of_bounds_throw_range_error() {
 const assert = require('node:assert/strict');
 const wrappedRt = wrapImportsForI64(buildImports()).rt;
 const rawRt = buildImports().rt;
-const truthyId = stringTable.indexOf('is_truthy');
+// `is_truthy` is an inline Wasm helper, so the program never interns its bridge name.
+const truthyId = stringTable.push('is_truthy') - 1;
 const unknownId = stringTable.length;
 stringTable.push('__definitely_unknown_bridge__');
 

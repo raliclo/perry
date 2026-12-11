@@ -939,12 +939,21 @@ const ffi = {
 
 await bootPerryWasm(WASM_B64, ffi);
 bareFail = wasmInstance.exports.__indirect_function_table.get(globalThis.__boxes.fail.funcIdx | 0);
-const reenterFn = wasmInstance.exports.__indirect_function_table.get(globalThis.__boxes.reenter.funcIdx | 0);
-const throwFn = wasmInstance.exports.__indirect_function_table.get(globalThis.__boxes.throwFfi.funcIdx | 0);
-const asyncReenterFn = wasmInstance.exports.__indirect_function_table.get(globalThis.__boxes.asyncReenter.funcIdx | 0);
+const reenterSlot = globalThis.__boxes.reenter.funcIdx | 0;
+const reenterFn = wasmInstance.exports.__indirect_function_table.get(reenterSlot);
+const throwSlot = globalThis.__boxes.throwFfi.funcIdx | 0;
+const throwFn = wasmInstance.exports.__indirect_function_table.get(throwSlot);
+const asyncReenterSlot = globalThis.__boxes.asyncReenter.funcIdx | 0;
+const asyncReenterFn = wasmInstance.exports.__indirect_function_table.get(asyncReenterSlot);
+// Bridge names are interned only where the program emits them; an absent one is
+// appended as a dynamic id, which mem_call resolves through stringTable.
+const bridgeId = (name) => {
+  const id = stringTable.indexOf(name);
+  return id >= 0 ? id : stringTable.push(name) - 1;
+};
 
 // 1. Normal + __rawBigint FFI calls from nested Wasm reset depth to 0 so bare export throws into host catch.
-const ffiOut = __bitsToJsValue(__invokeWasmCallback(reenterFn));
+const ffiOut = __bitsToJsValue(__invokeWasmCallback(reenterFn, reenterSlot));
 assert.equal(ffiOut, "0:URIError:true|7");
 assert.equal(globalThis.__rawInfo, "0:URIError:true");
 assert.equal(wasmInstance.exports.__perry_wasm_depth.value, 0);
@@ -952,20 +961,19 @@ assert.equal(wasmInstance.exports.__perry_has_exc.value, 0);
 assert.equal(wasmInstance.exports.__perry_arg_sp.value, 0x10000);
 
 // 2. Async import synchronous prefix from nested Wasm resets depth to 0 as well.
-const asyncPromise = __bitsToJsValue(__invokeWasmCallback(asyncReenterFn));
+const asyncPromise = __bitsToJsValue(__invokeWasmCallback(asyncReenterFn, asyncReenterSlot));
 assert.equal(await asyncPromise, "0:URIError:true");
 assert.equal(wasmInstance.exports.__perry_wasm_depth.value, 0);
 
 // 3. Direct FFI throw when savedDepth === 0 restores depth back to 0 in __runWasmBoundary.
-assert.throws(() => __invokeWasmCallback(throwFn), e => e instanceof RangeError && e.message === "ffi-boom");
+assert.throws(() => __invokeWasmCallback(throwFn, throwSlot), e => e instanceof RangeError && e.message === "ffi-boom");
 assert.equal(wasmInstance.exports.__perry_wasm_depth.value, 0);
 assert.equal(wasmInstance.exports.__perry_has_exc.value, 0);
 assert.throws(() => bareFail(), e => e instanceof URIError);
 assert.equal(wasmInstance.exports.__perry_arg_sp.value, 0x10000);
 
 // 4. Direct FFI throw through mem_call when savedDepth === 0 also restores depth to 0.
-const closureCallId = stringTable.indexOf("closure_call_0");
-assert.ok(closureCallId >= 0);
+const closureCallId = bridgeId("closure_call_0");
 const u64 = new BigUint64Array(wasmMemory.buffer, 0x10000, 1);
 u64[0] = __jsValueToBits(globalThis.__boxes.throwFfi);
 buildImports().rt.mem_call(closureCallId, 1, 0x10000);
@@ -1012,8 +1020,13 @@ const assert = require('node:assert/strict');
 await bootPerryWasm(WASM_B64);
 const ex = wasmInstance.exports;
 const rt = buildImports().rt;
-const closureCallId = stringTable.indexOf("closure_call_0");
-assert.ok(closureCallId >= 0);
+// Bridge names are interned only where the program emits them; an absent one is
+// appended as a dynamic id, which mem_call resolves through stringTable.
+const bridgeId = (name) => {
+  const id = stringTable.indexOf(name);
+  return id >= 0 ? id : stringTable.push(name) - 1;
+};
+const closureCallId = bridgeId("closure_call_0");
 const register = (name, fn) => {
   __memDispatch[name] = fn;
   stringTable.push(name);
@@ -1059,8 +1072,7 @@ assert.ok(i32Err instanceof RangeError && i32Err.message === "i32");
 __memDispatch.try_end();
 
 // 3. A throw into JS (propagate_exception) also restores the caller's depth.
-const propId = stringTable.indexOf("propagate_exception");
-assert.ok(propId >= 0);
+const propId = bridgeId("propagate_exception");
 __memDispatch.throw_value(new SyntaxError("pending"));
 ex.__perry_wasm_depth.value = 2;
 assert.throws(() => rt.mem_call(propId, 0, 0x10000), e => e instanceof SyntaxError);
