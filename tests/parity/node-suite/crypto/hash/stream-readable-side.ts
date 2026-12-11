@@ -35,7 +35,7 @@ await tick();
 
 // setEncoding applies to the readable side.
 {
-  const hash = createHash("md5").setEncoding("base64");
+  const hash = createHash("md5").setEncoding("hex");
   hash.end("abc");
   console.log("encoded read:", hash.read());
 }
