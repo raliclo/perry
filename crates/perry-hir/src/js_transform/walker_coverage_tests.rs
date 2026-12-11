@@ -33,3 +33,21 @@ fn a_local_native_call_under_an_unlisted_variant_is_rewritten() {
         module.functions
     );
 }
+
+#[test]
+fn a_class_field_native_call_under_an_unlisted_variant_is_rewritten() {
+    let mut module = lower_src(
+        r#"import * as net from "net";
+        class Link {
+            s = net.createConnection(80);
+            send() { this.s.write("x"); return typeof this.s.write("x"); }
+        }"#,
+    );
+    super::fix_local_native_instances(&mut module);
+    assert_eq!(
+        native_calls_named(&module, "write"),
+        2,
+        "{:#?}",
+        module.classes
+    );
+}
