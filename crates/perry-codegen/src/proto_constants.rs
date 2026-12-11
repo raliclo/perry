@@ -202,6 +202,20 @@ pub(crate) fn create_add_free(name: &str) -> bool {
     proved
 }
 
+/// [`create_add_free`] for an add whose object and prototypes are the
+/// objects of `bindings` (`ProtoCensus::create_add_free_on`): only the
+/// census facts reaching them, or reaching an unresolved target, count.
+pub(crate) fn create_add_free_on(name: &str, bindings: &[Option<&str>]) -> bool {
+    let proved = with_census(|c| c.create_add_free_on(name, bindings)).unwrap_or(false);
+    if proved {
+        crate::verify_facts::consumed(
+            crate::verify_facts::Fact::ProtoAdd,
+            || serde_json::json!({"key":name}),
+        );
+    }
+    proved
+}
+
 /// Is `name` a prototype name (`ProtoCensus::prototype_names`, the list the
 /// entry module emits as `perry_shadow_names`)? The runtime sets the shadow
 /// bit when one is added to an object with a recorded [[Prototype]]; a
