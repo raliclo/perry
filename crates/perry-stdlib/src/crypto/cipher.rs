@@ -1679,7 +1679,7 @@ mod stream_step_tests {
         CipherState {
             kind: CipherKind::Aes256Gcm,
             encrypt,
-            key: vec![0; 32],
+            key: Zeroizing::new(vec![0; 32]),
             iv: vec![0; 12],
             auth_tag_len: 16,
             buffer: Vec::new(),
