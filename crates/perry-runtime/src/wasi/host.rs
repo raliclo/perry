@@ -85,21 +85,52 @@ fn strings(value: f64) -> Vec<String> {
         })
         .collect()
 }
+/// A duplicate of the process's stdin (0), stdout (1) or stderr (2).
+#[cfg(unix)]
+fn clone_process_stdio(fd: i32) -> Option<std::fs::File> {
+    use std::os::fd::AsFd;
+    let owned = match fd {
+        0 => std::io::stdin().as_fd().try_clone_to_owned(),
+        1 => std::io::stdout().as_fd().try_clone_to_owned(),
+        2 => std::io::stderr().as_fd().try_clone_to_owned(),
+        _ => return None,
+    };
+    owned.ok().map(std::fs::File::from)
+}
+#[cfg(windows)]
+fn clone_process_stdio(fd: i32) -> Option<std::fs::File> {
+    use std::os::windows::io::AsHandle;
+    let owned = match fd {
+        0 => std::io::stdin().as_handle().try_clone_to_owned(),
+        1 => std::io::stdout().as_handle().try_clone_to_owned(),
+        2 => std::io::stderr().as_handle().try_clone_to_owned(),
+        _ => return None,
+    };
+    owned.ok().map(std::fs::File::from)
+}
+#[cfg(not(any(unix, windows)))]
+fn clone_process_stdio(_fd: i32) -> Option<std::fs::File> {
+    None
+}
+
 pub(super) fn new(options: &ValidatedOptions) -> f64 {
     let config = serde_json::to_vec(&serde_json::json!({
         "args": strings(options.args), "env": strings(options.env), "preopens": options.preopens,
     }))
     .expect("WASI configuration is JSON strings");
     let stdio = options.stdio.map(|fd| {
-        // Process stdio is inherited by the provider. Explicit descriptors
-        // from fs.openSync are Perry IDs and must be cloned through fs.
+        // An omitted descriptor inherits the process's own. An explicit one
+        // is a Perry fs ID (fs.openSync) cloned through fs, or the process's
+        // stdin/stdout/stderr (0/1/2, Node's defaults), which no fs ID names.
         fd.map(|fd| {
-            crate::fs_hook_slots::try_clone_registered_fd(fd).unwrap_or_else(|| {
-                crate::fs::validate::throw_error_with_code(
-                    "bad WASI stdio descriptor",
-                    "UVWASI_EINVAL",
-                )
-            })
+            crate::fs_hook_slots::try_clone_registered_fd(fd)
+                .or_else(|| clone_process_stdio(fd))
+                .unwrap_or_else(|| {
+                    crate::fs::validate::throw_error_with_code(
+                        "bad WASI stdio descriptor",
+                        "UVWASI_EINVAL",
+                    )
+                })
         })
     });
     let context = Box::new(Context {
@@ -291,4 +322,18 @@ pub(crate) fn call_import(
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clone_process_stdio;
+
+    #[test]
+    fn explicit_process_stdio_descriptors_are_cloned() {
+        for fd in 0..=2 {
+            assert!(clone_process_stdio(fd).is_some(), "fd {fd}");
+        }
+        assert!(clone_process_stdio(3).is_none());
+        assert!(clone_process_stdio(-1).is_none());
+    }
 }
