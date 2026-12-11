@@ -5834,62 +5834,47 @@ function perry_ui_image_set_size(h, width, height) {
 function perry_ui_image_set_tint(h, r, g, b, a) { perry_ui_set_foreground(h, r, g, b, a); }
 
 // ---------- WebView (issue #658 Phase 5 web target) ----------
-// Renders an <iframe>. Cross-origin restrictions limit what we can hook:
-// `onShouldNavigate` only fires for same-origin nav (we observe via the
-// `load` event and inspect contentWindow.location); `onLoaded` fires
-// after the iframe's `load` event for any nav; `onError` is delivered
-// when the iframe fails to load (same-origin only). Custom UA is
-// browser-controlled and can't be overridden from JS.
-//
-// v2-C cross-origin postMessage bridge: when a `postMessage` arrives
-// from the iframe's contentWindow, we route it to the per-handle
-// onMessage closure if any. The user wires this from TS via
-// `webviewEvaluateJs(handle, "window.parent.postMessage(payload, '*')")`
-// from inside the embedded page (or the embedded page can call
-// `window.parent.postMessage(...)` directly). This is the standard
-// cross-origin message channel — both sides must opt in.
-function perry_ui_webview_create(url, _width, _height, _ephemeral) {
+// Renders an <iframe>. The browser exposes no pre-navigation hook, so
+// `allowedDomains` and `onShouldNavigate` judge each `load` and blank the frame
+// on a refusal; reading the URL of a cross-origin frame throws, so those checks
+// see the frame's `src` instead. The User-Agent and storage of a frame belong to
+// the page, so `userAgent`, `ephemeral` and `webviewClearCookies` have no effect.
+// The embedded page and the app talk through `window.postMessage` (#658).
+function perry_ui_webview_create(urlOrOpts, width, height, _ephemeral) {
+  const opts = typeof urlOrOpts === "object" && urlOrOpts !== null ? urlOrOpts : { url: urlOrOpts, width, height };
   const el = document.createElement("iframe");
-  el.src = url || "about:blank";
+  el.src = opts.url || "about:blank";
   el.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms allow-popups");
   el.style.border = "0";
-  el.style.width = "100%";
-  el.style.height = "100%";
-  el._perry_state = { allowed: [], onShould: null, onLoaded: null, onError: null };
-  // v2-C: cross-origin postMessage is a TS-side concern — user code
-  // calls `window.addEventListener("message", e => ...)` directly to
-  // receive frames from the iframe's contentWindow. To send TO the
-  // iframe, use `webviewEvaluateJs(handle, "window.postMessage(...)")`.
-  // See the JSDoc on the WebView() type declaration for the working
-  // pattern. We don't expose a cross-platform onMessage / postMessage
-  // FFI in v1 because that's the Tauri/Electron path Perry's WebView
-  // explicitly avoids per the #658 design discussion.
+  el.style.width = opts.width ? opts.width + "px" : "100%";
+  el.style.height = opts.height ? opts.height + "px" : "100%";
+  el._perry_state = { allowed: [], onShould: opts.onShouldNavigate, onLoaded: opts.onLoaded, onError: opts.onError };
+  const h = uiAlloc(el);
+  perry_ui_webview_set_allowed_domains(h, opts.allowedDomains);
   el.addEventListener("load", () => {
     const st = el._perry_state;
     let url = "";
     try { url = el.contentWindow?.location?.href || el.src; } catch { url = el.src; }
-    if (st.onShould && st.allowed.length > 0) {
-      // Best-effort allowlist — for cross-origin URIs, contentWindow throws.
-      try {
-        const host = new URL(url).hostname;
-        const ok = st.allowed.some(d => host === d || host.endsWith("." + d));
-        if (!ok) { el.src = "about:blank"; return; }
-      } catch {}
-    }
-    if (st.onLoaded) st.onLoaded(url);
+    // A refusal blanks the frame, and that blank page loads in turn.
+    if (url === "about:blank") return;
+    let host = "";
+    try { host = new URL(url).hostname; } catch {}
+    const allowed = st.allowed.length === 0 || st.allowed.some(d => host === d || host.endsWith("." + d));
+    if (!allowed || (st.onShould && callWasmClosure(st.onShould, url) === false)) { el.src = "about:blank"; return; }
+    if (st.onLoaded) callWasmClosure(st.onLoaded, url);
   });
   el.addEventListener("error", () => {
     const st = el._perry_state;
-    if (st.onError) st.onError(0, "iframe load error");
+    if (st.onError) callWasmClosure(st.onError, 0, "iframe load error");
   });
-  return uiAlloc(el);
+  return h;
 }
-function perry_ui_webview_set_user_agent(_h, _ua) { /* not configurable from JS */ }
+function perry_ui_webview_set_user_agent(_h, _ua) {}
 function perry_ui_webview_set_allowed_domains(h, arr) {
   const el = uiGet(h); if (!el || !el._perry_state) return;
   el._perry_state.allowed = Array.isArray(arr) ? arr.slice() : [];
 }
-function perry_ui_webview_set_ephemeral(_h, _e) { /* iframe storage = parent storage; isolation needs a fresh tab */ }
+function perry_ui_webview_set_ephemeral(_h, _e) {}
 function perry_ui_webview_set_on_should_navigate(h, cb) { const el = uiGet(h); if (el?._perry_state) el._perry_state.onShould = cb; }
 function perry_ui_webview_set_on_loaded(h, cb) { const el = uiGet(h); if (el?._perry_state) el._perry_state.onLoaded = cb; }
 function perry_ui_webview_set_on_error(h, cb) { const el = uiGet(h); if (el?._perry_state) el._perry_state.onError = cb; }
@@ -5905,16 +5890,13 @@ function perry_ui_webview_can_go_back(h) {
   try { return (el.contentWindow?.history?.length || 0) > 1 ? 1 : 0; } catch { return 0; }
 }
 function perry_ui_webview_evaluate_js(h, js, cb) {
-  const el = uiGet(h); if (!el) { if (cb) cb(""); return; }
-  // Same-origin only — cross-origin contentWindow access throws.
-  try {
-    const result = el.contentWindow?.eval(js);
-    if (cb) cb(result == null ? "" : String(result));
-  } catch {
-    if (cb) cb("");
-  }
+  const el = uiGet(h);
+  let result = "";
+  // Only a same-origin frame can be reached; any other throws.
+  try { const v = el?.contentWindow?.eval(js); if (v != null) result = String(v); } catch {}
+  if (cb) callWasmClosure(cb, result);
 }
-function perry_ui_webview_clear_cookies(_h) { /* iframe shares storage with parent */ }
+function perry_ui_webview_clear_cookies(_h) {}
 
 // ---------- ProgressView ----------
 function perry_ui_progressview_set_value(h, value) { const el = uiGet(h); if (el) { el.max = 1; el.value = value; } }
@@ -7206,6 +7188,11 @@ const __perryUiDispatch = {
   perry_ui_table_update_row_count, perry_ui_table_set_on_row_select, perry_ui_table_get_selected_row,
   perry_ui_textarea_create, perry_ui_textarea_set_string, perry_ui_textarea_get_string,
   perry_ui_date_picker_create, perry_ui_date_picker_set_date, perry_ui_date_picker_get_selected_date,
+  perry_ui_webview_create, perry_ui_webview_set_user_agent, perry_ui_webview_set_allowed_domains,
+  perry_ui_webview_set_ephemeral, perry_ui_webview_set_on_should_navigate, perry_ui_webview_set_on_loaded,
+  perry_ui_webview_set_on_error, perry_ui_webview_load_url, perry_ui_webview_reload, perry_ui_webview_go_back,
+  perry_ui_webview_go_forward, perry_ui_webview_can_go_back, perry_ui_webview_evaluate_js,
+  perry_ui_webview_clear_cookies,
   perry_ui_vstack_create_with_insets, perry_ui_hstack_create_with_insets,
   // Child management
   perry_ui_widget_add_child, perry_ui_widget_remove_all_children,
