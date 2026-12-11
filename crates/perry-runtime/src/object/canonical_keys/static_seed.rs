@@ -223,8 +223,7 @@ impl<'a> SeedImageLink<'a> {
     }
 }
 
-static SEED_IMAGE_VERIFY: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+static SEED_IMAGE_VERIFY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PLAIN_LISTS_VERIFIED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The program's seed image asked birth to check it (`PERRY_SEED_IMAGE_VERIFY`
@@ -318,7 +317,14 @@ pub(crate) unsafe fn link_seed_image_list(
                     continue;
                 }
             }
-            let id = t.alloc_node(image.cell as usize, parent, hash, parent_len + 1, true, false);
+            let id = t.alloc_node(
+                image.cell as usize,
+                parent,
+                hash,
+                parent_len + 1,
+                true,
+                false,
+            );
             link.map.push(id | FRESH_IMAGE_NODE);
         }
         let id = link.map[node as usize] & !FRESH_IMAGE_NODE;

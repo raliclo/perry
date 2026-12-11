@@ -418,7 +418,11 @@ mod tests {
                 std::ptr::null(),
             );
             assert_eq!(result, 6.0);
-            assert_eq!(hits(), before + 1, "fn.call fell through to the probe ladder");
+            assert_eq!(
+                hits(),
+                before + 1,
+                "fn.call fell through to the probe ladder"
+            );
             crate::closure::shape::FUNCTION_PROTOTYPE_PTR.store(saved, Ordering::Release);
         }
     }

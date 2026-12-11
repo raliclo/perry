@@ -69,8 +69,6 @@ mod class_artifacts;
 pub(crate) mod class_hierarchy;
 #[cfg(test)]
 mod clone_suffix_tests;
-#[cfg(test)]
-mod fetch_userland_tests;
 pub(crate) mod closed_targets;
 mod closure;
 mod closure_capture_cells;
@@ -78,6 +76,8 @@ mod closure_captures;
 mod closure_collect;
 mod constructor_contracts;
 mod deferred_namespace;
+#[cfg(test)]
+mod fetch_userland_tests;
 #[cfg(test)]
 mod number_local_root_tests;
 mod shared_class_method_bodies;
@@ -200,9 +200,9 @@ mod string_pool;
 pub(crate) fn string_pool_image_pointer(entry: &crate::strings::StringEntry) -> String {
     string_pool::image_pointer(entry)
 }
-pub(crate) use string_pool::{emit_image_record, image_record_symbol, image_record_symbol_of};
 #[cfg(test)]
 pub(crate) use string_pool::class_keys_cell_in;
+pub(crate) use string_pool::{emit_image_record, image_record_symbol, image_record_symbol_of};
 pub(crate) mod numeric_remainder;
 #[cfg(test)]
 mod testing_feature_gate_tests;

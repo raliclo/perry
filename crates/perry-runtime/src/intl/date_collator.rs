@@ -16,6 +16,8 @@ use icu::{
 };
 #[cfg(all(test, feature = "intl-datetime"))]
 mod calendar_option_tests;
+#[cfg(all(test, feature = "intl-datetime"))]
+mod combined_date_time_tests;
 mod icu_full;
 #[cfg(all(test, feature = "intl-datetime"))]
 mod locale_time_tests;
@@ -23,8 +25,6 @@ mod locale_time_tests;
 mod two_digit_date_tests;
 #[cfg(all(test, feature = "intl-full-data"))]
 mod weekday_time_tests;
-#[cfg(all(test, feature = "intl-datetime"))]
-mod combined_date_time_tests;
 
 /// ECMA-402 FormatDateTime / HandleDateTimeValue step 1: coerce the
 /// `format`/`formatToParts` argument to a TimeClip'd integer-millisecond value.

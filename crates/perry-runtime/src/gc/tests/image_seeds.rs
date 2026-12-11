@@ -346,7 +346,10 @@ fn cell_bytes() -> Vec<u8> {
 }
 
 fn assert_cell_untouched(before: &[u8], what: &str) {
-    assert!(cell_bytes() == before, "the image list cell changed: {what}");
+    assert!(
+        cell_bytes() == before,
+        "the image list cell changed: {what}"
+    );
 }
 
 /// The seeded `{value, done}` parent as the trie names it.
@@ -382,17 +385,26 @@ unsafe fn mutate_the_seeded_list(
     children.push(ck::extend_slot(&proof, parent, Appended::Slot(symbol), 0));
     assert_cell_untouched(before, "a Symbol key was appended");
     children.push(ck::extend_key_with_entry(&proof, parent, heap_key, 1));
-    assert_cell_untouched(before, "a key with a non-default attribute entry was appended");
+    assert_cell_untouched(
+        before,
+        "a key with a non-default attribute entry was appended",
+    );
     gc_collect_minor();
     gc_collect_full_mark_sweep_with_trigger(trigger());
     gc_collect_minor();
     assert_cell_untouched(before, "a minor and a full collection ran");
     let view = parent.view();
     children.push(ck::rebuild_removing(&proof, view, 0));
-    children.push(ck::rebuild_with_entries(&proof, view, 0, |_, _, entry| entry | 1));
+    children.push(ck::rebuild_with_entries(&proof, view, 0, |_, _, entry| {
+        entry | 1
+    }));
     assert_cell_untouched(before, "a key was removed and attributes redefined");
     for child in &children {
-        assert_ne!(child.as_ptr(), list, "a write answered the image cell itself");
+        assert_ne!(
+            child.as_ptr(),
+            list,
+            "a write answered the image cell itself"
+        );
         assert!(
             !crate::value::addr_class::realm::is_image_object(child.as_ptr() as usize),
             "a run-time list lives on the heap"
@@ -401,7 +413,11 @@ unsafe fn mutate_the_seeded_list(
     gc_collect_full_mark_sweep_with_trigger(trigger());
     gc_collect_minor();
     assert_cell_untouched(before, "a second minor and full collection ran");
-    assert_eq!(seeded_parent(list).as_ptr(), list, "the seed's list is still the cell");
+    assert_eq!(
+        seeded_parent(list).as_ptr(),
+        list,
+        "the seed's list is still the cell"
+    );
 }
 
 #[test]

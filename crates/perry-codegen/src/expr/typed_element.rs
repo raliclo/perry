@@ -242,9 +242,7 @@ pub(crate) fn emit_hoisted_owner(
     let some_end = ctx.block().label.clone();
     ctx.block().br(&join_l);
     ctx.current_block = join;
-    let data = ctx
-        .block()
-        .phi(I64, &[(&base, &some_end), ("0", &from)]);
+    let data = ctx.block().phi(I64, &[(&base, &some_end), ("0", &from)]);
     HoistedOwner { kind, len, data }
 }
 

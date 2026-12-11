@@ -113,8 +113,8 @@ pub(crate) mod static_seed;
 pub(crate) use static_seed::from_static_layout;
 pub(crate) use static_seed::link_image_list;
 pub(crate) use static_seed::{
-    broken_seed_image, link_seed_image_list, note_plain_list_verified, plain_lists_verified, seed_image_verifies,
-    set_seed_image_verifies, trie_minted, SeedImageLink,
+    broken_seed_image, link_seed_image_list, note_plain_list_verified, plain_lists_verified,
+    seed_image_verifies, set_seed_image_verifies, trie_minted, SeedImageLink,
 };
 
 /// Retain the image spelling of a confirmed equal key in its existing owner.
@@ -772,9 +772,9 @@ pub(crate) fn node_keys_are_plain(node: u32, keys: u64) -> bool {
     CANONICAL_KEYS
         .try_with(|t| {
             t.try_borrow().is_ok_and(|t| {
-                t.nodes.get(node as usize).is_some_and(|n| {
-                    n.image_plain && n.published && n.addr as u64 == keys
-                })
+                t.nodes
+                    .get(node as usize)
+                    .is_some_and(|n| n.image_plain && n.published && n.addr as u64 == keys)
             })
         })
         .unwrap_or(false)
