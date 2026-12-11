@@ -342,7 +342,7 @@ impl<'a> Parents<'a> {
         self.class(module, name)
     }
 
-    pub fn native(&self, c: &Class) -> Option<(u32, &'static [&'static str])> {
+    pub fn native(&self, c: &Class) -> Option<(u32, Vec<FamilyKey>)> {
         let module = *self.owners.get(&c.id)?;
         let n = c.extends_name.as_deref()?;
         if !node_event_emitter_heritage(c)
@@ -352,7 +352,7 @@ impl<'a> Parents<'a> {
         }
         Some((
             crate::expr::builtin_parent_reserved_class_id(n)?,
-            &crate::expr::EVENT_EMITTER_INIT_KEYS[..],
+            event_emitter_init_keys(),
         ))
     }
 
@@ -408,4 +408,21 @@ impl<'a> Parents<'a> {
         };
         self.named(module, name, &mut Vec::new()).map(Some)
     }
+}
+
+/// The own keys node's `EventEmitter.init` adds to a fresh `this`, in order
+/// (`perry-runtime` `js_event_emitter_subclass_init`, the order of its
+/// `EVENT_EMITTER` layout; `_maxListeners` only when the prototype's is
+/// falsy). A subclass's family layout leads with them (`layout_families`); a
+/// birth that adds anything else gets the object's overflow, which every
+/// later field definition and access then pays for, so this list decides
+/// speed only.
+fn event_emitter_init_keys() -> Vec<FamilyKey> {
+    vec![
+        FamilyKey::from("_events"),
+        FamilyKey::from("_eventsCount"),
+        FamilyKey::RuntimeSymbol(perry_abi::RUNTIME_SYMBOL_ATOM_SHAPE_MODE),
+        FamilyKey::from("_maxListeners"),
+        FamilyKey::RuntimeSymbol(perry_abi::RUNTIME_SYMBOL_ATOM_K_CAPTURE),
+    ]
 }
