@@ -1256,9 +1256,9 @@ pub const OVERFLOW_ENTRY_NOT_OWN_DATA: u64 = 0x138;
 pub const OVERFLOW_SUMMARY_BLOCKS_PLAIN_STORE: u32 = 0x13;
 
 /// `closure::CAPTURES_THIS_FLAG` / `closure::NO_THIS_REBIND_FLAG`, the high
-/// bits of `ClosureHeader::capture_count`. A closure with the first and not
-/// the second is a rebindable `this` clone, which never satisfies a ConstFn
-/// claim (`field_rep_store::constfn_store_info`).
+/// bits of `ClosureHeader::capture_count`. The first marks the last capture
+/// slot as the closure's lexical `this`; the second marks a runtime-built
+/// builtin constructor cell. Neither changes how a call binds `this`.
 pub const CLOSURE_CAPTURES_THIS_FLAG: u32 = 0x8000_0000;
 pub const CLOSURE_NO_THIS_REBIND_FLAG: u32 = 0x4000_0000;
 /// Immutable builtin [[Construct]] identity. No closure layout growth.

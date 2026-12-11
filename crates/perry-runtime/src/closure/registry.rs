@@ -617,21 +617,16 @@ crate::fn_info!(export static pub BOUND_NATIVE_CONSTRUCTOR_INFO = sentinel crate
 crate::fn_info!(export static pub BOUND_FUNCTION_INFO = sentinel crate::closure::BOUND_FUNCTION_FUNC_PTR, 0);
 
 /// Flag stored in the high bit of capture_count: the closure's LAST capture
-/// slot (index `real_capture_count - 1`) holds its `this` — an arrow's lexical
-/// receiver, or the object an object-literal method was created on (patched
-/// by `lower_object_literal`). `clone_closure_rebind_this` rewrites that slot
-/// for `call`/`apply`/borrowed-method dispatch unless `NO_THIS_REBIND_FLAG` is
-/// also set.
+/// slot (index `real_capture_count - 1`) holds its lexical `this` — an arrow's,
+/// or a generator / async resumption's — written when the closure is created.
+/// No call path rewrites it: an explicit receiver reaches the body as its
+/// `this` parameter, which such a body does not read (#12209).
 pub const CAPTURES_THIS_FLAG: u32 = 0x8000_0000;
 
-/// Flag stored in bit 30 of `capture_count` marking a closure whose captured
-/// `this` slot is LEXICAL and must never be re-bound by `Function.prototype.call`
-/// / method dispatch (`clone_closure_rebind_this`). Set per-closure (on the
-/// header itself) by `js_generator_attach_prototype` for the generator
-/// state-machine `next`/`return`/`throw` step closures: their `this` is the
-/// generator BODY's receiver, fixed at generator-creation time, and the `yield*`
-/// delegation desugar (`next.call(iter, v)`) would otherwise clobber it with the
-/// iterator object. Capture counts never approach 2^30, so bit 30 is free.
+/// Flag stored in bit 30 of `capture_count` on a runtime-built builtin
+/// constructor cell (`global_this_tables::alloc_builtin_constructor_slots`),
+/// part of the identity `native_wasm_v2::constructor_facts` recognizes.
+/// Capture counts never approach 2^30, so bit 30 is free.
 pub const NO_THIS_REBIND_FLAG: u32 = 0x4000_0000;
 
 /// Extract the real capture count (masking out the flag bits stored in the

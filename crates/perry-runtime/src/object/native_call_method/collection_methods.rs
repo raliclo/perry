@@ -54,13 +54,9 @@ pub(super) unsafe fn call_inherited_user_method(
     }
     let method = root_scope.root_nanbox_f64(f64::from_bits(method.bits()));
     let receiver = root_scope.root_nanbox_f64(object);
-    let bound = crate::closure::clone_closure_rebind_this(
-        method.get_nanbox_u64(),
-        receiver.get_nanbox_f64(),
-    );
     let args = args();
     Some(crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        method.get_nanbox_f64(),
         crate::closure::JsThis::from_f64(receiver.get_nanbox_f64()),
         args.as_ptr(),
         args.len(),

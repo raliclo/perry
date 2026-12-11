@@ -206,17 +206,11 @@ pub(crate) fn call_getter_with_receiver(
         getter.get_nanbox_f64(),
         receiver.get_nanbox_f64(),
     ));
-    let rebound = crate::closure::clone_closure_rebind_this(
-        getter.get_nanbox_f64().to_bits(),
-        receiver.get_nanbox_f64(),
-    );
-    let closure = closure_from(f64::from_bits(rebound));
+    let closure = closure_from(getter.get_nanbox_f64());
     if closure.is_null() {
         return None;
     }
     let _boundary = crate::object::prototype_chain::UserCodeResolutionBoundary::enter();
-    // Also pass the receiver as the `this` parameter for free-function
-    // getters that read it rather than a slot.
     Some(crate::closure::js_closure_call0(
         closure,
         crate::closure::JsThis::from_f64(receiver.get_nanbox_f64()),

@@ -245,13 +245,8 @@ unsafe fn typed_array_plain_object_values(val: f64) -> Vec<f64> {
         if fn_raw < 0x10000 || !crate::closure::is_closure_ptr(fn_raw) {
             throw_type_error(b"object is not iterable");
         }
-        let bound = crate::closure::clone_closure_rebind_this(
-            using_iter_rooted.get_nanbox_f64().to_bits(),
-            rooted.get_nanbox_f64(),
-        );
-        let bound_rooted = scope.root_nanbox_u64(bound);
         let iter = crate::closure::js_native_call_value(
-            bound_rooted.get_nanbox_f64(),
+            using_iter_rooted.get_nanbox_f64(),
             crate::closure::JsThis::from_f64(rooted.get_nanbox_f64()),
             ptr::null(),
             0,

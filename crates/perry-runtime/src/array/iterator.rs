@@ -961,11 +961,8 @@ fn spread_values_into(
     // which the collector cannot see and therefore never rewrites.
     //
     // The uses AFTER the walk are the consequential ones:
-    //   * `clone_closure_rebind_this(method, value)` would bind a from-space
-    //     `this`, so a user `[Symbol.iterator]()` factory reads a dead
-    //     receiver and yields nothing;
-    //   * the `[Symbol.iterator]()` call's receiver would be the same dead
-    //     object for the canonical bound-method path;
+    //   * the `[Symbol.iterator]()` call's receiver would be a dead object,
+    //     so the factory reads a dead receiver and yields nothing;
     //   * the `js_array_is_array(value)` fallback reads a recycled GcHeader
     //     and reports a live array as "not iterable".
     //
@@ -1284,8 +1281,8 @@ fn spread_values_into(
                 sym_h.get_nanbox_f64(),
             )
         };
-        // The resolved method is a fresh closure value that must survive
-        // `clone_closure_rebind_this` (an allocation) and the factory call.
+        // The resolved method is a fresh closure value that must survive the
+        // factory call.
         let method_h = scope.root_nanbox_f64(method);
         if method_h.get_nanbox_f64().to_bits() != crate::value::TAG_UNDEFINED {
             return spread_through_iterator_method(value, &method_h, dest);
@@ -1318,12 +1315,7 @@ fn spread_through_iterator_method(
     if !is_callable_value(method_h.get_nanbox_f64()) {
         throw_iterator_method_not_callable();
     }
-    let rebound = crate::closure::clone_closure_rebind_this(
-        method_h.get_nanbox_u64(),
-        value.get_nanbox_f64(),
-    );
-    let rebound_h = scope.root_nanbox_u64(rebound);
-    if js_nanbox_get_pointer(rebound_h.get_nanbox_f64()) == 0 {
+    if js_nanbox_get_pointer(method_h.get_nanbox_f64()) == 0 {
         throw_iterator_method_not_callable();
     }
     // Spec `GetIterator(obj)` → `Call(method, obj)`: the
@@ -1338,7 +1330,7 @@ fn spread_through_iterator_method(
     // the trap returned, so it targets the enclosing handler.
     let outcome = crate::exception::trap(|| {
         crate::closure::js_closure_call0(
-            js_nanbox_get_pointer(rebound_h.get_nanbox_f64())
+            js_nanbox_get_pointer(method_h.get_nanbox_f64())
                 as *const crate::closure::ClosureHeader,
             crate::closure::JsThis::from_f64(value.get_nanbox_f64()),
         )

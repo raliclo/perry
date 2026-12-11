@@ -349,7 +349,7 @@ pub(crate) fn typed_array_owner_no_extend(owner: usize) -> bool {
 }
 
 pub(crate) unsafe fn typed_array_define_own_property(
-    obj_value: f64,
+    _obj_value: f64,
     ta: *mut TypedArrayHeader,
     key: *const crate::string::StringHeader,
     key_name: &str,
@@ -359,11 +359,6 @@ pub(crate) unsafe fn typed_array_define_own_property(
         return true;
     }
     let scope = crate::gc::RuntimeHandleScope::new();
-    // typed_array_addr_from_value admits tagged and legacy raw receivers.
-    // Normalize at this boundary before the numeric value conversion can run JS.
-    let receiver = scope.root_nanbox_f64(crate::object::object_ops::normalize_descriptor_operand(
-        obj_value,
-    ));
     let owner_root = scope.root_raw_mut_ptr(ta);
     let owner = ta as usize;
     let len = typed_array_owner_length(owner);
@@ -439,17 +434,16 @@ pub(crate) unsafe fn typed_array_define_own_property(
                 } else if get_field.is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(get_field.bits(), obj_value)
+                    get_field.bits()
                 };
                 let get_bits = scope.root_nanbox_u64(get_bits);
                 let set_field = descriptor.read_named(b"set");
-                let obj_value = f64::from_bits(receiver.get_nanbox_u64());
                 let set_bits = if !has_set {
                     prior_set.get_nanbox_u64()
                 } else if set_field.is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(set_field.bits(), obj_value)
+                    set_field.bits()
                 };
                 let owner = owner_root
                     .with_mut_ptr::<TypedArrayHeader, _>(|owner_root_ptr| owner_root_ptr)
@@ -1300,10 +1294,9 @@ pub(crate) unsafe fn typed_array_own_to_primitive_number(owner: usize, value: f6
         {
             continue;
         }
-        let bound = crate::closure::clone_closure_rebind_this(mbits, value);
         let r = crate::closure::js_native_call_value(
-            f64::from_bits(bound),
-            crate::closure::plain_call_receiver(),
+            m,
+            crate::closure::JsThis::from_f64(value),
             std::ptr::null(),
             0,
         );

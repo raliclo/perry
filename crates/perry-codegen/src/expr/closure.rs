@@ -247,17 +247,14 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 crate::fn_info::closure_body_symbol(ctx.strings.module_prefix(), *func_id);
 
             // Closures may reserve extra lexical slots after ordinary
-            // captures. Keep `this` last because the runtime's
-            // CAPTURES_THIS_FLAG helpers rebind/unbind the last slot.
+            // captures. `this` is last: the runtime reads a CAPTURES_THIS_FLAG
+            // closure's lexical receiver from the last slot.
             let new_target_capture_idx = auto_captures.len();
             let this_capture_idx = auto_captures.len() + usize::from(*captures_new_target);
 
-            // Closures with `captures_this` reserve one extra capture
-            // slot for the receiver.
-            // `lower_object_literal` patches that slot with the
-            // containing object pointer AFTER the closure is built.
-            // Arrow-in-class closures leave it at 0.0, the existing
-            // non-crashing fallback.
+            // A `captures_this` closure (an arrow, or a generator / async
+            // resumption) reserves one extra slot for the lexical `this` of
+            // the creating activation, written here and never rebound (#12209).
             let total_caps = auto_captures.len()
                 + usize::from(*captures_new_target)
                 + usize::from(*captures_this);
@@ -265,20 +262,14 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             // The body's `JsFunctionInfo` (`crate::fn_info`): what every
             // allocation below names instead of the body.
             let info_ref = ctx.block().fn_info_ref(&func_name);
-            // Issue #450: when `captures_this`, OR in the runtime's
-            // `CAPTURES_THIS_FLAG` (0x8000_0000) so the runtime can detect
-            // closures whose last capture slot is the reserved `this` slot.
-            // `js_closure_alloc` masks the flag off when computing allocation
-            // size (real_capture_count) but preserves it in the stored
-            // `capture_count` field. Used by `clone_closure_rebind_this` at
-            // `Object.defineProperty(obj, k, { get(){}, set(){} })` time so
-            // accessor invocation sees `this === obj` per spec.
+            // `CAPTURES_THIS_FLAG` marks a closure whose last capture slot is
+            // the reserved lexical `this` slot. `js_closure_alloc` masks the
+            // flag off when computing the allocation size
+            // (`real_capture_count`) and preserves it in `capture_count`.
             // Validate before truncating to the packed header word.
             let total_caps_word = crate::runtime_abi::checked_closure_capture_count(total_caps);
             let cap_count_val = if *captures_this {
-                total_caps_word
-                    | crate::runtime_abi::CLOSURE_CAPTURES_THIS_FLAG
-                    | lexical_this_flag(plain_async_step_cells.is_some())
+                total_caps_word | crate::runtime_abi::CLOSURE_CAPTURES_THIS_FLAG
             } else {
                 total_caps_word
             };
@@ -801,19 +792,5 @@ fn frame_birth(
         ctx.func
             .root_records_admitted()
             .then_some(FrameBirth::Rooted)
-    }
-}
-
-/// The `this` a plain async activation's step closure (the compiler-private
-/// closure [`plain_async_step_release_ids`] recognizes) captures is the
-/// receiver of the async call itself: lexical, like an arrow's. The closure is
-/// born with `NO_THIS_REBIND_FLAG`, so an explicit receiver handed to the step
-/// (a native host job entering it through `perry_host_function_rebind_this_v1`
-/// with the plain call receiver) leaves the captured `this` in place.
-fn lexical_this_flag(is_plain_async_step: bool) -> u32 {
-    if is_plain_async_step {
-        crate::runtime_abi::CLOSURE_NO_THIS_REBIND_FLAG
-    } else {
-        0
     }
 }
