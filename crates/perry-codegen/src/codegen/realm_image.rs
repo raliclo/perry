@@ -413,6 +413,12 @@ pub(crate) fn emit_key_list_cell(
     )
 }
 
+/// A symbol key's atom: the runtime writes its symbol over the list's
+/// `undefined` (`perry-runtime` `image_keys::prepare`).
+fn is_symbol_atom(atom: &str) -> bool {
+    atom.starts_with("perry_atom_sym_") || atom.starts_with("perry_runtime_symbol_atom_")
+}
+
 /// A descriptor's keys, attributes and storage permutation as image cells.
 /// Process-lifetime symbols are resolved before publication; per-evaluation
 /// symbol bindings deliberately keep their dynamic path. `owner` is the
@@ -429,7 +435,7 @@ pub(crate) fn emit_layout_key_list(
     }
     let mut slots = Vec::new();
     for (atom, _, _, _) in keys {
-        if atom.starts_with("perry_atom_sym_") {
+        if is_symbol_atom(atom) {
             slots.push(Slot::Bits(crate::nanbox::TAG_UNDEFINED));
             continue;
         }
@@ -454,7 +460,7 @@ pub(crate) fn emit_layout_key_list(
         .zip(slots)
         .map(|((atom, hash, attrs, slot), value)| ImageKeySlot {
             value,
-            string_hash: (!atom.starts_with("perry_atom_sym_")).then_some(*hash),
+            string_hash: (!is_symbol_atom(atom)).then_some(*hash),
             attrs: *attrs,
             slot: *slot,
         })
