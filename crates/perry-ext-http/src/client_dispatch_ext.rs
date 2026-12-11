@@ -355,8 +355,12 @@ unsafe extern "C" fn http_client_property_dispatch_ext(
         use crate::client_surface as im;
         let v = match name {
             _ if is_incoming_message_method(name) => {
-                // Same bound-method value perry-stdlib's arm produces.
-                js_class_method_bind(handle as f64, name.as_ptr(), name.len())
+                // The receiver is the boxed handle a call returns as `this`, not
+                // the bare id: the bound method dispatches on what it captured.
+                let receiver = f64::from_bits(
+                    perry_ffi::JsValue::from_object_ptr(handle as usize as *mut u8).bits(),
+                );
+                js_class_method_bind(receiver, name.as_ptr(), name.len())
             }
             "readable" | "readableEnded" | "closed" | "destroyed" => {
                 crate::client_incoming_read::state_property(handle, name)
@@ -476,6 +480,23 @@ mod tests {
                 "res.{name}() must be claimed by the method dispatch"
             );
         }
+        perry_ffi::drop_handle(handle);
+    }
+
+    #[test]
+    fn a_detached_method_runs_on_the_message_it_was_read_from() {
+        perry_ffi::initialize_runtime_fixture();
+        ensure_registered();
+        let handle = incoming_message();
+        let pause = read_property(handle, "pause").unwrap();
+        unsafe {
+            perry_ffi::call_value(pause, perry_ffi::JsThis::UNDEFINED, &[]);
+        }
+        assert_eq!(
+            with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| im.read.paused),
+            Some(true),
+            "const p = res.pause; p() must pause res"
+        );
         perry_ffi::drop_handle(handle);
     }
 
