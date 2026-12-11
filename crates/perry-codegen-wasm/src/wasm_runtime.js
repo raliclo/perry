@@ -105,21 +105,23 @@ const stringTable = [];
 const handleStore = new Map();
 let nextHandleId = 1;
 const objectHandles = new WeakMap();
-// A Map, not the WeakMap: a registered symbol cannot be a weak key.
-const symbolHandles = new Map();
+// A Map, not the WeakMap: a registered symbol cannot be a weak key. A bigint is keyed
+// by value, so equal bigints share one handle and grow the store once per distinct value.
+const primitiveHandles = new Map();
 
 function allocHandle(obj) {
   const reference = __holdsProperties(obj);
+  const primitive = typeof obj === 'symbol' || typeof obj === 'bigint';
   if (reference) {
     const existing = objectHandles.get(obj);
     if (existing !== undefined) return existing;
-  } else if (typeof obj === 'symbol') {
-    const existing = symbolHandles.get(obj);
+  } else if (primitive) {
+    const existing = primitiveHandles.get(obj);
     if (existing !== undefined) return existing;
   }
   const id = nextHandleId++;
   if (reference) objectHandles.set(obj, id);
-  else if (typeof obj === 'symbol') symbolHandles.set(obj, id);
+  else if (primitive) primitiveHandles.set(obj, id);
   handleStore.set(id, obj);
   return id;
 }
@@ -2967,6 +2969,25 @@ const __memDispatch = {
   parse_int: (val, radix) => parseInt(String(val), radix),
   parse_float: (val) => parseFloat(String(val)),
   js_mod: (a, b) => a % b,
+  // The operators whose operands are not both plain numbers; the emitter keeps the
+  // number case inline (`emit_guarded_numeric`).
+  js_sub: (a, b) => a - b,
+  js_mul: (a, b) => a * b,
+  js_div: (a, b) => a / b,
+  js_pow: (a, b) => a ** b,
+  js_bitand: (a, b) => a & b,
+  js_bitor: (a, b) => a | b,
+  js_bitxor: (a, b) => a ^ b,
+  js_shl: (a, b) => a << b,
+  js_shr: (a, b) => a >> b,
+  js_ushr: (a, b) => a >>> b,
+  js_neg: (a) => -a,
+  js_bitnot: (a) => ~a,
+  js_lt: (a, b) => a < b,
+  js_le: (a, b) => a <= b,
+  js_gt: (a, b) => a > b,
+  js_ge: (a, b) => a >= b,
+  bigint_coerce: (val) => BigInt(val),
   is_null_or_undefined: (val) => (val === null || val === undefined) ? 1 : 0,
   // SameValue: NaN is itself and 0 is not -0, unlike `===`.
   object_is: (a, b) => Object.is(a, b),
