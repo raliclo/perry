@@ -16,7 +16,7 @@ run() {  # run SESSION SCALE API [deco] [expect]
   fi
   local rc=$?
   echo "::endgroup::"
-  local tag="$1-s$2-$3${deco:+-deco}"
+  local tag="$1-s$2-$3${deco:+-deco}${GSK_RENDERER:+-gsk$GSK_RENDERER}"
   [ "$exp" = noattach ] && tag=$tag-noattach
   local res; res=$(tail -1 "$SMOKE_OUT/$tag/result.txt" 2>/dev/null || echo "SMOKE FAIL $tag (no result, rc=$rc)")
   echo "$res" | tee -a "$SUM"
@@ -30,6 +30,7 @@ else
   # No Vulkan driver: attach must fail cleanly (0.0, no abort), see lib.rs.
   run x11 1 novk "" noattach
   run x11 1 vulkan deco
+  export GSK_RENDERER=cairo; run x11 1 vulkan; unset GSK_RENDERER   # GTK without GL
   run weston 1 vulkan
   run weston 2 vulkan
   run weston 1 novk "" noattach

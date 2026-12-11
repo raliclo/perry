@@ -20,7 +20,7 @@
 set -uo pipefail
 ENGINE=$(cd "$1" && pwd); SESSION=$2; SCALE=${3:-1}; API=${4:-vulkan}; EXPECT=${5:-attach}
 HERE=$(cd "$(dirname "$0")" && pwd)
-TAG=$SESSION-s$SCALE-$API${SMOKE_DECORATED:+-deco}
+TAG=$SESSION-s$SCALE-$API${SMOKE_DECORATED:+-deco}${GSK_RENDERER:+-gsk$GSK_RENDERER}
 [ "$EXPECT" = noattach ] && TAG=$TAG-noattach
 OUT=${SMOKE_OUT:-$HERE/out}/$TAG; rm -rf "$OUT"; mkdir -p "$OUT"
 LOG=$OUT/host.log; FAIL=0; TIMEOUT=${SMOKE_TIMEOUT:-90}
@@ -154,6 +154,11 @@ fi
 L=$(wait_line '^READY' 1) || { fail "no READY line"; tail -20 "$OUT/host.err"; finish; }
 read -r _ F X Y W H <<<"$L"
 sleep 0.3
+if [ "$SESSION" = x11 ]; then  # window depths/visuals, for presentation issues
+  for w in $(xwininfo -root -tree | ugrep -o -E '0x[0-9a-f]+' | sort -u); do
+    xwininfo -id "$w" | ugrep -E 'Window id|Depth|Visual:|Visual Class|Map State|Width|Height'
+  done > "$OUT/xwininfo.txt" 2>&1
+fi
 shot "$OUT/1.ppm"; topng "$OUT/1.ppm"
 python3 "$HERE/check_pixels.py" "$OUT/1.ppm" "$W" "$H" "$SCALE" > "$OUT/1.txt"; RC=$?
 cat "$OUT/1.txt"; [ $RC = 0 ] || fail "initial frame"

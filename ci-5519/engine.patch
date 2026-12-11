@@ -1,9 +1,9 @@
 diff --git a/native/linux/src/gtk_host.rs b/native/linux/src/gtk_host.rs
 new file mode 100644
-index 00000000..f5261edc
+index 00000000..78306a75
 --- /dev/null
 +++ b/native/linux/src/gtk_host.rs
-@@ -0,0 +1,1012 @@
+@@ -0,0 +1,1046 @@
 +//! Host-widget attach for Perry UI's GTK4 `BloomView` (PerryTS/perry#5519).
 +//!
 +//! `bloom_attach_native` receives a `GtkWidget*`. A GTK4 widget has no native
@@ -533,12 +533,36 @@ index 00000000..f5261edc
 +struct X11Child {
 +    display: *mut x11::xlib::Display,
 +    window: x11::xlib::Window,
++    /// Owned colormap for the child's visual; 0 when it uses the parent's.
++    colormap: x11::xlib::Colormap,
 +}
 +
 +impl X11Child {
++    /// The child gets a depth-24 TrueColor visual of its own. GDK may give
++    /// the toplevel a 32-bit ARGB visual (GTK 4.6 does under Xvfb), and a
++    /// child inheriting it is never shown by Mesa's software Vulkan WSI,
++    /// which presents opaque 24-bit images.
 +    unsafe fn create(display: *mut x11::xlib::Display, parent: c_ulong, rect: Rect) -> Self {
++        use x11::xlib;
 +        let s = rect.scale;
-+        let window = x11::xlib::XCreateSimpleWindow(
++        let screen = xlib::XDefaultScreen(display);
++        let mut info = std::mem::zeroed::<xlib::XVisualInfo>();
++        let have_visual =
++            xlib::XMatchVisualInfo(display, screen, 24, xlib::TrueColor, &mut info) != 0;
++        let mut attrs = std::mem::zeroed::<xlib::XSetWindowAttributes>();
++        // No background: X never clears the child to a colour between frames.
++        attrs.background_pixmap = 0;
++        attrs.border_pixel = 0;
++        let mut mask = xlib::CWBackPixmap | xlib::CWBorderPixel;
++        let (depth, visual, colormap) = if have_visual {
++            let cmap = xlib::XCreateColormap(display, parent, info.visual, xlib::AllocNone);
++            attrs.colormap = cmap;
++            mask |= xlib::CWColormap;
++            (24, info.visual, cmap)
++        } else {
++            (xlib::CopyFromParent, std::ptr::null_mut(), 0)
++        };
++        let window = xlib::XCreateWindow(
 +            display,
 +            parent,
 +            rect.x * s,
@@ -546,12 +570,19 @@ index 00000000..f5261edc
 +            (rect.w * s) as u32,
 +            (rect.h * s) as u32,
 +            0,
-+            0,
-+            0,
++            depth,
++            xlib::InputOutput as u32,
++            visual,
++            mask,
++            &mut attrs,
 +        );
-+        x11::xlib::XMapWindow(display, window);
-+        x11::xlib::XFlush(display);
-+        Self { display, window }
++        xlib::XMapWindow(display, window);
++        xlib::XFlush(display);
++        Self {
++            display,
++            window,
++            colormap,
++        }
 +    }
 +
 +    unsafe fn place(&self, rect: Rect) {
@@ -569,6 +600,9 @@ index 00000000..f5261edc
 +
 +    unsafe fn destroy(self) {
 +        x11::xlib::XDestroyWindow(self.display, self.window);
++        if self.colormap != 0 {
++            x11::xlib::XFreeColormap(self.display, self.colormap);
++        }
 +        x11::xlib::XFlush(self.display);
 +    }
 +}
