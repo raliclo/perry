@@ -25,7 +25,7 @@ pub extern "C" fn js_object_set_field_by_name_nonenum(
     if crate::object::class_value::class_ref_ptr_word(bits).is_some()
         || crate::value::addr_class::is_handle_band(obj as usize)
         || key.is_null()
-        || !unsafe { crate::object::is_valid_obj_ptr(obj as *const u8) }
+        || !crate::object::is_valid_obj_ptr(obj as *const u8)
     {
         js_object_set_field_by_name(obj, key, value);
         return;
