@@ -50,3 +50,21 @@ fn a_generic_call_under_an_unlisted_variant_is_specialized() {
         module.functions.iter().map(|f| &f.name).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn a_generic_call_under_an_unlisted_variant_targets_its_specialization() {
+    let module = monomorphized(GENERIC_UNDER_SIN);
+    let generic = function(&module, "id").id;
+    let callees: Vec<_> = calls(&function(&module, "f").body)
+        .into_iter()
+        .filter_map(|call| match call {
+            Expr::Call { callee, .. } => match callee.as_ref() {
+                Expr::FuncRef(id) => Some(*id),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(callees.len(), 1, "{callees:?}");
+    assert_ne!(callees[0], generic, "the call still targets generic `id`");
+}
