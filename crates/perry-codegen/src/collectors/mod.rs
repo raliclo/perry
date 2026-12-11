@@ -80,6 +80,8 @@ pub(crate) mod suffix_strings;
 mod this_as_value;
 pub(crate) mod typed_locals;
 mod uppercase_strings;
+#[cfg(test)]
+mod walker_coverage_tests;
 
 // Public re-exports for the visible API.
 pub use cjs_scaffolding::{
