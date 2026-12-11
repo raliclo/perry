@@ -105,21 +105,23 @@ const stringTable = [];
 const handleStore = new Map();
 let nextHandleId = 1;
 const objectHandles = new WeakMap();
-// A Map, not the WeakMap: a registered symbol cannot be a weak key.
-const symbolHandles = new Map();
+// A Map, not the WeakMap: a registered symbol cannot be a weak key. A bigint is keyed
+// by value, so equal bigints share one handle and grow the store once per distinct value.
+const primitiveHandles = new Map();
 
 function allocHandle(obj) {
   const reference = __holdsProperties(obj);
+  const primitive = typeof obj === 'symbol' || typeof obj === 'bigint';
   if (reference) {
     const existing = objectHandles.get(obj);
     if (existing !== undefined) return existing;
-  } else if (typeof obj === 'symbol') {
-    const existing = symbolHandles.get(obj);
+  } else if (primitive) {
+    const existing = primitiveHandles.get(obj);
     if (existing !== undefined) return existing;
   }
   const id = nextHandleId++;
   if (reference) objectHandles.set(obj, id);
-  else if (typeof obj === 'symbol') symbolHandles.set(obj, id);
+  else if (primitive) primitiveHandles.set(obj, id);
   handleStore.set(id, obj);
   return id;
 }
@@ -2912,7 +2914,7 @@ const __memDispatch = {
   console_call_spread: (name, args) => { console[name](...(Array.isArray(args) ? args : [])); },
 
   // String core — args are already decoded JS values via __bitsToJsValue
-  string_concat: (a, b) => String(a) + String(b),
+  string_concat: (a, b) => String(__hostKey(a)) + String(__hostKey(b)),
   js_add: (a, b) => __hostKey(a) + __hostKey(b),
   string_eq: (a, b) => a === b ? 1 : 0,
   string_len: (val) => val.length,
@@ -2921,52 +2923,78 @@ const __memDispatch = {
   is_truthy: (val) => (val ? 1 : 0),
   js_strict_eq: (a, b) => a === b ? 1 : 0,
   // `==` / `!=`: the emitter calls this for CompareOp::LooseEq / LooseNe.
-  js_loose_eq: (a, b) => a == b ? 1 : 0,
+  js_loose_eq: (a, b) => (__holdsProperties(a) && __holdsProperties(b) ? a === b : __hostKey(a) == __hostKey(b)) ? 1 : 0,
 
   // Math
-  math_floor: (x) => Math.floor(x),
-  math_ceil: (x) => Math.ceil(x),
-  math_round: (x) => Math.round(x),
-  math_abs: (x) => Math.abs(x),
-  math_sqrt: (x) => Math.sqrt(x),
-  math_pow: (base, exp) => Math.pow(base, exp),
+  math_floor: (x) => Math.floor(__hostKey(x)),
+  math_ceil: (x) => Math.ceil(__hostKey(x)),
+  math_round: (x) => Math.round(__hostKey(x)),
+  math_abs: (x) => Math.abs(__hostKey(x)),
+  math_sqrt: (x) => Math.sqrt(__hostKey(x)),
+  math_pow: (base, exp) => Math.pow(__hostKey(base), __hostKey(exp)),
   math_random: () => Math.random(),
-  math_log: (x) => Math.log(x),
-  math_log2: (x) => Math.log2(x),
-  math_log10: (x) => Math.log10(x),
-  math_min: (a, b) => Math.min(a, b),
-  math_max: (a, b) => Math.max(a, b),
-  math_min_spread: (src) => Math.min(...src),
-  math_max_spread: (src) => Math.max(...src),
+  math_log: (x) => Math.log(__hostKey(x)),
+  math_log2: (x) => Math.log2(__hostKey(x)),
+  math_log10: (x) => Math.log10(__hostKey(x)),
+  math_min: (a, b) => Math.min(__hostKey(a), __hostKey(b)),
+  math_max: (a, b) => Math.max(__hostKey(a), __hostKey(b)),
+  math_min_spread: (src) => Math.min(...Array.from(src, __hostKey)),
+  math_max_spread: (src) => Math.max(...Array.from(src, __hostKey)),
   // Trig / exp / sign / trunc / cbrt / hypot / etc. (Issue #133 item 4)
-  math_sin: (x) => Math.sin(x),
-  math_cos: (x) => Math.cos(x),
-  math_tan: (x) => Math.tan(x),
-  math_asin: (x) => Math.asin(x),
-  math_acos: (x) => Math.acos(x),
-  math_atan: (x) => Math.atan(x),
-  math_atan2: (y, x) => Math.atan2(y, x),
-  math_sinh: (x) => Math.sinh(x),
-  math_cosh: (x) => Math.cosh(x),
-  math_tanh: (x) => Math.tanh(x),
-  math_asinh: (x) => Math.asinh(x),
-  math_acosh: (x) => Math.acosh(x),
-  math_atanh: (x) => Math.atanh(x),
-  math_exp: (x) => Math.exp(x),
-  math_expm1: (x) => Math.expm1(x),
-  math_log1p: (x) => Math.log1p(x),
-  math_sign: (x) => Math.sign(x),
-  math_trunc: (x) => Math.trunc(x),
-  math_cbrt: (x) => Math.cbrt(x),
-  math_hypot: (a, b) => Math.hypot(a, b),
-  math_fround: (x) => Math.fround(x),
-  math_clz32: (x) => Math.clz32(x),
-  math_imul: (a, b) => Math.imul(a, b),
+  math_sin: (x) => Math.sin(__hostKey(x)),
+  math_cos: (x) => Math.cos(__hostKey(x)),
+  math_tan: (x) => Math.tan(__hostKey(x)),
+  math_asin: (x) => Math.asin(__hostKey(x)),
+  math_acos: (x) => Math.acos(__hostKey(x)),
+  math_atan: (x) => Math.atan(__hostKey(x)),
+  math_atan2: (y, x) => Math.atan2(__hostKey(y), __hostKey(x)),
+  math_sinh: (x) => Math.sinh(__hostKey(x)),
+  math_cosh: (x) => Math.cosh(__hostKey(x)),
+  math_tanh: (x) => Math.tanh(__hostKey(x)),
+  math_asinh: (x) => Math.asinh(__hostKey(x)),
+  math_acosh: (x) => Math.acosh(__hostKey(x)),
+  math_atanh: (x) => Math.atanh(__hostKey(x)),
+  math_exp: (x) => Math.exp(__hostKey(x)),
+  math_expm1: (x) => Math.expm1(__hostKey(x)),
+  math_log1p: (x) => Math.log1p(__hostKey(x)),
+  math_sign: (x) => Math.sign(__hostKey(x)),
+  math_trunc: (x) => Math.trunc(__hostKey(x)),
+  math_cbrt: (x) => Math.cbrt(__hostKey(x)),
+  math_hypot: (a, b) => Math.hypot(__hostKey(a), __hostKey(b)),
+  math_fround: (x) => Math.fround(__hostKey(x)),
+  math_clz32: (x) => Math.clz32(__hostKey(x)),
+  math_imul: (a, b) => Math.imul(__hostKey(a), __hostKey(b)),
   date_now: () => Date.now(),
   js_typeof: (val) => __typeOf(val),
-  parse_int: (val, radix) => parseInt(String(val), radix),
-  parse_float: (val) => parseFloat(String(val)),
-  js_mod: (a, b) => a % b,
+  parse_int: (val, radix) => parseInt(String(__hostKey(val)), radix),
+  parse_float: (val) => parseFloat(String(__hostKey(val))),
+  js_mod: (a, b) => __hostKey(a) % __hostKey(b),
+  // The operators whose operands are not both plain numbers; the emitter keeps the
+  // number case inline (`emit_guarded_numeric`).
+  js_sub: (a, b) => __hostKey(a) - __hostKey(b),
+  js_mul: (a, b) => __hostKey(a) * __hostKey(b),
+  js_div: (a, b) => __hostKey(a) / __hostKey(b),
+  js_pow: (a, b) => __hostKey(a) ** __hostKey(b),
+  js_bitand: (a, b) => __hostKey(a) & __hostKey(b),
+  js_bitor: (a, b) => __hostKey(a) | __hostKey(b),
+  js_bitxor: (a, b) => __hostKey(a) ^ __hostKey(b),
+  js_shl: (a, b) => __hostKey(a) << __hostKey(b),
+  js_shr: (a, b) => __hostKey(a) >> __hostKey(b),
+  js_ushr: (a, b) => __hostKey(a) >>> __hostKey(b),
+  js_pos: (a) => +__hostKey(a),
+  js_neg: (a) => -__hostKey(a),
+  js_bitnot: (a) => ~__hostKey(a),
+  js_inc: (a) => { let v = __hostKey(a); return ++v; },
+  js_dec: (a) => { let v = __hostKey(a); return --v; },
+  // ToNumeric: double negation keeps a bigint a bigint and -0 as -0.
+  to_numeric: (a) => -(-__hostKey(a)),
+  js_lt: (a, b) => __hostKey(a) < __hostKey(b),
+  js_le: (a, b) => __hostKey(a) <= __hostKey(b),
+  js_gt: (a, b) => __hostKey(a) > __hostKey(b),
+  js_ge: (a, b) => __hostKey(a) >= __hostKey(b),
+  bigint_coerce: (val) => BigInt(val),
+  bigint_as_int_n: (bits, val) => BigInt.asIntN(bits, val),
+  bigint_as_uint_n: (bits, val) => BigInt.asUintN(bits, val),
   is_null_or_undefined: (val) => (val === null || val === undefined) ? 1 : 0,
   // SameValue: NaN is itself and 0 is not -0, unlike `===`.
   object_is: (a, b) => Object.is(a, b),
@@ -4127,13 +4155,13 @@ const __memDispatch = {
   regexp_test: (re, str) => { if (!(re instanceof RegExp)) return 0; return re.test(String(str)) ? 1 : 0; },
 
   // Globals — args are plain JS values
-  number_coerce: (val) => Number(val),
+  number_coerce: (val) => Number(__hostKey(val)),
   is_nan: (val) => Number.isNaN(val) ? 1 : 0,
   is_finite: (val) => Number.isFinite(val) ? 1 : 0,
   number_is_integer: (val) => Number.isInteger(val) ? 1 : 0,
   number_is_safe_integer: (val) => Number.isSafeInteger(val) ? 1 : 0,
-  global_is_nan: (val) => isNaN(val) ? 1 : 0,
-  global_is_finite: (val) => isFinite(val) ? 1 : 0,
+  global_is_nan: (val) => isNaN(__hostKey(val)) ? 1 : 0,
+  global_is_finite: (val) => isFinite(__hostKey(val)) ? 1 : 0,
   // A malformed sequence throws URIError, which mem_call routes to an enclosing try.
   encode_uri: (val) => encodeURI(val),
   decode_uri: (val) => decodeURI(val),
@@ -4400,6 +4428,9 @@ function __jsValueToBits(v) {
     const id = allocHandle(v);
     return (POINTER_TAG << 48n) | BigInt(id);
   }
+  // A worker's bridges are stubs, so a bigint handle could be passed through but never
+  // operated on; refuse it rather than hand the closure a Number.
+  if (typeof v === "bigint") throw new TypeError("perry/thread: a BigInt cannot be passed to a worker on the web target");
   const n = Number(v);
   if (n !== n) return CANONICAL_NAN;
   _f64[0] = n; return _u64[0];
