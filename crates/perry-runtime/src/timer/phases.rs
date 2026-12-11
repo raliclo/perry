@@ -191,6 +191,13 @@ pub(crate) fn run_check_phase() -> i32 {
         crate::turnloop_net::check_phase_end();
         crate::turnloop_net::close_phase();
     }
+    // A stdin listener is an I/O callback: its ticks and microtasks (a
+    // `destroy(err)`'s 'error') run before the close phase emits 'close'.
+    #[cfg(target_os = "wasi")]
+    {
+        crate::promise::microtasks::run_poll_callback_checkpoint();
+        crate::turnloop_net::close_phase();
+    }
     if fired != 0 && crate::promise::mt_profile_enabled() {
         use std::sync::atomic::Ordering;
         PROFILE_CALLBACK_TIMERS_FIRED.fetch_add(fired as u64, Ordering::Relaxed);
