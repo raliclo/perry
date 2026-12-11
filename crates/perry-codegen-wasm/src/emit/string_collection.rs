@@ -55,6 +55,7 @@ impl WasmModuleEmitter {
             "js_shl",
             "js_shr",
             "js_ushr",
+            "js_pos",
             "js_neg",
             "js_bitnot",
             "js_inc",

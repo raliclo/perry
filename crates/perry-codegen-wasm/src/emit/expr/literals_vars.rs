@@ -293,6 +293,17 @@ impl<'a> FuncEmitCtx<'a> {
                 self.emit_guarded_numeric(func, &[operand], "js_neg", neg);
             }
             Expr::Unary {
+                op: UnaryOp::Pos,
+                operand,
+            } => {
+                // A plain number is its own ToNumber; anything else takes `js_pos`.
+                let pos = NumericOp {
+                    convert: &[],
+                    finish: vec![Instruction::I64ReinterpretF64],
+                };
+                self.emit_guarded_numeric(func, &[operand], "js_pos", pos);
+            }
+            Expr::Unary {
                 op: UnaryOp::BitNot,
                 operand,
             } => {
@@ -303,7 +314,6 @@ impl<'a> FuncEmitCtx<'a> {
             Expr::Unary { op, operand } => {
                 self.emit_expr(func, operand);
                 match op {
-                    UnaryOp::Pos => {} // no-op for numbers
                     UnaryOp::Not => {
                         self.emit_frame_begin(func, 1);
                         func.instruction(&Instruction::LocalSet(self.temp_local));
@@ -324,7 +334,7 @@ impl<'a> FuncEmitCtx<'a> {
                         func.instruction(&Instruction::I64Const(TAG_FALSE as i64));
                         func.instruction(&Instruction::End);
                     }
-                    UnaryOp::Neg | UnaryOp::BitNot => unreachable!(),
+                    UnaryOp::Pos | UnaryOp::Neg | UnaryOp::BitNot => unreachable!(),
                 };
             }
 
