@@ -1,6 +1,6 @@
 diff --git a/native/linux/src/gtk_host.rs b/native/linux/src/gtk_host.rs
 new file mode 100644
-index 00000000..78306a75
+index 00000000..76076ed1
 --- /dev/null
 +++ b/native/linux/src/gtk_host.rs
 @@ -0,0 +1,1046 @@
@@ -538,10 +538,10 @@ index 00000000..78306a75
 +}
 +
 +impl X11Child {
-+    /// The child gets a depth-24 TrueColor visual of its own. GDK may give
-+    /// the toplevel a 32-bit ARGB visual (GTK 4.6 does under Xvfb), and a
-+    /// child inheriting it is never shown by Mesa's software Vulkan WSI,
-+    /// which presents opaque 24-bit images.
++    /// The child gets a depth-24 TrueColor visual of its own. GDK gives the
++    /// toplevel a 32-bit ARGB visual when the screen has one, and a child
++    /// inheriting it shows nothing with some Vulkan drivers (Mesa 23
++    /// lavapipe); the swapchain is opaque anyway.
 +    unsafe fn create(display: *mut x11::xlib::Display, parent: c_ulong, rect: Rect) -> Self {
 +        use x11::xlib;
 +        let s = rect.scale;
@@ -1051,7 +1051,7 @@ index 00000000..78306a75
 +    }
 +}
 diff --git a/native/linux/src/lib.rs b/native/linux/src/lib.rs
-index bf91063e..c12bbd71 100644
+index bf91063e..25b061f6 100644
 --- a/native/linux/src/lib.rs
 +++ b/native/linux/src/lib.rs
 @@ -9,6 +9,79 @@ use std::sync::OnceLock;
@@ -1145,7 +1145,7 @@ index bf91063e..c12bbd71 100644
              while x11::xlib::XPending(DISPLAY) > 0 {
                  let mut event = std::mem::zeroed::<x11::xlib::XEvent>();
                  x11::xlib::XNextEvent(DISPLAY, &mut event);
-@@ -724,21 +801,73 @@ pub extern "C" fn bloom_init_window(
+@@ -724,21 +801,74 @@ pub extern "C" fn bloom_init_window(
      panic!("bloom-linux can only run on Linux");
  }
  
@@ -1197,9 +1197,10 @@ index bf91063e..c12bbd71 100644
 +                    // Vulkan only. `attach_engine` creates its instance
 +                    // without a display handle, so wgpu's GL backend reports
 +                    // GTK's X11/Wayland surface as incompatible and can never
-+                    // be chosen; and on X11 its EGL setup aborts the process
-+                    // (`BadAccess` from eglMakeCurrent) while GTK's GLX
-+                    // context is current, as with GTK 4.6.
++                    // be chosen. Instantiating it anyway aborts the process
++                    // on X11 with GTK 4.6: wgpu's EGL `create_surface`
++                    // unwraps an eglMakeCurrent `BadAccess` while GTK's own
++                    // GL context is current.
 +                    backends: wgpu::Backends::VULKAN,
 +                    logical_w: log_w,
 +                    logical_h: log_h,
@@ -1231,7 +1232,7 @@ index bf91063e..c12bbd71 100644
  }
  
  /// Resize the engine's surface (#70 parity; used by host-driven
-@@ -761,6 +890,8 @@ pub extern "C" fn bloom_close_window() {
+@@ -761,6 +891,8 @@ pub extern "C" fn bloom_close_window() {
      // Request a clean exit — the game loop's next windowShouldClose() check
      // reports true (mirrors the Windows implementation; was an empty stub).
      engine().should_close = true;
@@ -1240,7 +1241,7 @@ index bf91063e..c12bbd71 100644
  }
  
  #[no_mangle]
-@@ -834,7 +965,28 @@ fn poll_linux_gamepad() {
+@@ -834,7 +966,28 @@ fn poll_linux_gamepad() {
  #[no_mangle]
  pub extern "C" fn bloom_begin_drawing() {
      #[cfg(target_os = "linux")]
@@ -1270,7 +1271,7 @@ index bf91063e..c12bbd71 100644
          x11_impl::poll_events();
          poll_linux_gamepad();
          // Apply Q2 cursor shape — mirrors macOS NSCursor calls in its
-@@ -847,6 +999,10 @@ pub extern "C" fn bloom_begin_drawing() {
+@@ -847,6 +1000,10 @@ pub extern "C" fn bloom_begin_drawing() {
  
  #[no_mangle]
  pub extern "C" fn bloom_end_drawing() {
@@ -1281,7 +1282,7 @@ index bf91063e..c12bbd71 100644
      // Pump geisterhand BEFORE end_frame. Mirrors macOS — the screenshot
      // function re-renders inline using the captured VP + vertex buffers.
      extern "C" {
-@@ -964,19 +1120,25 @@ fn alsa_audio_thread(mut renderer: Option<bloom_shared::audio::AudioRenderer>) {
+@@ -964,19 +1121,25 @@ fn alsa_audio_thread(mut renderer: Option<bloom_shared::audio::AudioRenderer>) {
  #[no_mangle]
  pub extern "C" fn bloom_toggle_fullscreen() {
      #[cfg(target_os = "linux")]
@@ -1310,7 +1311,7 @@ index bf91063e..c12bbd71 100644
  }
  
  #[no_mangle]
-@@ -985,14 +1147,18 @@ pub extern "C" fn bloom_disable_cursor() {
+@@ -985,14 +1148,18 @@ pub extern "C" fn bloom_disable_cursor() {
      input.cursor_disabled = true;
      input.clear_mouse_delta();
      #[cfg(target_os = "linux")]
@@ -1331,7 +1332,7 @@ index bf91063e..c12bbd71 100644
  }
  
  // E4: Clipboard (arboard, X11/Wayland-aware)
-@@ -1345,3 +1511,26 @@ fn bloom_jolt_ffi_physics() -> &'static mut bloom_shared::physics_jolt::JoltPhys
+@@ -1345,3 +1512,26 @@ fn bloom_jolt_ffi_physics() -> &'static mut bloom_shared::physics_jolt::JoltPhys
  
  #[cfg(feature = "jolt")]
  bloom_shared::define_physics_ffi!();
