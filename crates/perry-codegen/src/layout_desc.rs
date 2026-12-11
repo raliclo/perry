@@ -317,6 +317,24 @@ pub(crate) fn atom(
     Some(name)
 }
 
+/// The atom of family key `key`: a string key's own record ([`atom`]), or
+/// the runtime's definition of a runtime symbol's.
+fn family_key_atom(
+    llmod: &mut LlModule,
+    strings: &mut StringPool,
+    emitted: &mut BTreeMap<String, String>,
+    key: &FamilyKey,
+) -> Option<String> {
+    match key {
+        FamilyKey::RuntimeSymbol(n) => {
+            let name = format!("perry_runtime_symbol_atom_{n}");
+            llmod.add_external_declaration(format!("@{name} = external global {ATOM_TY}"));
+            Some(name)
+        }
+        k => atom(llmod, strings, emitted, k.spelling()?),
+    }
+}
+
 /// A separate record keeps the program's colour when the linker chooses
 /// the runtime's atom definition for a declared global or prototype key.
 /// Both records refer to the same spelling. The seed colours its canonical
@@ -884,7 +902,11 @@ fn emit_desc(
                     } else {
                         key.attrs()
                     };
-                (atom.clone(), fnv1a(key.spelling().as_bytes()), attrs, *slot)
+                let hash = match key {
+                    FamilyKey::RuntimeSymbol(n) => perry_abi::runtime_symbol_atom_hash(*n),
+                    k => fnv1a(k.spelling().unwrap_or_default().as_bytes()),
+                };
+                (atom.clone(), hash, attrs, *slot)
             })
             .collect::<Vec<_>>(),
         &desc_name,
@@ -1199,7 +1221,7 @@ pub(crate) fn emit_module_layouts(
         }
         let mut named = Vec::with_capacity(fam.keys.len());
         for (k, slot) in &fam.keys {
-            match atom(llmod, strings, &mut atoms, k.spelling()) {
+            match family_key_atom(llmod, strings, &mut atoms, k) {
                 Some(a) => named.push((k.clone(), a, *slot)),
                 None => continue 'class,
             }
@@ -1219,7 +1241,7 @@ pub(crate) fn emit_module_layouts(
         for v in &fam.variants {
             let mut vnamed = Vec::with_capacity(v.keys.len());
             for (k, slot) in &v.keys {
-                match atom(llmod, strings, &mut atoms, k.spelling()) {
+                match family_key_atom(llmod, strings, &mut atoms, k) {
                     Some(a) => vnamed.push((k.clone(), a, *slot)),
                     None => break,
                 }
