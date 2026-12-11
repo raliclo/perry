@@ -200,7 +200,7 @@ fn unbuilt_holder_hop(mut cid: u32, want: u32) -> UnbuiltHop {
         let dynamic = registry::active_class_evaluation_parent(cid)
             .or_else(|| registry::stashed_dynamic_parent_value(cid))
             .map(|v| crate::JSValue::from_bits(v.to_bits()));
-        if dynamic.is_some_and(|v| v.is_pointer() || v.bits() == crate::value::TAG_NULL) {
+        if dynamic.is_some_and(|v| v.is_reference() || v.bits() == crate::value::TAG_NULL) {
             return UnbuiltHop::Decline;
         }
         let Some(parent) = crate::object::get_parent_class_id(cid)
