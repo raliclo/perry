@@ -4015,6 +4015,10 @@ pub struct Model {
     /// stored answer attaches a `Cons::CallThis` that makes the next one).
     pub replaying: bool,
     pub replay_q: Vec<(NodeId, Cons, u32)>,
+    /// Test only: runs after each replay applies its rule
+    /// (`Model::replay_one`), so a test can make a replay attach more rules.
+    #[cfg(test)]
+    pub(crate) replay_hook: Option<fn(&mut Model, NodeId, Cons)>,
     /// Past the work bound (`Model::past_work_bound`): a call that would
     /// make a new calling context runs the function's shared instance
     /// (`Model::bind_layout`), so the solve reaches a coarser fixpoint.
