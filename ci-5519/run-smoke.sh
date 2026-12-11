@@ -25,6 +25,7 @@ TAG=$SESSION-s$SCALE-$API${SMOKE_DECORATED:+-deco}
 OUT=${SMOKE_OUT:-$HERE/out}/$TAG; rm -rf "$OUT"; mkdir -p "$OUT"
 LOG=$OUT/host.log; FAIL=0; TIMEOUT=${SMOKE_TIMEOUT:-90}
 fail() { echo "FAIL $*" | tee -a "$OUT/result.txt"; FAIL=1; }
+warn() { echo "WARN $*" | tee -a "$OUT/result.txt"; }
 finish() {
   if [ "$FAIL" = 0 ]; then echo "SMOKE PASS $TAG" | tee -a "$OUT/result.txt"
   else echo "SMOKE FAIL $TAG (logs: $OUT)" | tee -a "$OUT/result.txt"; fi
@@ -97,6 +98,10 @@ EOF
       NO_POINTER=1
     fi
     key() { wtype -P "$1" -s 300 -p "$1"; }
+    # A virtual keyboard that outlives the test keeps the seat's keyboard
+    # capability (and GTK's wl_keyboard) alive; wtype's own device in key()
+    # is created and destroyed too fast for GTK to bind it first.
+    (sleep 1; wtype -s 120000 -k F24) >>"$OUT/inject.log" 2>&1 & PIDS+=($!)
     ;;
   weston)
     VER=$(weston --version 2>/dev/null | ugrep -o '[0-9]+' | head -1)
@@ -173,15 +178,23 @@ fi
 
 # input: click inside the view (window coords = screen coords), press a, scroll
 CX=$(( X2 + W2 / 2 )); CY=$(( Y2 + H2 / 2 ))
-click "$CX" "$CY"; key a; wheel
+{ click "$CX" "$CY"; key a; wheel; } >>"$OUT/inject.log" 2>&1
 sleep 0.5
-if [ "$SESSION" != weston ]; then
-  if [ -z "${NO_POINTER:-}" ]; then
-    ugrep -q 'btn0=1' "$LOG" || fail "button press never reached the engine"
-    ugrep -q -E 'mouse=([1-9][0-9]*,|[0-9]+,[1-9])' "$LOG" || fail "pointer motion never reached the engine"
-    ugrep -q -E 'wheel=-[0-9]' "$LOG" || fail "wheel not reported (scroll down should be negative)"
+# Input is judged against what GTK itself received (the host's capture-phase
+# GTK lines): FAIL when GTK got the event and the engine did not, WARN when
+# the injection never reached GTK (a harness/compositor limit, not the patch).
+judge() {  # judge GTK_REGEX ENGINE_REGEX WHAT
+  if ugrep -q -E "$1" "$LOG"; then
+    ugrep -q -E "$2" "$LOG" || fail "$3: GTK got it, the engine did not"
+  else
+    warn "$3: injection never reached GTK (not tested)"
   fi
-  ugrep -q 'key_a=1' "$LOG" || fail "key a never reported down"
+}
+if [ "$SESSION" != weston ]; then
+  judge '^GTK press button=1' 'btn0=1' "button 1"
+  judge '^GTK press' 'mouse=([1-9][0-9]*,|[0-9]+,[1-9])' "pointer position"
+  judge '^GTK scroll dx=[-0-9.]+ dy=[1-9]' 'wheel=-[0-9]' "wheel down"
+  judge '^GTK key keyval=0x61' 'key_a=1' "key a"
 fi
 
 kill -USR2 "$HOST"

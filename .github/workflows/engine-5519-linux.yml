@@ -94,6 +94,13 @@ jobs:
         id: smoke
         continue-on-error: true
         run: ci/ci-5519/run-matrix.sh engine "$PWD/smokehost" "$PWD/out" attach
+      - name: Control - the engine's own X11 window (no GTK)
+        continue-on-error: true
+        run: |
+          cc -O1 -Wall -o winhost ci/ci-5519/windowed_smoke.c \
+            engine/native/linux/target/release/libbloom_linux.a \
+            -lX11 -lXi -lXcursor -lXrandr -lasound -lstdc++ -ldl -lpthread -lm
+          ci/ci-5519/control-windowed.sh "$PWD/winhost" "$PWD/out" | tee -a $GITHUB_STEP_SUMMARY
       - name: Collect
         if: always()
         run: |
@@ -157,6 +164,13 @@ jobs:
           cc -O1 -Wall -o smokehost ci/ci-5519/bloomview_smoke.c \
             engine/native/linux/target/release/libbloom_linux.a \
             $(pkg-config --cflags --libs gtk4) -lX11 -lasound -lstdc++ -ldl -lpthread -lm
+      - name: Control - the engine's own X11 window (no GTK)
+        continue-on-error: true
+        run: |
+          cc -O1 -Wall -o winhost ci/ci-5519/windowed_smoke.c \
+            engine/native/linux/target/release/libbloom_linux.a \
+            -lX11 -lXi -lXcursor -lXrandr -lasound -lstdc++ -ldl -lpthread -lm
+          ci/ci-5519/control-windowed.sh "$PWD/winhost" "$PWD/out" | tee -a $GITHUB_STEP_SUMMARY
       - name: Smoke (expect attach to return 0.0)
         id: smoke
         continue-on-error: true

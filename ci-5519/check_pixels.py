@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pixel check for one bloomview_smoke screenshot (binary PPM, P6).
 
-usage: check_pixels.py SHOT.ppm W H SCALE [--prev-top PX --moved-by PX]
+usage: check_pixels.py SHOT.ppm W H SCALE [--prev-top PX --moved-by PX | --box-only]
 
 W and H are the BloomView's logical size from the smoke host's READY line.
 Passes when:
@@ -53,6 +53,9 @@ def is_blue(r, g, b):
 
 
 def main(argv):
+    box_only = argv[-1] == "--box-only"
+    if box_only:
+        argv = argv[:-1]
     if len(argv) not in (5, 9):
         sys.exit(__doc__)
     path, lw, lh, scale = argv[1], int(argv[2]), int(argv[3]), int(argv[4])
@@ -94,6 +97,8 @@ def main(argv):
 
     above = max(band(y0 - d, is_green) for d in range(1, 6))
     below = max(band(y1 + d, is_blue) for d in range(1, 6))
+    if box_only:
+        above = below = 1.0
     if above < 0.9:
         failures.append(f"rows above the view are {above:.0%} green (GTK header painted over?)")
     if below < 0.9:
