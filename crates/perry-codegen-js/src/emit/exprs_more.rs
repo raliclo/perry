@@ -1021,10 +1021,11 @@ impl JsEmitter {
                 object,
                 exclude_keys,
                 computed_keys,
-            } if !computed_keys.is_empty() => {
+            } => {
                 // CopyDataProperties with the exclusion checked before each read:
-                // a `[key]: _` pattern entry would read the computed key again
-                // and run its getter twice (#15122).
+                // a `key: _` pattern entry would read the excluded key again and
+                // run its getter twice (#15122). Static keys are quoted string
+                // literals, so any property name is valid here (#16355).
                 self.output.push_str("((() => { const __src = ");
                 self.emit_expr(object);
                 self.output.push_str(
@@ -1041,33 +1042,6 @@ impl JsEmitter {
                 self.output.push_str(
                     "]; const __o = Object(__src), __rest = {}; for (const __k of Reflect.ownKeys(__o)) { if (__ex.includes(__k)) continue; const __d = Reflect.getOwnPropertyDescriptor(__o, __k); if (__d !== undefined && __d.enumerable) __rest[__k] = __o[__k]; } return __rest; })())",
                 );
-            }
-            Expr::ObjectRest {
-                object,
-                exclude_keys,
-                ..
-            } => {
-                self.output.push_str("(({");
-                for (i, key) in exclude_keys.iter().enumerate() {
-                    if i > 0 {
-                        self.output.push_str(", ");
-                    }
-                    self.output.push_str(key);
-                }
-                self.output.push_str("}, ..._rest) => _rest[0])("); // Actually use Object.keys approach
-                                                                    // Better approach: use destructuring
-                self.output.clear(); // Redo this
-                self.output.push_str("((() => { const {");
-                for (i, key) in exclude_keys.iter().enumerate() {
-                    if i > 0 {
-                        self.output.push_str(", ");
-                    }
-                    self.output.push_str(key);
-                    self.output.push_str(": _");
-                }
-                self.output.push_str(", ...__rest} = ");
-                self.emit_expr(object);
-                self.output.push_str("; return __rest; })())");
             }
 
             // --- Array static methods ---

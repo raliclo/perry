@@ -135,3 +135,120 @@ suspending();
 "#,
     );
 }
+
+/// `const before = 1; const o = <src>; const r = <rest of o without keys>;`,
+/// the shape `pattern_binding.rs` lowers `const { a, ...r } = o` to (#16355).
+fn static_rest_module(keys: &[&str]) -> String {
+    use perry_hir::ir::{Module, Stmt};
+    let let_ = |id, name: &str, init| Stmt::Let {
+        id,
+        name: name.into(),
+        ty: Type::Any,
+        mutable: false,
+        init: Some(init),
+        byte_offset: 0,
+        lexical: true,
+    };
+    let mut m = Module::new("object_rest");
+    m.init.push(let_(1, "before", Expr::Number(1.0)));
+    m.init.push(let_(2, "o", global("makeSource")));
+    m.init.push(let_(
+        3,
+        "r",
+        Expr::ObjectRest {
+            object: Box::new(Expr::LocalGet(2)),
+            exclude_keys: keys.iter().map(|k| k.to_string()).collect(),
+            computed_keys: vec![],
+        },
+    ));
+    crate::compile_module_to_js(&m, false).0
+}
+
+/// `node --check` the module on its own, then run it after `prelude` and
+/// before `checks`.
+fn check_and_run_module(js: &str, prelude: &str, checks: &str) {
+    let dir = std::env::temp_dir().join(format!("perry-object-rest-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let module_path = dir.join("module.js");
+    std::fs::write(&module_path, js).unwrap();
+    let check = std::process::Command::new("node")
+        .arg("--check")
+        .arg(&module_path)
+        .output()
+        .expect("Node is required for JS backend semantics tests");
+    assert!(
+        check.status.success(),
+        "node --check: {}\n{js}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let program = format!("{prelude}\n{js}\n{checks}");
+    let result = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&program)
+        .output()
+        .expect("Node is required for JS backend semantics tests");
+    assert!(
+        result.status.success(),
+        "{}\n{program}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
+#[test]
+fn static_rest_keys_keep_the_module_and_emit_valid_js() {
+    // One key, two keys (one binding each), a non-identifier key, and no key.
+    let prelude = r#"
+let reads = 0;
+const makeSource = {
+  get a() { reads++; return 1; },
+  b: 2,
+  "a-b": 3,
+  c: 4,
+  [Symbol.for("kept")]: 5,
+};
+Object.defineProperty(makeSource, "hidden", { value: 6, enumerable: false });
+"#;
+    let cases: [(&[&str], &str); 4] = [
+        (&["a"], r#"["b", "a-b", "c", Symbol.for("kept")]"#),
+        (&["a", "b"], r#"["a-b", "c", Symbol.for("kept")]"#),
+        (&["a-b"], r#"["a", "b", "c", Symbol.for("kept")]"#),
+        (&[], r#"["a", "b", "a-b", "c", Symbol.for("kept")]"#),
+    ];
+    for (keys, expected) in cases {
+        let js = static_rest_module(keys);
+        // The getter runs only when `a` is copied into the rest object.
+        let reads = if keys.contains(&"a") { 0 } else { 1 };
+        check_and_run_module(
+            &js,
+            prelude,
+            &format!(
+                r#"
+const assert = require("assert");
+assert.strictEqual(before, 1);
+assert.strictEqual(o, makeSource);
+assert.deepStrictEqual(Reflect.ownKeys(r), {expected});
+assert.strictEqual(reads, {reads});
+"#
+            ),
+        );
+    }
+}
+
+#[test]
+fn lowered_static_rest_keys_run_like_node() {
+    // Two static keys and a string-literal key that is not an identifier, through
+    // the real lowering.
+    run_ts(
+        r#"
+const o: any = { a: 1, b: 2, "a-b": 3, c: 5 };
+const { a, b, "a-b": q, ...r } = o;
+if (a !== 1 || b !== 2 || q !== 3 || JSON.stringify(r) !== '{"c":5}') {
+  throw new Error("a=" + a + " b=" + b + " q=" + q + " rest=" + JSON.stringify(r));
+}
+const { ...all } = o;
+if (JSON.stringify(all) !== '{"a":1,"b":2,"a-b":3,"c":5}') {
+  throw new Error("all=" + JSON.stringify(all));
+}
+"#,
+    );
+}
