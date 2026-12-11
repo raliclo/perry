@@ -642,7 +642,11 @@ impl WasmModuleEmitter {
                         )
                     }
                     Expr::IndexGet { object, index, .. }
-                    | Expr::RegionOut { object, index, .. } => {
+                    | Expr::RegionOut { object, index, .. }
+                    | Expr::ProxyGet {
+                        proxy: object,
+                        key: index,
+                    } => {
                         let obj = self.emit_js_expr(object, locals);
                         let key = self.emit_js_expr(index, locals);
                         format!(
@@ -714,7 +718,11 @@ impl WasmModuleEmitter {
                             list
                         )
                     }
-                    Expr::IndexGet { object, index, .. } => {
+                    Expr::IndexGet { object, index, .. }
+                    | Expr::ProxyGet {
+                        proxy: object,
+                        key: index,
+                    } => {
                         let obj = self.emit_js_expr(object, locals);
                         let key = self.emit_js_expr(index, locals);
                         format!(
