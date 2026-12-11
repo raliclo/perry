@@ -107,6 +107,14 @@ fn minimal_module_imports_only_active_rt_functions() {
         ("rt".to_string(), "has_exception".to_string()),
         ("rt".to_string(), "mem_call".to_string()),
         ("rt".to_string(), "mem_call_i32".to_string()),
+        // The inline NaN-box predicates every module carries call these four.
+        ("rt".to_string(), "str_nonempty".to_string()),
+        ("rt".to_string(), "handle_is_truthy".to_string()),
+        ("rt".to_string(), "str_eq_id".to_string()),
+        ("rt".to_string(), "handle_strict_eq".to_string()),
+        // The two-step method call's reference stays on the Wasm stack as an externref.
+        ("rt".to_string(), "method_get_ref".to_string()),
+        ("rt".to_string(), "method_invoke_ref".to_string()),
     ];
     assert_eq!(imports, expected);
 
@@ -140,7 +148,10 @@ console.log(names.join(","));
     let output = run_web_source_then(source, &after_boot);
     assert_eq!(
         output,
-        "rt.string_new:function,rt.try_end:function,rt.has_exception:function,rt.mem_call:function,rt.mem_call_i32:function"
+        "rt.string_new:function,rt.try_end:function,rt.has_exception:function,rt.mem_call:function,\
+rt.mem_call_i32:function,rt.str_nonempty:function,rt.handle_is_truthy:function,\
+rt.str_eq_id:function,rt.handle_strict_eq:function,rt.method_get_ref:function,\
+rt.method_invoke_ref:function"
     );
 }
 
