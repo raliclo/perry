@@ -958,7 +958,7 @@ impl<'a> FuncEmitCtx<'a> {
 
     /// The receiver a class-environment node resolves its evaluation from: `this`
     /// in a member.
-    fn class_env_receiver(&self) -> Expr {
+    pub(in crate::emit) fn class_env_receiver(&self) -> Expr {
         if self.this_local.is_some() {
             Expr::This
         } else {
