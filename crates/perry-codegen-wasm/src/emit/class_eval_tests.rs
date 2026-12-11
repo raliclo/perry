@@ -160,3 +160,23 @@ console.log(C.name);
         "custom"
     );
 }
+
+// A class whose heritage is a binding holding a declared class (`const P = Base`)
+// inherits that class's methods, statics, `super` targets and instanceof chain (#15131).
+#[test]
+fn a_class_extending_an_alias_of_a_class_links_its_parent() {
+    assert_eq!(
+        run_web_source(
+            r#"
+class Base { m() { return 1; } static s() { return "s"; } }
+const P = Base;
+class D extends P { m() { return super.m() + 1; } }
+const Q = D;
+class E extends Q {}
+console.log(new D().m(), D.s(), new D() instanceof Base, Object.getPrototypeOf(D) === Base);
+console.log(new E().m(), E.s(), new E() instanceof D, new E() instanceof Base);
+"#
+        ),
+        "2 s true true\n2 s true true"
+    );
+}
