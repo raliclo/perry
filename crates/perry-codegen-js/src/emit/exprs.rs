@@ -272,6 +272,20 @@ impl JsEmitter {
                     self.output.push_str(" + \"' before initialization\"); })()");
                 }
             }
+            // ToPropertyKey, applied exactly once: a computed object-literal key
+            // converts its value and the one-key object yields it back. The HIR
+            // emits `js_object_literal_to_property_key` for destructuring and
+            // object literals, `js_to_property_key` for class keys.
+            Expr::Call { callee, args, .. }
+                if args.len() == 1
+                    && matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. }
+                        if name == "js_to_property_key"
+                            || name == "js_object_literal_to_property_key") =>
+            {
+                self.output.push_str("Reflect.ownKeys({[");
+                self.emit_expr(&args[0]);
+                self.output.push_str("]: 0})[0]");
+            }
             Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args, .. } => {
                 self.emit_expr(callee);
                 self.output.push('(');
