@@ -1,6 +1,6 @@
 //! `for await` and async generators on the web target.
 
-use super::run_web_source;
+use super::{run_web_source, run_web_source_then};
 
 // Async generators (declared, anonymous, class members) and `for await` over them, sync
 // iterables and custom async iterables. Expected output is Node's.
@@ -196,6 +196,21 @@ main();
 "#
         ),
         "1-2- TypeError TypeError TypeError TypeError 7-- x-y- -- 1--3 -- --"
+    );
+}
+
+// A BigInt `length` makes the argument list throw, as ToLength's ToNumber does. The web
+// target has no BigInt literal, so the check calls the runtime helper directly.
+#[test]
+fn an_array_like_with_a_bigint_length_throws() {
+    assert_eq!(
+        run_web_source_then(
+            "",
+            r#"
+try { __listFromArrayLike({ length: 1n, 0: 1 }); console.log("listed"); } catch (e) { console.log(e instanceof TypeError ? "TypeError" : "other"); }
+"#
+        ),
+        "TypeError"
     );
 }
 

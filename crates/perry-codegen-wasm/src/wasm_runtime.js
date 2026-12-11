@@ -7268,7 +7268,9 @@ const __classMethodFns = new WeakSet();
 // cannot use its call / apply / bind / toString, which need a callable receiver: these
 // stand in for them, and `instanceof Function` holds for a closure as for a function.
 // ToLength: a negative or NaN length is 0, a huge one throws when the list is made.
+// A BigInt length throws, as ToNumber does, where Number() would convert it.
 function __toLength(v) {
+  if (typeof v === 'bigint') throw new TypeError('Cannot convert a BigInt value to a number');
   const n = Math.trunc(Number(v)) || 0;
   return n <= 0 ? 0 : Math.min(n, Number.MAX_SAFE_INTEGER);
 }
