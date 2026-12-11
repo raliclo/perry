@@ -804,15 +804,15 @@ pub(super) fn compile_closure(
         }
     }
 
-    // `this` capture. Object-literal methods get `captures_this=true`
-    // AND the creation site (lower_object_literal) patches a reserved
-    // capture slot at index `auto_captures.len()` with the containing
-    // object pointer. At function entry we read that slot and store it
-    // into the `this` alloca so `Expr::This` loads the real receiver.
+    // `this` binding. A `captures_this` closure (an arrow, or a generator /
+    // async resumption) reads the lexical receiver its creator stored in the
+    // reserved last capture slot; nothing rewrites that slot afterwards
+    // (#12209). Every other non-arrow closure that reads `this` (a function
+    // expression, an object-literal method or accessor) binds the activation's
+    // receiver parameter (`entry_bound_this`), so a nested arrow captures the
+    // activation's `this`, never the object that defined the method.
     //
-    // Arrow-in-class leftover path (`enclosing_class.is_some()` without
-    // the object-literal patch) keeps the old 0.0 sentinel — reads
-    // return a bogus value but don't crash.
+    // An arrow in a class with no capture keeps the 0.0 sentinel.
     // #7208: the two reserved indices sit immediately above the local slots,
     // mirroring `method.rs`'s single `this_shadow_slot_idx`. Bound INLINE right
     // after each store, in the same entry block, so the store dominates the
