@@ -1,0 +1,176 @@
+# Scratch verification of the Bloom-Engine/engine GTK4 attach patch
+# (PerryTS/perry#5519) on real Linux. Lives only on ci/5519-engine-linux.
+name: engine-5519-linux
+
+on:
+  push:
+    branches: [ci/5519-engine-linux]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-5519-linux
+  cancel-in-progress: true
+
+env:
+  ENGINE_SHA: 8e1351ec1085cb06a915e217faa21a5a70e10953
+  CARGO_TERM_COLOR: never
+  APT_PKGS: >-
+    build-essential pkg-config cmake libgtk-4-dev libx11-dev libxcb1-dev libxrandr-dev
+    libxi-dev libxcursor-dev libasound2-dev libpulse-dev
+    xvfb x11-apps imagemagick xdotool weston sway grim wtype
+    mesa-vulkan-drivers libvulkan1 vulkan-tools libegl1 libegl-mesa0 libgl1-mesa-dri libgles2
+    mesa-utils ugrep dbus-x11
+
+jobs:
+  patched:
+    name: patched (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
+          repository: Bloom-Engine/engine
+          ref: ${{ env.ENGINE_SHA }}
+          submodules: recursive
+          path: engine
+      - name: Apply the patch
+        run: |
+          cd engine
+          git apply --check ../ci/ci-5519/engine.patch
+          git apply ../ci/ci-5519/engine.patch
+          git diff --stat
+      - name: apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PKGS
+          pkg-config --modversion gtk4; weston --version; sway --version || true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/native/linux/target
+          key: ${{ matrix.os }}-e5519-${{ hashFiles('engine/native/linux/Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-e5519-
+      - name: cargo build --release (as build-linux, Jolt from the submodule)
+        working-directory: engine/native/linux
+        run: cargo build --release 2>&1 | tee ../../../build.log; exit ${PIPESTATUS[0]}
+      - name: cargo test
+        id: test
+        continue-on-error: true
+        working-directory: engine/native/linux
+        run: cargo test 2>&1 | tee ../../../test.log; exit ${PIPESTATUS[0]}
+      - name: clippy (default lints)
+        id: clippy
+        continue-on-error: true
+        working-directory: engine/native/linux
+        run: |
+          cargo clippy --lib --tests --message-format=short 2>&1 | tee ../../../clippy.log
+          rc=${PIPESTATUS[0]}
+          echo "clippy rc=$rc errors=$(ugrep -c ': error' ../../../clippy.log) warnings=$(ugrep -c ': warning' ../../../clippy.log) gtk_host=$(ugrep -c 'gtk_host.rs' ../../../clippy.log)" | tee -a $GITHUB_STEP_SUMMARY
+          ugrep 'gtk_host.rs' ../../../clippy.log || true
+      - name: Build the smoke host (release lib, default features)
+        run: |
+          cc -O1 -Wall -o smokehost ci/ci-5519/bloomview_smoke.c \
+            engine/native/linux/target/release/libbloom_linux.a \
+            $(pkg-config --cflags --libs gtk4) -lX11 -lasound -lstdc++ -ldl -lpthread -lm
+      - name: GPU stack
+        run: vulkaninfo --summary 2>&1 | head -40 || true
+      - name: Smoke matrix
+        id: smoke
+        continue-on-error: true
+        run: ci/ci-5519/run-matrix.sh engine "$PWD/smokehost" "$PWD/out" attach
+      - name: Collect
+        if: always()
+        run: |
+          find out -name '*.ppm' -delete 2>/dev/null || true
+          mkdir -p out; cp build.log test.log clippy.log out/ 2>/dev/null || true
+          echo "test=${{ steps.test.outcome }} clippy=${{ steps.clippy.outcome }} smoke=${{ steps.smoke.outcome }}" | tee out/outcomes.txt >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: patched-${{ matrix.os }}
+          path: out
+          retention-days: 14
+      - name: Verdict
+        run: |
+          [ "${{ steps.test.outcome }}" = success ] && [ "${{ steps.smoke.outcome }}" = success ]
+
+  base:
+    name: base 8e1351ec (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ci
+      - uses: actions/checkout@v4
+        with:
+          repository: Bloom-Engine/engine
+          ref: ${{ env.ENGINE_SHA }}
+          path: engine
+      - name: apt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends $APT_PKGS
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/native/linux/target
+          key: base-e5519-${{ hashFiles('engine/native/linux/Cargo.lock') }}
+          restore-keys: base-e5519-
+      - name: cargo build --release (no Jolt)
+        working-directory: engine/native/linux
+        run: cargo build --release --no-default-features --features models3d,image-extras
+      - name: cargo test (no Jolt)
+        id: test
+        continue-on-error: true
+        working-directory: engine/native/linux
+        run: cargo test --no-default-features --features models3d,image-extras 2>&1 | tee ../../../test.log; exit ${PIPESTATUS[0]}
+      - name: clippy (default lints, no Jolt)
+        continue-on-error: true
+        working-directory: engine/native/linux
+        run: |
+          cargo clippy --lib --tests --no-default-features --features models3d,image-extras --message-format=short 2>&1 | tee ../../../clippy.log
+          echo "base clippy rc=${PIPESTATUS[0]} errors=$(ugrep -c ': error' ../../../clippy.log) warnings=$(ugrep -c ': warning' ../../../clippy.log)" | tee -a $GITHUB_STEP_SUMMARY
+      - name: Build the smoke host
+        run: |
+          cc -O1 -Wall -o smokehost ci/ci-5519/bloomview_smoke.c \
+            engine/native/linux/target/release/libbloom_linux.a \
+            $(pkg-config --cflags --libs gtk4) -lX11 -lasound -lstdc++ -ldl -lpthread -lm
+      - name: Smoke (expect attach to return 0.0)
+        id: smoke
+        continue-on-error: true
+        env:
+          SMOKE_TIMEOUT: "20"
+        run: ci/ci-5519/run-matrix.sh engine "$PWD/smokehost" "$PWD/out" noattach
+      - name: Collect
+        if: always()
+        run: |
+          find out -name '*.ppm' -delete 2>/dev/null || true
+          mkdir -p out; cp test.log clippy.log out/ 2>/dev/null || true
+          echo "test=${{ steps.test.outcome }} smoke=${{ steps.smoke.outcome }}" | tee out/outcomes.txt >> $GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: base
+          path: out
+          retention-days: 14
