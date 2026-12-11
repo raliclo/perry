@@ -1,1 +1,1 @@
-WASI sockets: a socket's `'close'` is emitted in the close-callbacks phase after check, newest close first, as on native targets and in Node.
+WASI sockets: a socket's `'close'` is emitted in the close-callbacks phase after check, newest close first, as on native targets and in Node. A socket destroyed with an error from a `process.stdin` listener emits `'error'` before `'close'`.
