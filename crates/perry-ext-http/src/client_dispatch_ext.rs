@@ -500,14 +500,101 @@ mod tests {
         perry_ffi::drop_handle(handle);
     }
 
+    thread_local! {
+        static UNPIPED: std::cell::RefCell<Vec<(String, u64, u64)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    extern "C" fn record_emit(
+        _: *const perry_ffi::RawClosureHeader,
+        this: perry_ffi::JsThis,
+        event: f64,
+        source: f64,
+        _info: f64,
+    ) -> f64 {
+        let event = perry_ffi::JsValue::from_bits(event.to_bits())
+            .to_owned_string()
+            .unwrap_or_default();
+        UNPIPED.with(|seen| {
+            seen.borrow_mut()
+                .push((event, this.bits(), source.to_bits()))
+        });
+        f64::from_bits(TAG_UNDEFINED)
+    }
+
+    /// A destination whose `emit` records `(event, this, args[1])`.
+    fn recording_destination(roots: &perry_ffi::TransientRootScope) -> f64 {
+        unsafe extern "C" {
+            fn js_object_set_field_by_name(
+                object: *mut perry_ffi::ObjectHeader,
+                key: *const perry_ffi::StringHeader,
+                value: f64,
+            );
+        }
+        let dest = roots.root_nanbox(f64::from_bits(perry_ffi::alloc_object().bits()));
+        let emit = roots
+            .root_addr(
+                perry_ffi::alloc_closure(perry_ffi::js_function_info!(record_emit, 3), 0) as i64,
+            );
+        let key = roots.root_addr(crate::alloc_string("emit").as_raw() as i64);
+        unsafe {
+            js_object_set_field_by_name(
+                perry_ffi::JsValue::from_bits(dest.get().to_bits()).as_pointer(),
+                key.get() as *const perry_ffi::StringHeader,
+                f64::from_bits(
+                    perry_ffi::JsValue::from_object_ptr(emit.get() as usize as *mut u8).bits(),
+                ),
+            );
+        }
+        dest.get()
+    }
+
+    #[test]
+    fn unpipe_tells_each_dropped_destination() {
+        perry_ffi::initialize_runtime_fixture();
+        let handle = incoming_message();
+        let roots = perry_ffi::TransientRootScope::enter();
+        let a = roots.root_nanbox(recording_destination(&roots));
+        let b = roots.root_nanbox(recording_destination(&roots));
+        let c = roots.root_nanbox(recording_destination(&roots));
+        with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+            im.pipes = vec![a.get().to_bits(), b.get().to_bits(), c.get().to_bits()];
+        });
+        let take = || UNPIPED.with(|seen| std::mem::take(&mut *seen.borrow_mut()));
+        take();
+
+        call(handle, "unpipe", &[b.get()]).unwrap();
+        assert_eq!(
+            take(),
+            vec![(
+                "unpipe".to_string(),
+                b.get().to_bits(),
+                response_value(handle)
+            )]
+        );
+        call(handle, "unpipe", &[b.get()]).unwrap();
+        assert!(take().is_empty(), "a destination not piped hears nothing");
+        call(handle, "unpipe", &[]).unwrap();
+        let rest = take();
+        assert_eq!(
+            rest.iter().map(|(_, this, _)| *this).collect::<Vec<_>>(),
+            vec![a.get().to_bits(), c.get().to_bits()]
+        );
+        assert!(rest
+            .iter()
+            .all(|(event, _, src)| event == "unpipe" && *src == response_value(handle)));
+        perry_ffi::drop_handle(handle);
+    }
+
     #[test]
     fn unpipe_drops_one_destination_or_all_and_pauses_when_none_remain() {
         perry_ffi::initialize_runtime_fixture();
         let handle = incoming_message();
-        let a = f64::from_bits(0x7FFD_0000_0000_1000);
-        let b = f64::from_bits(0x7FFD_0000_0000_2000);
+        let roots = perry_ffi::TransientRootScope::enter();
+        let a = roots.root_nanbox(recording_destination(&roots));
+        let b = roots.root_nanbox(recording_destination(&roots));
         with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
-            im.pipes = vec![a.to_bits(), b.to_bits()];
+            im.pipes = vec![a.get().to_bits(), b.get().to_bits()];
         });
         let pipes_and_paused = || {
             with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
@@ -516,10 +603,10 @@ mod tests {
             .unwrap()
         };
 
-        call(handle, "unpipe", &[a]).unwrap();
-        assert_eq!(pipes_and_paused(), (vec![b.to_bits()], false));
-        call(handle, "unpipe", &[a]).unwrap();
-        assert_eq!(pipes_and_paused(), (vec![b.to_bits()], false));
+        call(handle, "unpipe", &[a.get()]).unwrap();
+        assert_eq!(pipes_and_paused(), (vec![b.get().to_bits()], false));
+        call(handle, "unpipe", &[a.get()]).unwrap();
+        assert_eq!(pipes_and_paused(), (vec![b.get().to_bits()], false));
         call(handle, "unpipe", &[]).unwrap();
         assert_eq!(pipes_and_paused(), (Vec::new(), true));
         perry_ffi::drop_handle(handle);

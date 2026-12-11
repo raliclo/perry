@@ -57,6 +57,35 @@ pub(crate) unsafe fn forward_pipe_write_value(dest: f64, chunk: f64) {
     }
 }
 
+/// Tell a `.pipe(dest)` destination it was detached from `src`:
+/// `dest.emit('unpipe', src, { hasUnpiped: false })`, as Node's `unpipe`.
+pub(crate) unsafe fn forward_pipe_unpipe(dest: f64, src: f64) {
+    unsafe {
+        let scope = perry_ffi::TransientRootScope::enter();
+        let dest = scope.root_nanbox(dest);
+        let src = scope.root_nanbox(src);
+        let info = scope.root_nanbox(f64::from_bits(perry_ffi::alloc_object().bits()));
+        set_own(
+            info.get(),
+            "hasUnpiped",
+            f64::from_bits(JsValue::from_bool(false).bits()),
+        );
+        let event = scope.root_nanbox(f64::from_bits(
+            JsValue::from_string_ptr(alloc_string("unpipe").as_raw()).bits(),
+        ));
+        let name = scope.root_nanbox(f64::from_bits(
+            JsValue::from_string_ptr(alloc_string("emit").as_raw()).bits(),
+        ));
+        let args = [event.get(), src.get(), info.get()];
+        js_native_call_method_str_key(
+            dest.get(),
+            (name.get().to_bits() & PTR_MASK) as i64,
+            args.as_ptr(),
+            args.len(),
+        );
+    }
+}
+
 /// Finish a `.pipe(dest)` destination once the response body ends: `dest.end()`.
 pub(crate) unsafe fn forward_pipe_end(dest_bits: u64) {
     unsafe {

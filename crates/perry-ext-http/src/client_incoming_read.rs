@@ -482,28 +482,34 @@ pub(crate) fn remove_listener(handle: Handle, event: &str, callback: i64) -> f64
 }
 
 /// `res.unpipe(dest)` drops `dest`; `res.unpipe()` drops every destination.
-/// Losing the last destination pauses the message, as Node's `unpipe` does.
-pub(crate) fn unpipe(handle: Handle, dest: Option<f64>) -> f64 {
+/// Losing the last destination pauses the message, then each dropped
+/// destination gets `'unpipe'`, in Node's order.
+pub(crate) unsafe fn unpipe(handle: Handle, dest: Option<f64>) -> f64 {
     let dest = dest
         .map(f64::to_bits)
         .filter(|bits| !matches!(*bits, TAG_UNDEFINED | TAG_NULL));
-    with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
-        if im.pipes.is_empty() {
-            return;
-        }
-        match dest {
-            Some(bits) => {
-                let Some(index) = im.pipes.iter().position(|d| *d == bits) else {
-                    return;
-                };
-                im.pipes.remove(index);
-            }
-            None => im.pipes.clear(),
-        }
-        if im.pipes.is_empty() {
+    let dropped = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+        let dropped = match dest {
+            Some(bits) => match im.pipes.iter().position(|d| *d == bits) {
+                Some(index) => vec![im.pipes.remove(index)],
+                None => Vec::new(),
+            },
+            None => std::mem::take(&mut im.pipes),
+        };
+        if !dropped.is_empty() && im.pipes.is_empty() {
             im.read.paused = true;
         }
-    });
+        dropped
+    })
+    .unwrap_or_default();
+    let scope = perry_ffi::TransientRootScope::enter();
+    let dropped = dropped
+        .iter()
+        .map(|bits| scope.root_nanbox(f64::from_bits(*bits)))
+        .collect::<Vec<_>>();
+    for dest in dropped {
+        unsafe { crate::client_events::forward_pipe_unpipe(dest.get(), self_value(handle)) };
+    }
     self_value(handle)
 }
 
