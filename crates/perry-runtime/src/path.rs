@@ -1070,20 +1070,23 @@ pub(crate) fn js_path_posix_to_namespaced_path_value(value: f64) -> f64 {
     string_value_to_namespaced_path(value, false)
 }
 
-/// The texts of the `matchesGlob` operands, `""` for a non-string. A lone surrogate
-/// (WTF-8 `ED A0..BF xx`) is spelled as a private-use character at the same offset in
-/// the first 2048-character block of U+E000..U+F7FF that neither operand uses: also one
-/// UTF-16 unit and in the same POSIX classes, and distinct from the operands' own text.
+/// The texts of the `matchesGlob` operands, throwing `ERR_INVALID_ARG_TYPE` for a
+/// non-string header. A lone surrogate (WTF-8 `ED A0..BF xx`) is spelled as a
+/// private-use character at the same offset in the first 2048-character block of
+/// U+E000..U+F7FF that neither operand uses: also one UTF-16 unit and in the same
+/// POSIX classes, and distinct from the operands' own text.
 #[cfg(feature = "regex-engine")]
 unsafe fn glob_texts(path: *const StringHeader, pattern: *const StringHeader) -> (String, String) {
-    let bytes = |ptr: *const StringHeader| {
+    let bytes = |ptr: *const StringHeader, msg: &[u8]| {
         if crate::value::addr_class::try_read_string_header(ptr).is_none() {
-            Vec::new()
-        } else {
-            crate::regex::string_as_bytes(ptr).to_vec()
+            throw_invalid_arg_type(msg);
         }
+        crate::regex::string_as_bytes(ptr).to_vec()
     };
-    let mut texts = [bytes(path), bytes(pattern)];
+    let mut texts = [
+        bytes(path, b"The \"path\" argument must be of type string."),
+        bytes(pattern, b"The \"pattern\" argument must be of type string."),
+    ];
     let used = |lead: u8, low: u8| {
         texts.iter().any(|t| {
             t.windows(2)
@@ -1108,7 +1111,8 @@ unsafe fn glob_texts(path: *const StringHeader, pattern: *const StringHeader) ->
 }
 
 /// `matchesGlob` with each segment pattern compiled to a Perex program
-/// (`path/glob.rs` owns the algorithm). A non-string subject matches as `""`.
+/// (`path/glob.rs` owns the algorithm). Non-string operands throw
+/// `TypeError [ERR_INVALID_ARG_TYPE]`.
 #[cfg(feature = "regex-engine")]
 fn perex_path_matches_glob(
     path: *const StringHeader,
@@ -1144,7 +1148,6 @@ fn perex_path_matches_glob(
     }
 }
 
-crate::realm_decl! { "node:path.matchesGlob", effects = { stores(fresh); returns(prim(bool)) } }
 /// `path.matchesGlob(path, pattern)` — Node 22.5+ API. Returns whether the
 /// given path matches the given glob pattern.
 #[unsafe(no_mangle)]
