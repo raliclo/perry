@@ -229,7 +229,7 @@ asyncProxyToString().then((v) => console.log("async:" + v + ":" + seen.join("+")
     );
 }
 
-// Exceptions thrown during `method_get` or `method_invoke` integrate with nested WASM
+// Exceptions thrown during `method_get_ref` or `method_invoke_ref` integrate with nested WASM
 // `try`/`catch`/`finally` without escaping or corrupting pending exceptions, while
 // async bodies still reject when a compiled method throws inside an enclosing sync `try`.
 #[test]

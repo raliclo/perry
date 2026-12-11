@@ -118,7 +118,7 @@ impl<'a> FuncEmitCtx<'a> {
                         return true;
                     }
 
-                    // Two-step ES method call: look up `object[property]` via `method_get`
+                    // Two-step ES method call: look up `object[property]` via `method_get_ref`
                     // before evaluating `args`, keeping user method names out of the
                     // bridge opcode namespace.
                     self.emit_method_dispatch(func, object, &Expr::String(property.clone()), args);
