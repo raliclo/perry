@@ -713,19 +713,42 @@ ALLOC_RE = re.compile(
 )
 
 
-def codegen_birth_bodies():
+def codegen_birth_bodies(root="crates/perry-codegen/src/expr/inline_birth"):
     """Published inline LLVM helpers, read from their Rust definitions.
 
     Constants alone are not definitions: require the publish call and its raw
     LLVM body. This lets the allocation/poll audits reject renamed or removed
     helpers just as they reject missing runtime exports.
+
+    A helper is published either directly (`publish(ctx, CONST, ...)`) or
+    through a function that takes the name as a `&str` parameter and publishes
+    it (`fn f(ctx: &mut FnCtx<'_>, helper: &str, ...)` called as
+    `f(ctx, CONST, ...)`). The second form's body is every raw LLVM string in
+    that function and in the `fn g() -> String` builders it calls.
     """
     bodies = {}
-    for _path, src in _rs_sources(("crates/perry-codegen/src/expr/inline_birth",)):
+    for _path, src in _rs_sources((root,)):
         names = dict(re.findall(r'const (\w+): &str = "(perry_birth_\w+)";', src))
         for m in re.finditer(r'publish\(\s*ctx,\s*(\w+),.*?r#"(.*?)"#', src, re.S):
             if m.group(1) in names:
                 bodies[names[m.group(1)]] = m.group(2)
+        for f in re.finditer(r"fn (\w+)\(\s*ctx: &mut FnCtx<'_>,\s*(\w+): &str\b", src):
+            fn_name, param = f.groups()
+            fn_body = _balanced_body(src, f.end())
+            if fn_body is None or not re.search(
+                    r"publish\(\s*ctx,\s*%s\b" % param, fn_body):
+                continue
+            raw = re.findall(r'r#"(.*?)"#', fn_body, re.S)
+            for builder in sorted(set(re.findall(r"\b(\w+)\(\)", fn_body))):
+                b = re.search(r"fn %s\(\)\s*->\s*String" % builder, src)
+                if b:
+                    raw += re.findall(r'r#"(.*?)"#',
+                                      _balanced_body(src, b.end()) or "", re.S)
+            if not raw:
+                continue
+            for const in re.findall(r"\b%s\(\s*ctx,\s*(\w+)," % fn_name, src):
+                if const in names:
+                    bodies[names[const]] = "\n".join(raw)
     return bodies
 
 
