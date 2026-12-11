@@ -7,7 +7,7 @@
 // output: every dump sorts.
 pub use perry_hir::fx::{FxBuild, FxHashMap, FxHashSet, FxHasher};
 
-use std::cell::Cell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 const SMALL_MAX: usize = 48;
@@ -33,6 +33,10 @@ pub struct SetData {
     /// content).
     interned: Cell<bool>,
     items: Items,
+    /// The members of a `Hashed` set in order, built by the first sorted
+    /// read and dropped when a member is added. Shared storage never
+    /// changes, so every node holding it reads one sort (#13974).
+    sorted: OnceCell<Box<[u32]>>,
 }
 
 #[derive(Clone, Debug)]
@@ -48,6 +52,7 @@ impl Clone for SetData {
             hash: self.hash,
             interned: Cell::new(false),
             items: self.items.clone(),
+            sorted: OnceCell::new(),
         }
     }
 }
@@ -73,6 +78,7 @@ impl SetData {
             hash,
             interned: Cell::new(false),
             items,
+            sorted: OnceCell::new(),
         }
     }
 
@@ -102,6 +108,7 @@ impl SetData {
             Items::Hashed(s) => s.insert(t),
         };
         if new {
+            self.sorted.take();
             self.hash = self.hash.wrapping_add(mix(t));
             if let Items::Sorted(v) = &mut self.items {
                 if v.len() > SMALL_MAX {
@@ -202,11 +209,13 @@ impl Pts {
             Pts::Small(v) => out.extend_from_slice(v),
             Pts::Set(s) => match &s.items {
                 Items::Sorted(v) => out.extend_from_slice(v),
-                Items::Hashed(h) => {
-                    let at = out.len();
-                    out.extend(h.iter().copied());
-                    out[at..].sort_unstable();
-                }
+                Items::Hashed(h) => out.extend_from_slice(s.sorted.get_or_init(|| {
+                    #[cfg(test)]
+                    tests::SORTS.with(|c| c.set(c.get() + 1));
+                    let mut v: Vec<u32> = h.iter().copied().collect();
+                    v.sort_unstable();
+                    v.into_boxed_slice()
+                })),
             },
         }
     }
@@ -436,5 +445,59 @@ impl<'a, T> IntoIterator for &'a ProbeSet<T> {
     type IntoIter = std::collections::hash_set::Iter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         self.set.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// Sorts of a hashed set's members (`Pts::sorted_into`).
+        pub(super) static SORTS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn sorts() -> u64 {
+        SORTS.with(|c| c.get())
+    }
+
+    /// #13974: every copy edge registered from a node reads its set sorted,
+    /// so a large set shared by many nodes is sorted once per content, not
+    /// once per read.
+    #[test]
+    fn hashed_set_is_sorted_once_per_content() {
+        let mut table = SetTable::default();
+        let members: Vec<u32> = (0..1000u32)
+            .map(|i| i.wrapping_mul(2_654_435_761) >> 8)
+            .collect();
+        let mut expect = members.clone();
+        expect.sort_unstable();
+        expect.dedup();
+        let held = table.extend(Pts::default(), &expect);
+        assert!(held.is_hashed());
+        let shared = held.clone();
+        let s0 = sorts();
+        let mut out = Vec::new();
+        for _ in 0..100 {
+            for p in [&held, &shared] {
+                out.clear();
+                p.sorted_into(&mut out);
+                assert_eq!(out, expect);
+            }
+        }
+        assert_eq!(sorts() - s0, 1, "200 reads of one set content sort it once");
+
+        // A member added to storage this node holds alone is read back,
+        // in order, by the next read.
+        drop(shared);
+        let grown = table.extend(held, &[u32::MAX]);
+        expect.push(u32::MAX);
+        let s1 = sorts();
+        for _ in 0..10 {
+            out.clear();
+            grown.sorted_into(&mut out);
+            assert_eq!(out, expect);
+        }
+        assert_eq!(sorts() - s1, 1, "the grown content is sorted once");
     }
 }
