@@ -171,12 +171,12 @@ pub(super) unsafe fn js_webcrypto_key_object_to_crypto_key(
     f64::from_bits(JSValue::pointer(buf as *const u8).bits())
 }
 
-/// `asymmetricKeyObject.export({ format: "jwk" })` for RSA and P-256 keys: the
-/// PEM-backed surrogate is re-encoded as a plain JWK object.
+/// `asymmetricKeyObject.export({ format: "jwk" })` for RSA, P-256, Ed25519 and
+/// X25519 keys: the PEM-backed surrogate is re-encoded as a plain JWK object.
 pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64) -> f64 {
     use crate::crypto::util::{
-        ec_p256_private_jwk_object, ec_p256_public_jwk_object, rsa_private_jwk_object,
-        rsa_public_jwk_object,
+        ec_p256_private_jwk_object, ec_p256_public_jwk_object, okp_jwk_object,
+        rsa_private_jwk_object, rsa_public_jwk_object,
     };
     let key_addr = strip_ptr(key_bits.to_bits());
     let (runtime_kind, asym_type) = perry_runtime::buffer::asymmetric_key_meta(key_addr)
@@ -196,6 +196,21 @@ pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64) -> f64 {
         },
         (2, 1) => parse_p256_verifying_key_pem(&key_string)
             .and_then(|key| ec_p256_public_jwk_object(&key.into())),
+        (3, 2) => parse_ed25519_private_surrogate(&key_string).and_then(|key| {
+            okp_jwk_object(
+                "Ed25519",
+                &key.verifying_key().to_bytes(),
+                Some(&key.to_bytes()),
+            )
+        }),
+        (3, 1) => parse_ed25519_public_surrogate(&key_string)
+            .and_then(|key| okp_jwk_object("Ed25519", &key.to_bytes(), None)),
+        (4, 2) => parse_x25519_private_surrogate(&key_string).and_then(|secret| {
+            let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
+            okp_jwk_object("X25519", public.as_bytes(), Some(&secret))
+        }),
+        (4, 1) => parse_x25519_public_surrogate(&key_string)
+            .and_then(|public| okp_jwk_object("X25519", &public, None)),
         _ => throw_type_error(
             "KeyObject.export({ format: \"jwk\" }) is not supported for this key type",
         ),
@@ -365,4 +380,84 @@ pub(super) unsafe fn js_webcrypto_set_rsa_key_algorithm_fields(
     let exponent = alloc_uint8array_from_slice(&exponent);
     set(b"publicExponent", JSValue::pointer(exponent as *const u8));
     undefined
+}
+
+#[cfg(test)]
+mod okp_jwk_tests {
+    use super::*;
+    use perry_runtime::{js_string_from_bytes, ObjectHeader};
+
+    fn hex32(text: &str) -> [u8; 32] {
+        let bytes: Vec<u8> = (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+            .collect();
+        bytes.try_into().unwrap()
+    }
+
+    /// `(kty, crv, x, d)` of `keyObject.export({ format: "jwk" })` for a
+    /// KeyObject holding `surrogate`; `kind` 1 is public, 2 private.
+    unsafe fn export_jwk(surrogate: &str, kind: u8, asym_type: u8) -> [Option<String>; 4] {
+        let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let key = js_string_from_bytes(surrogate.as_ptr(), surrogate.len() as u32);
+        crate::crypto::install_at_birth();
+        perry_runtime::buffer::mark_as_asymmetric_key(key as usize, kind, asym_type);
+        let key = scope.root_nanbox_f64(f64::from_bits(JSValue::string_ptr(key).bits()));
+        let jwk = scope.root_nanbox_f64(js_webcrypto_key_object_export_jwk(key.get_nanbox_f64()));
+        [b"kty".as_slice(), b"crv", b"x", b"d"].map(|name| {
+            let name = js_string_from_bytes(name.as_ptr(), name.len() as u32);
+            let obj =
+                JSValue::from_bits(jwk.get_nanbox_f64().to_bits()).as_pointer::<ObjectHeader>();
+            let value = perry_runtime::js_object_get_field_by_name(obj, name);
+            string_from_jsvalue(value.bits())
+        })
+    }
+
+    fn expected(crv: &str, x: &str, d: Option<&str>) -> [Option<String>; 4] {
+        [Some("OKP"), Some(crv), Some(x), d].map(|field| field.map(str::to_string))
+    }
+
+    // RFC 8032 §7.1 TEST 1 and RFC 7748 §6.1 Alice; JWKs as node 26 exports them.
+    const ED_SECRET: &str = "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+    const ED_X: &str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo";
+    const ED_D: &str = "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A";
+    const X_SECRET: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+    const X_X: &str = "hSDwCYkwp1R0i33ctD73Wg2_Og0mOBr066SpjqqbTmo";
+    const X_D: &str = "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqsXf7pR25LCo";
+
+    #[test]
+    fn ed25519_key_objects_export_okp_jwk() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&hex32(ED_SECRET));
+        unsafe {
+            assert_eq!(
+                export_jwk(&ed25519_private_surrogate(&key), 2, 3),
+                expected("Ed25519", ED_X, Some(ED_D))
+            );
+            assert_eq!(
+                export_jwk(&ed25519_public_surrogate(&key.verifying_key()), 1, 3),
+                expected("Ed25519", ED_X, None)
+            );
+            // `createPublicKey(privateKey)` keeps the private surrogate.
+            assert_eq!(
+                export_jwk(&ed25519_private_surrogate(&key), 1, 3),
+                expected("Ed25519", ED_X, None)
+            );
+        }
+    }
+
+    #[test]
+    fn x25519_key_objects_export_okp_jwk() {
+        let secret = hex32(X_SECRET);
+        let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
+        unsafe {
+            assert_eq!(
+                export_jwk(&x25519_private_surrogate(&secret), 2, 4),
+                expected("X25519", X_X, Some(X_D))
+            );
+            assert_eq!(
+                export_jwk(&x25519_public_surrogate(public.as_bytes()), 1, 4),
+                expected("X25519", X_X, None)
+            );
+        }
+    }
 }
