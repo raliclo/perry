@@ -363,42 +363,12 @@ pub extern "C" fn js_reflect_has(target: f64, key: f64) -> f64 {
     {
         return nanbox_bool(true);
     }
-    // Own + (for class refs / closures) internal lookup.
-    let own = crate::object::js_object_has_property(target, property_key);
-    if own.to_bits() == TAG_TRUE {
-        return own;
-    }
-    // Private names are never reflectable via `Reflect.has` / `in` through the
-    // prototype chain: a `#name`-prefixed string key models a private element
-    // (method/accessor) installed on the prototype's internal slot, invisible to
-    // ordinary [[HasProperty]]. The own-key probe above already hid it on the
-    // instance (`js_object_has_property` gates `#`-hiding on `class_id != 0`),
-    // but the inherited field-read below walks the prototype chain and FINDS the
-    // private method there, leaking `true` for `Reflect.has(c, '#m')`. Suppress
-    // only the inherited probe — a genuine OWN string property literally named
-    // `"#x"` (set via `obj["#x"] = …` on a plain object) was already returned
-    // above. The real brand check (`#name in obj`) routes through
-    // `js_private_brand_check`, not here.
-    {
-        let kv = crate::value::JSValue::from_bits(property_key.to_bits());
-        if kv.is_any_string() {
-            let mut sso = [0u8; crate::value::SHORT_STRING_MAX_LEN];
-            if let Some(bytes) = unsafe { crate::string::js_string_key_bytes(kv, &mut sso) } {
-                if bytes.first() == Some(&b'#') {
-                    return nanbox_bool(false);
-                }
-            }
-        }
-    }
-    // OrdinaryHasProperty continues with the [[Prototype]]'s [[HasProperty]]:
-    // presence only, so a Proxy answers through its `has` trap and an
-    // inherited `undefined` is present (#16409).
-    let target = target_handle.get_nanbox_f64();
-    let proto = crate::object::js_object_get_prototype_of(target);
-    if proto.to_bits() != target.to_bits() && reflect_value_is_object(proto) {
-        return js_reflect_has(proto, property_key_handle.get_nanbox_f64());
-    }
-    nanbox_bool(false)
+    // `js_object_has_property` is the `in` operator's [[HasProperty]]: it
+    // already walks the whole prototype chain, asking a Proxy prototype's `has`
+    // trap and counting an inherited `undefined` as present, and it hides
+    // `#private` names. Walking the prototype again here asked a Proxy twice
+    // on a miss (#16409 follow-up, test_gap_10366).
+    crate::object::js_object_has_property(target, property_key)
 }
 
 /// `Reflect.deleteProperty(target, key)` - returns the boolean delete result

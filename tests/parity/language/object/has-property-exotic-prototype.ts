@@ -51,3 +51,22 @@ const e = new Error("m", Object.create(viaProxy));
 console.log(Object.hasOwn(e, "cause"), proxyLog.join(","));
 const inheritedUndefined = new Error("m", Object.create({ cause: undefined }));
 console.log(Object.hasOwn(inheritedUndefined, "cause"), inheritedUndefined.cause);
+// A miss asks a Proxy prototype's `has` trap once per Reflect.has / `in`,
+// not again for every level after the receiver's own [[HasProperty]] walk.
+function miss(name: string, make: (p: object) => object) {
+  let calls = 0;
+  const p = new Proxy({}, { has() { calls++; return false; } });
+  const o = make(p);
+  const r = Reflect.has(o, "zz");
+  const afterReflect = calls;
+  const i = "zz" in o;
+  console.log("miss-" + name, r, i, afterReflect, calls - afterReflect);
+}
+miss("plain", (p) => Object.create(p));
+miss("plain2", (p) => Object.create(Object.create(p)));
+miss("array", (p) => Object.setPrototypeOf([1], p));
+miss("func", (p) => Object.setPrototypeOf(function () {}, p));
+miss("func2", (p) => Object.setPrototypeOf(function () {}, Object.create(p)));
+miss("inst", (p) => Object.setPrototypeOf(new C(), p));
+miss("map", (p) => Object.setPrototypeOf(new Map(), p));
+miss("err", (p) => Object.setPrototypeOf(new Error("x"), p));
