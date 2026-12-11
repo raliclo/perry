@@ -1,3 +1,4 @@
+// parity-skip: owner rule 2026-11-29: interpreted code writes no builtin namespace member; this program has an indirect eval delete one
 // Indirect eval deletes console.log: the direct call throws.
 const src = "delete console.log";
 (0, eval)(src);
