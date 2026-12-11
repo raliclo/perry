@@ -1,0 +1,1 @@
+- test(compile): an end-to-end test compiles one entry cold, then a second entry over the same `--cache-dir` whose shared module (using `node:http` and `WebAssembly.instantiate`) is an object-cache hit, and requires the second program to link and run, so a cache hit that drops the module's extension-wrapper or wasm-host link needs cannot return unnoticed (#10243)
