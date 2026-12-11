@@ -14,6 +14,27 @@ pub(super) struct Constructor {
     pub body: Vec<Stmt>,
 }
 
+/// The compiled constructor takes `new.target` on entry: its body reads it, or the
+/// parent constructor its `super()` calls does.
+pub(super) fn ctor_takes_new_target(
+    class: &perry_hir::ir::Class,
+    classes: &BTreeMap<&str, &perry_hir::ir::Class>,
+) -> bool {
+    class
+        .constructor
+        .as_ref()
+        .is_some_and(|ctor| reads_own_new_target(&ctor.body))
+        || class
+            .extends_name
+            .as_deref()
+            .and_then(|name| classes.get(name))
+            .is_some_and(|parent| ctor_takes_new_target(parent, classes))
+}
+
+fn reads_own_new_target(body: &[Stmt]) -> bool {
+    body.iter().any(|s| stmt_any_expr(s, &mut reads_new_target))
+}
+
 /// The declared constructor, or JavaScript's implicit one when `new` has work to
 /// do without it: `constructor() {}` runs the field initializers, and a derived
 /// class's `constructor(...args) { super(...args) }` runs the parent's. A wasm
@@ -154,6 +175,11 @@ impl WasmModuleEmitter {
                 .any(|s| stmt_any_expr(s, &mut reads_this))
         });
         extra_locals += u32::from(static_this.is_some());
+        let own_new_target = static_class.is_none() && reads_own_new_target(&hir_func.body);
+        if own_new_target {
+            local_map.insert(NEW_TARGET_LOCAL, param_count + extra_locals);
+            extra_locals += 1;
+        }
 
         let temp_local_idx = param_count + extra_locals;
         let temp_i32_idx = temp_local_idx + 3;
@@ -175,6 +201,9 @@ impl WasmModuleEmitter {
         );
         ctx.returns_value = wasm_returns_i64;
         ctx.static_class = static_class.map(str::to_string);
+        if own_new_target {
+            ctx.emit_take_new_target(&mut func, self.table_slot_of(hir_func.id));
+        }
         ctx.emit_box_params(&mut func, &hir_func.params);
         if let Some(class_name) = static_this {
             let local = temp_local_idx - 1;
@@ -207,6 +236,7 @@ impl WasmModuleEmitter {
 
     pub(super) fn compile_closure(
         &self,
+        func_id: FuncId,
         params: &[Param],
         body: &[Stmt],
         captures: &[LocalId],
@@ -240,6 +270,12 @@ impl WasmModuleEmitter {
         if this == ClosureThis::Receiver {
             extra_locals += 1;
         }
+        // An arrow captures its `new.target`; any other closure has its own.
+        let own_new_target = !captures.contains(&NEW_TARGET_LOCAL) && reads_own_new_target(body);
+        if own_new_target {
+            local_map.insert(NEW_TARGET_LOCAL, param_idx + extra_locals);
+            extra_locals += 1;
+        }
 
         let temp_local_idx = param_idx + extra_locals;
         let temp_i32_idx = temp_local_idx + 3;
@@ -261,6 +297,9 @@ impl WasmModuleEmitter {
             ctx.emit_memcall(&mut func, "closure_this", 0);
             func.instruction(&Instruction::LocalSet(receiver));
             ctx.this_local = Some(receiver);
+        }
+        if own_new_target {
+            ctx.emit_take_new_target(&mut func, self.table_slot_of(func_id));
         }
         ctx.emit_box_params(&mut func, params);
         // A captured cell already exists; a `let` of it in the body (a lowered
@@ -314,11 +353,20 @@ impl WasmModuleEmitter {
             &mut extra_locals,
             param_count as u32,
         );
+        let takes_new_target = self.new_target_ctor_classes.contains(&class.name);
+        if takes_new_target {
+            local_map.insert(NEW_TARGET_LOCAL, param_count as u32 + extra_locals);
+            extra_locals += 1;
+        }
 
         let temp_local_idx = param_count as u32 + extra_locals;
         let temp_i32_idx = temp_local_idx + 3;
         let locals = vec![(extra_locals + 3, ValType::I64), (1, ValType::I32)];
         let mut func = Function::new(locals);
+        if takes_new_target {
+            let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
+            ctx.emit_take_new_target(&mut func, self.class_ctor_slot(&class.name));
+        }
 
         // Field initializers: class_init_field(this, field_name, value) via mem_call
         let emit_field_inits = |func: &mut Function| {
@@ -483,6 +531,15 @@ impl WasmModuleEmitter {
 
 impl<'a> FuncEmitCtx<'a> {
     // emit_nan_safe_const removed - all values are i64 now, NaN canonicalization is not an issue.
+
+    /// Takes into `NEW_TARGET_LOCAL` the `new.target` passed for table slot `slot`. First in
+    /// the body, before any other call can take it.
+    pub(super) fn emit_take_new_target(&mut self, func: &mut Function, slot: f64) {
+        self.emit_frame_begin(func, 1);
+        self.emit_store_const(func, 0, slot);
+        self.emit_memcall(func, "new_target_take", 1);
+        func.instruction(&Instruction::LocalSet(self.local_map[&NEW_TARGET_LOCAL]));
+    }
 
     /// Advance the sp and record the frame size for emit_store_arg.
     pub(super) fn emit_frame_begin(&mut self, func: &mut Function, frame_size: u32) {
