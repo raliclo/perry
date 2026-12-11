@@ -31,11 +31,11 @@
   non-standard location set `LIBCLANG_PATH` to the directory holding
   `libclang.so`; if bindgen then reports `'stdarg.h' file not found`, also set
   `BINDGEN_EXTRA_CLANG_ARGS="-isystem <clang-resource-dir>/include"`.
-- **LLVM 22 development files** — required by Perry's default in-process
-  codegen backend. `llvm-config --version` must report LLVM 22. If
-  `llvm-config` is not on `PATH`, set `LLVM_SYS_221_PREFIX` to the LLVM 22
+- **LLVM 23 development files** — required by Perry's default in-process
+  codegen backend. `llvm-config --version` must report LLVM 23. If
+  `llvm-config` is not on `PATH`, set `LLVM_SYS_231_PREFIX` to the LLVM 23
   prefix. On Windows this variable is mandatory and must point at the
-  extracted LLVM 22 development archive used by the build.
+  extracted LLVM 23 development archive used by the build.
 - `make build-dev` provisions its pinned build tools automatically. For
   `make build-prod`, install the pinned Mr Boxington once with `make mbx-deps`.
 

@@ -674,7 +674,7 @@ jobs:
         with:
           cache-generation: perry-release-x86_64-apple-darwin
           save-on-workflow-dispatch: true
-      - uses: ./.github/actions/setup-llvm22
+      - uses: ./.github/actions/setup-llvm23
       # Keep the proven partial-failure cache for this exceptionally slow
       # Intel leg. mbx's object bundle is saved only after a successful job.
       - uses: ./.github/actions/perry/Swatinem/rust-cache # v2
@@ -851,10 +851,10 @@ jobs:
       # without it the check has no nm of LLVM 22+ and fails closed.
       - name: Install Rust toolchain
         run: rustup toolchain install nightly-2026-11-15 --profile minimal --component llvm-tools --target ${{ matrix.target }}
-      # The old-sysroot image carries LLVM 22 under /usr/lib/llvm-22.
+      # The old-sysroot image carries LLVM 23 under /usr/lib/llvm-23.
       # Its host-side GTK4 build does not depend on perry-codegen, so avoid
       # installing a second LLVM copy on the noble runner for these two legs.
-      - uses: ./.github/actions/setup-llvm22
+      - uses: ./.github/actions/setup-llvm23
         if: matrix.old_glibc_image == '' && matrix.musl_image == ''
 
       # Preserve the current third-party dependency cache during the mbx
@@ -1081,7 +1081,7 @@ jobs:
       # #6351: only GTK4 needs noble. Build the compiler, runtime, stdlib and
       # extension archives in a Debian 11 container so their ABI floor is
       # glibc 2.31, then let the ordinary host step below add GTK4 to the same
-      # package. apt.llvm.org still publishes LLVM 22 for this sysroot, keeping
+      # package. apt.llvm.org still publishes LLVM 23 for this sysroot, keeping
       # the now-default in-process backend enabled.
       - name: Build Linux GNU core artifacts on glibc 2.31
         if: matrix.old_glibc_image != ''
@@ -1094,7 +1094,7 @@ jobs:
           set -euo pipefail
           docker build \
             --build-arg "OLD_GLIBC_IMAGE=$OLD_GLIBC_IMAGE" \
-            --tag perry-glibc-2.31-llvm22 \
+            --tag perry-glibc-2.31-llvm23 \
             --file scripts/linux-glibc-2.31.Dockerfile \
             .
           # build_linux_*.sh build with mbx, which perry-mbx-cache installed on
@@ -1125,7 +1125,7 @@ jobs:
             --env HOME=/tmp/perry-home \
             --env CARGO_HOME=/tmp/cargo-home \
             --env RUSTUP_HOME=/tmp/rustup-home \
-            --env LLVM_SYS_221_PREFIX=/usr/lib/llvm-22 \
+            --env LLVM_SYS_231_PREFIX=/usr/lib/llvm-23 \
             --env CARGO_TARGET_DIR=/work/target-glibc231 \
             --env PERRY_RELEASE_WASI \
             --env PERRY_CLI_UPDATE_PUBLIC_KEYS \
@@ -1139,7 +1139,7 @@ jobs:
             --env MBX_SCHEDULER=false \
             --volume "$GITHUB_WORKSPACE:/work" \
             --workdir /work \
-            perry-glibc-2.31-llvm22 \
+            perry-glibc-2.31-llvm23 \
             bash scripts/build_linux_glibc_2_31.sh "$TARGET"
 
           # Keep old-sysroot objects isolated from the noble GTK4 build. Only
@@ -1173,8 +1173,8 @@ jobs:
           docker build \
             --build-arg "ALPINE_IMAGE=$MUSL_IMAGE" \
             --build-arg "GLIBC_IMAGE=$MUSL_GLIBC_IMAGE" \
-            --tag perry-musl-llvm22 \
-            --file scripts/linux-musl-llvm22.Dockerfile \
+            --tag perry-musl-llvm23 \
+            --file scripts/linux-musl-llvm23.Dockerfile \
             .
           # build_linux_*.sh build with mbx, which perry-mbx-cache installed on
           # the runner (a static musl binary): hand the container that binary.
@@ -1216,7 +1216,7 @@ jobs:
             --env MBX_SCHEDULER=false \
             --volume "$GITHUB_WORKSPACE:/work" \
             --workdir /work \
-            perry-musl-llvm22 \
+            perry-musl-llvm23 \
             bash scripts/build_linux_musl.sh "$TARGET"
 
           # Same boundary as the old-sysroot leg: only the artifacts packaging
@@ -1431,7 +1431,7 @@ jobs:
           set -euo pipefail
           if [ "$RUNNER_OS" = "Windows" ]; then
             # The analyzer imports LLVM-C.dll.
-            export PATH="$(cygpath -u "$LLVM_SYS_221_PREFIX")/bin:$PATH"
+            export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH"
           fi
           # mbx makes target/ a symlink into its store: -H follows it.
           dirs=$(find -H target \( -path "*/prod/libperry_runtime.a" -o -path "*/prod/perry_runtime.lib" \) -exec dirname {} \; | sort -u)
@@ -1673,7 +1673,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $binary = "target/${{ matrix.target }}/prod/perry.exe"
-          $llvmBin = Join-Path $env:LLVM_SYS_221_PREFIX 'bin'
+          $llvmBin = Join-Path $env:LLVM_SYS_231_PREFIX 'bin'
           $llvmReadObj = Join-Path $llvmBin 'llvm-readobj.exe'
           $llvmRuntime = Join-Path $llvmBin 'LLVM-C.dll'
 
@@ -2008,7 +2008,7 @@ jobs:
           fi
       - name: Install Rust toolchain + cross target
         run: rustup toolchain install nightly-2026-11-15 --profile minimal --target ${{ matrix.target }}
-      - uses: ./.github/actions/setup-llvm22
+      - uses: ./.github/actions/setup-llvm23
 
       - uses: ./.github/actions/perry/Swatinem/rust-cache # v2
         with:
@@ -2161,7 +2161,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Windows" ]; then
-            export PATH="$(cygpath -u "$LLVM_SYS_221_PREFIX")/bin:$PATH"
+            export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH"
           fi
           time ./scripts/gc_call_effects/sidecars.sh "target/${{ matrix.target }}/prod"
 

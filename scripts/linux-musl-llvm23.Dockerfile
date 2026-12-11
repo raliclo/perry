@@ -1,7 +1,7 @@
 # Cross-build image for the Linux musl release legs.
 #
 # Perry links libLLVM in-process, so the target needs a musl-built LLVM. Alpine
-# is the only packaged source of LLVM 22 for musl, but Cargo build scripts must
+# is the only packaged source of LLVM 23 for musl, but Cargo build scripts must
 # NOT run there: `rusqlite/session` makes libsqlite3-sys run bindgen, and a
 # musl-host build script is crt-static and cannot dlopen libclang (#9382).
 #
@@ -14,16 +14,16 @@ ARG GLIBC_IMAGE=debian:bullseye-slim@sha256:f313b4bd62667092a59b3a664d7d3ab8b5e6
 
 FROM ${ALPINE_IMAGE} AS musl-sysroot
 
-# Alpine 22.1.8 is the exact LLVM series llvm-sys 221 requires. `build-base`
+# Alpine llvm23 is the exact LLVM series llvm-sys 231 requires. `build-base`
 # supplies the matching musl libstdc++/libgcc archives; the remaining `-static`
 # packages satisfy llvm-config's system-library list at the final target link.
 RUN apk add --no-cache \
       build-base \
-      llvm22 llvm22-dev llvm22-static llvm22-libs \
+      llvm23 llvm23-dev llvm23-static llvm23-libs \
       libffi-dev zlib-dev zstd-dev xz-dev \
       zlib-static zstd-static libxml2-static ncurses-static \
-  && /usr/lib/llvm22/bin/llvm-config --version | awk -F. '$1 == 22 && ($2 > 1 || ($2 == 1 && $3+0 >= 5)) { ok=1 } END { exit !ok }' \
-     || { echo "alpine LLVM must be 22.x >= 22.1.5 (LLVM #194184) ($(/usr/lib/llvm22/bin/llvm-config --version 2>&1))" >&2; exit 1; }
+  && /usr/lib/llvm23/bin/llvm-config --version | awk -F. '$1 == 23 { ok=1 } END { exit !ok }' \
+     || { echo "alpine LLVM must be 23.x ($(/usr/lib/llvm23/bin/llvm-config --version 2>&1))" >&2; exit 1; }
 
 # Keep target libraries out of the glibc host's normal /usr/lib search path.
 # Only target-specific rustflags expose this directory to rustc, preventing a
@@ -57,7 +57,7 @@ RUN set -eu; \
     # verifies that no dynamic dependency escapes into the release artifact. \
     printf '%s\n' 'GROUP ( libstdc++.a libgcc_eh.a libgcc.a libatomic.a )' \
       > /opt/perry-musl/lib/libstdc++.so; \
-    reported="$(/usr/lib/llvm22/bin/llvm-config --system-libs --link-static)"; \
+    reported="$(/usr/lib/llvm23/bin/llvm-config --system-libs --link-static)"; \
     for required_flag in -lz -lzstd -lxml2; do \
       case " $reported " in \
         *" $required_flag "*) ;; \
@@ -92,8 +92,8 @@ FROM ${GLIBC_IMAGE}
 # checked while bootstrapping ca-certificates; only TLS peer validation is
 # disabled for this first signed archive fetch. This matches the existing
 # glibc-2.31 release image.
-COPY .github/actions/setup-llvm22/apt.llvm.org.gpg.key /tmp/apt.llvm.org.gpg.key
-COPY scripts/install-llvm22-bullseye.sh /tmp/install-llvm22-bullseye.sh
+COPY .github/actions/setup-llvm23/apt.llvm.org.gpg.key /tmp/apt.llvm.org.gpg.key
+COPY scripts/install-llvm23-bullseye.sh /tmp/install-llvm23-bullseye.sh
 RUN printf '%s\n' \
       'deb [check-valid-until=no] https://archive.debian.org/debian bullseye main' \
       'deb https://archive.debian.org/debian-security bullseye-security main' \
@@ -111,30 +111,30 @@ RUN printf '%s\n' \
     # (CMAKE_AR-NOTFOUND: libz-ng-sys's static archive step); 3.25 does.
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       -t bullseye-backports cmake \
-    && /tmp/install-llvm22-bullseye.sh /tmp/apt.llvm.org.gpg.key \
-      clang-22 libpolly-22-dev llvm-22-dev libxml2-dev libzstd-dev zlib1g-dev \
+    && /tmp/install-llvm23-bullseye.sh /tmp/apt.llvm.org.gpg.key \
+      clang-23 libpolly-23-dev llvm-23-dev libxml2-dev libzstd-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # perry-runtime's build script compiles its LLVM IR shim (perry_trap.ll) with
 # clang. The Alpine LLVM tree below ships no clang, so name a glibc clang 22
 # from apt.llvm.org, the release glibc image's source. The GC effects
-# analyzer (a host program) links this glibc LLVM 22 too: the Alpine tree is
+# analyzer (a host program) links this glibc LLVM 23 too: the Alpine tree is
 # musl-built (build_linux_musl.sh points the sidecars step at it).
-ENV PERRY_TRAP_CLANG=/usr/lib/llvm-22/bin/clang
-ENV PERRY_HOST_LLVM_PREFIX=/usr/lib/llvm-22
+ENV PERRY_TRAP_CLANG=/usr/lib/llvm-23/bin/clang
+ENV PERRY_HOST_LLVM_PREFIX=/usr/lib/llvm-23
 
 # llvm-config itself is an Alpine/musl executable. Copy its tiny runtime to a
 # private directory so the glibc host can query it without treating target
 # libraries as host libraries. (Linux chooses the embedded musl loader; glibc
 # processes continue to use their own loader and multiarch libraries.)
-COPY --from=musl-sysroot /usr/lib/llvm22 /usr/lib/llvm22
+COPY --from=musl-sysroot /usr/lib/llvm23 /usr/lib/llvm23
 COPY --from=musl-sysroot /opt/perry-musl /opt/perry-musl
 COPY --from=musl-sysroot /opt/perry-musl-sysroot /opt/perry-musl-sysroot
 COPY --from=musl-sysroot /lib/ld-musl-*.so.1 /lib/
 COPY --from=musl-sysroot /usr/lib/libstdc++.so.6* /opt/perry-musl-runtime/
 COPY --from=musl-sysroot /usr/lib/libgcc_s.so.1 /opt/perry-musl-runtime/
 
-ENV LLVM_SYS_221_PREFIX=/usr/lib/llvm22
+ENV LLVM_SYS_231_PREFIX=/usr/lib/llvm23
 ENV LIBCLANG_PATH=/opt/perry-host-libclang
 ENV BINDGEN_EXTRA_CLANG_ARGS="-isystem /opt/perry-host-libclang/include"
 
@@ -143,7 +143,7 @@ ENV BINDGEN_EXTRA_CLANG_ARGS="-isystem /opt/perry-host-libclang/include"
 # ahead of musl's C headers (libstdc++'s <cstdlib> include_nexts <stdlib.h>),
 # and nothing from the glibc host's /usr/include can be found. The build script
 # adds --target per leg.
-ENV PERRY_MUSL_CXX=/usr/lib/llvm-22/bin/clang++
+ENV PERRY_MUSL_CXX=/usr/lib/llvm-23/bin/clang++
 ENV PERRY_MUSL_CXXFLAGS="--sysroot=/opt/perry-musl-sysroot -nostdinc++ -isystem /opt/perry-musl-sysroot/cxx/include -isystem /opt/perry-musl-sysroot/cxx/target-include -isystem /opt/perry-musl-sysroot/cxx/include/backward"
 
 # Bindgen must load a GLIBC libclang, never the musl libLLVM tree above. Give it
@@ -154,7 +154,7 @@ RUN set -eu; \
     musl_arch="${musl_loader#ld-musl-}"; \
     musl_arch="${musl_arch%.so.1}"; \
     printf '%s\n' /opt/perry-musl-runtime > "/etc/ld-musl-$musl_arch.path"; \
-    # A glob, not find -L: llvm-22-dev's build/ links loop. Only Debian's
+    # A glob, not find -L: llvm-23-dev's build/ links loop. Only Debian's
     # libclang-dev (LLVM 11) ships an unversioned libclang.so.
     host_libclang="$(ls /usr/lib/llvm-*/lib/libclang.so 2>/dev/null | head -n 1)"; \
     if [ -z "$host_libclang" ]; then \
@@ -171,24 +171,24 @@ RUN set -eu; \
     ln -s "$host_libclang" "$LIBCLANG_PATH/libclang.so"; \
     ln -s "$host_clang_include" "$LIBCLANG_PATH/include"; \
     ldd "$host_libclang" | grep -q 'libc\.so\.6'; \
-    "$LLVM_SYS_221_PREFIX/bin/llvm-config" --version | awk -F. '$1 == 22 && ($2 > 1 || ($2 == 1 && $3+0 >= 5)) { ok=1 } END { exit !ok }'; \
-    test -s "$LLVM_SYS_221_PREFIX/lib/libLLVMCore.a"; \
+    "$LLVM_SYS_231_PREFIX/bin/llvm-config" --version | awk -F. '$1 == 23 { ok=1 } END { exit !ok }'; \
+    test -s "$LLVM_SYS_231_PREFIX/lib/libLLVMCore.a"; \
     test -s /opt/perry-musl/lib/libstdc++.a; \
     test -x /usr/bin/musl-gcc; \
-    "$PERRY_TRAP_CLANG" --version | grep -q 'clang version 22\.'; \
+    "$PERRY_TRAP_CLANG" --version | grep -q 'clang version 23\.'; \
     # Compile the codegen adapter's one LLVM include exactly as cc-rs will, and
     # require every header it reads from the target sysroot or Alpine's LLVM.
     printf '%s\n' '#include "llvm/Target/TargetMachine.h"' > /tmp/musl-cxx-probe.cpp; \
     "$PERRY_MUSL_CXX" --target="$musl_arch-unknown-linux-musl" $PERRY_MUSL_CXXFLAGS \
-      -I "$LLVM_SYS_221_PREFIX/include" -std=c++17 -fsyntax-only -MD -MF /tmp/musl-cxx-probe.d \
+      -I "$LLVM_SYS_231_PREFIX/include" -std=c++17 -fsyntax-only -MD -MF /tmp/musl-cxx-probe.d \
       /tmp/musl-cxx-probe.cpp; \
     probe_headers="$(tr -s ' \\' '\n\n' < /tmp/musl-cxx-probe.d | grep '^/' | grep -v '^/tmp/')"; \
-    if printf '%s\n' "$probe_headers" | grep -Ev '^(/opt/perry-musl-sysroot/|/usr/lib/llvm22/include/|/usr/lib/llvm-22/lib/clang/22/include/)'; then \
+    if printf '%s\n' "$probe_headers" | grep -Ev '^(/opt/perry-musl-sysroot/|/usr/lib/llvm23/include/|/usr/lib/llvm-23/lib/clang/23/include/)'; then \
       echo "musl C++ probe read headers outside the target sysroot (above)" >&2; \
       exit 1; \
     fi; \
     printf '%s\n' "$probe_headers" | grep -q '^/opt/perry-musl-sysroot/cxx/target-include/bits/c++config\.h$'; \
     rm -f /tmp/musl-cxx-probe.cpp /tmp/musl-cxx-probe.d; \
     echo "glibc host libclang: $host_libclang"; \
-    echo "musl target LLVM: $LLVM_SYS_221_PREFIX"; \
+    echo "musl target LLVM: $LLVM_SYS_231_PREFIX"; \
     echo "musl target C++: $PERRY_MUSL_CXX $PERRY_MUSL_CXXFLAGS"

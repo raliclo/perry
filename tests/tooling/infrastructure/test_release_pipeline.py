@@ -251,7 +251,7 @@ npm() { printf '%s\n' "$*" >> "$CALLS"; }
         sources = [s['run'] for jobs in workflows for job in jobs.values()
                    for s in job.get('steps', [])
                    if 'sudo apt-get update' in s.get('run', '') and '_bad=' in s['run']]
-        action = yaml.safe_load((ROOT / '.github/actions/setup-llvm22/action.yml').read_text())
+        action = yaml.safe_load((ROOT / '.github/actions/setup-llvm23/action.yml').read_text())
         sources += [s['run'] for s in action['runs']['steps']
                     if 'sudo apt-get update' in s.get('run', '')]
         self.assertEqual(len(sources), 9, 'exercise every changed apt site')
@@ -278,8 +278,8 @@ npm() { printf '%s\n' "$*" >> "$CALLS"; }
                     cache = Path(tmp) / 'debs'
                     cache.mkdir()
                     if cached and warm:
-                        for pkg in ('llvm-22-dev', 'llvm-22-tools',
-                                    'libpolly-22-dev', 'clang-22'):
+                        for pkg in ('llvm-23-dev', 'llvm-23-tools',
+                                    'libpolly-23-dev', 'clang-23'):
                             (cache / f'{pkg}_fixture.deb').touch()
                     stub = r'''
 sudo() {
@@ -292,7 +292,7 @@ sudo() {
     *) echo "unexpected sudo: $*" >&2; return 99 ;;
   esac
 }
-apt-cache() { echo 'Candidate: 22.1.5'; }
+apt-cache() { echo 'Candidate: 23.1.7'; }
 getent() { return 1; }
 sleep() { :; }
 '''

@@ -9,7 +9,7 @@ toolchain, so every install path needs a linker:
 - **Linux**: `gcc` or `clang` for linking, plus `clang` 15+ as the assembler (also on musl/Alpine) — see your distro below
 - **Windows**: LLVM (`winget install LLVM.LLVM`) + `perry setup windows` (lightweight, ~1.5 GB, no Visual Studio needed), or MSVC Build Tools with the "Desktop development with C++" workload — see the [Windows platform guide](../platforms/windows.md) for both options
 
-Perry's shipped compiler uses its in-process LLVM 22 backend for normal
+Perry's shipped compiler uses its in-process LLVM 23 backend for normal
 codegen and does not shell out to a host `clang -c` for it. It does need a
 host **clang (version 15 or newer)** on every Linux distribution, musl/Alpine
 included: the GC statepoint rewrite prints the module as assembly, compacts
@@ -53,7 +53,7 @@ sudo xbps-install -S base-devel clang
 Run `perry doctor` afterwards to verify the linker, clang and platform tools;
 it reports a missing or too-old clang as an error.
 
-A source build has additional Rust, LLVM 22, and libclang prerequisites; see
+A source build has additional Rust, LLVM 23, and libclang prerequisites; see
 [Building from Source](../contributing/building.md) before running Cargo.
 
 ## Install Perry
@@ -158,7 +158,7 @@ sudo apt update && sudo apt install perry
 ### From Source
 
 Install the prerequisites in [Building from Source](../contributing/building.md)
-first. In particular, the default compiler build requires the LLVM 22
+first. In particular, the default compiler build requires the LLVM 23
 development archive; installing Rust alone is not sufficient.
 
 ```bash
