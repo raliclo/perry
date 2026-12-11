@@ -48,36 +48,41 @@ pub(super) fn lower_runtime_for_await_iterator_body(
         init: Some(Expr::Undefined),
     });
 
-    let binding_pat = match &for_of_stmt.left {
-        ast::ForHead::VarDecl(var_decl) => var_decl
-            .decls
-            .first()
-            .map(|decl| &decl.name)
-            .ok_or_else(|| anyhow!("for-await-of requires a variable declaration"))?,
-        ast::ForHead::Pat(pat) => pat,
-        _ => return Err(anyhow!("Unsupported for-await-of left-hand side")),
+    let value_expr = Expr::PropertyGet {
+        byte_end: 0,
+        byte_offset: for_of_stmt.span.lo.0,
+        object: Box::new(Expr::LocalGet(result_id)),
+        property: "value".to_string(),
     };
-    let mut var_ids = Vec::new();
-    collect_for_of_pattern_leaves(ctx, binding_pat, &mut var_ids);
-    if var_ids.is_empty() {
-        return Err(anyhow!("Unsupported for-await-of binding pattern"));
-    }
-
     let mut body_stmts = Vec::new();
-    let mut var_idx = 0;
-    emit_for_of_pattern_binding(
-        ctx,
-        binding_pat,
-        Expr::PropertyGet {
-            byte_end: 0,
-            byte_offset: for_of_stmt.span.lo.0,
-            object: Box::new(Expr::LocalGet(result_id)),
-            property: "value".to_string(),
-        },
-        &var_ids,
-        &mut var_idx,
-        &mut body_stmts,
-    )?;
+    match &for_of_stmt.left {
+        ast::ForHead::VarDecl(var_decl) => {
+            let binding_pat = var_decl
+                .decls
+                .first()
+                .map(|decl| &decl.name)
+                .ok_or_else(|| anyhow!("for-await-of requires a variable declaration"))?;
+            let mut var_ids = Vec::new();
+            collect_for_of_pattern_leaves(ctx, binding_pat, &mut var_ids);
+            if var_ids.is_empty() {
+                return Err(anyhow!("Unsupported for-await-of binding pattern"));
+            }
+            let mut var_idx = 0;
+            emit_for_of_pattern_binding(
+                ctx,
+                binding_pat,
+                value_expr,
+                &var_ids,
+                &mut var_idx,
+                &mut body_stmts,
+            )?;
+        }
+        left => {
+            let head_binding = crate::lower::predefine_for_head(ctx, left, Type::Any)?;
+            body_stmts =
+                crate::lower::for_await_head_binding_stmts(ctx, &head_binding, value_expr)?;
+        }
+    }
     body_stmts.extend(lower_body_stmt(ctx, &for_of_stmt.body)?);
     crate::lower::async_iterator_close_driver(
         ctx,

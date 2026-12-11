@@ -26,13 +26,35 @@ pub(crate) enum ForHeadBinding {
         var_ids: Vec<(String, LocalId)>,
     },
     /// `for (x …)` / `for ((x) …)` where `x` resolves to an existing
-    /// binding — plain assignment each iteration (the binding leaks).
+    /// mutable binding — plain assignment each iteration (the binding leaks).
     AssignLocal { id: LocalId },
+    /// `for (x …)` / `for ((x) …)` where `x` resolves to an existing
+    /// immutable binding (`const` or inner class binding) — evaluates the
+    /// iteration value and throws `TypeError: Assignment to constant variable.`
+    /// before the loop body runs.
+    AssignConst { name: String, byte_offset: u32 },
     /// `for (x.y …)` / `for (x[k] …)` — member store each iteration.
     AssignMember { member: ast::MemberExpr },
     /// `for ([a, b] …)` with pre-existing targets — destructuring
     /// assignment each iteration.
     AssignPattern { pat: ast::AssignTargetPat },
+}
+
+fn resolve_assign_ident_for_head(
+    ctx: &mut LoweringContext,
+    name: String,
+    byte_offset: u32,
+) -> Result<ForHeadBinding> {
+    if ctx.resolve_class_inner_binding(&name).is_some() {
+        return Ok(ForHeadBinding::AssignConst { name, byte_offset });
+    }
+    let id = ctx
+        .lookup_local(&name)
+        .unwrap_or_else(|| ctx.define_sloppy_implicit_global(name.clone()));
+    if ctx.is_local_immutable(id) {
+        return Ok(ForHeadBinding::AssignConst { name, byte_offset });
+    }
+    Ok(ForHeadBinding::AssignLocal { id })
 }
 
 fn unwrap_parens_expr(mut e: &ast::Expr) -> &ast::Expr {
@@ -77,19 +99,11 @@ pub(crate) fn predefine_for_head(
         }
         ast::ForHead::Pat(pat) => match pat.as_ref() {
             ast::Pat::Ident(ident) => {
-                let name = ident.id.sym.to_string();
-                let id = ctx
-                    .lookup_local(&name)
-                    .unwrap_or_else(|| ctx.define_sloppy_implicit_global(name));
-                Ok(ForHeadBinding::AssignLocal { id })
+                resolve_assign_ident_for_head(ctx, ident.id.sym.to_string(), ident.id.span.lo.0)
             }
             ast::Pat::Expr(expr) => match unwrap_parens_expr(expr) {
                 ast::Expr::Ident(ident) => {
-                    let name = ident.sym.to_string();
-                    let id = ctx
-                        .lookup_local(&name)
-                        .unwrap_or_else(|| ctx.define_sloppy_implicit_global(name));
-                    Ok(ForHeadBinding::AssignLocal { id })
+                    resolve_assign_ident_for_head(ctx, ident.sym.to_string(), ident.span.lo.0)
                 }
                 ast::Expr::Member(member) => Ok(ForHeadBinding::AssignMember {
                     member: member.clone(),
@@ -156,6 +170,12 @@ pub(crate) fn for_head_binding_stmts(
         ForHeadBinding::AssignLocal { id } => {
             Ok(vec![Stmt::Expr(Expr::LocalSet(*id, Box::new(source)))])
         }
+        ForHeadBinding::AssignConst { name, byte_offset } => {
+            Ok(vec![Stmt::Expr(Expr::Sequence(vec![
+                source,
+                crate::lower::expr_assign::throw_type_error_const_assignment(name, *byte_offset),
+            ]))])
+        }
         ForHeadBinding::AssignMember { member } => {
             let object = Box::new(lower_expr(ctx, &member.obj)?);
             let assign = match &member.prop {
@@ -220,6 +240,43 @@ pub(crate) fn for_head_binding_stmts(
             Ok(out)
         }
     }
+}
+
+/// `for await` per-iteration binding. The first statement is always a `Let`
+/// whose init reads `source`: `async_iterator_close::emit_driver` marks the
+/// iterator closeable at that read, before any head assignment can throw.
+pub(crate) fn for_await_head_binding_stmts(
+    ctx: &mut LoweringContext,
+    binding: &ForHeadBinding,
+    source: Expr,
+) -> Result<Vec<Stmt>> {
+    if !matches!(
+        binding,
+        ForHeadBinding::AssignLocal { .. }
+            | ForHeadBinding::AssignConst { .. }
+            | ForHeadBinding::AssignMember { .. }
+    ) {
+        return for_head_binding_stmts(ctx, binding, source, Type::Any);
+    }
+    let tmp_id = ctx.fresh_local();
+    let tmp_name = format!("__forhead_{}", tmp_id);
+    ctx.locals.push((tmp_name.clone(), tmp_id, Type::Any));
+    let mut out = vec![Stmt::Let {
+        lexical: false,
+        byte_offset: 0, /*HPOS*/
+        id: tmp_id,
+        name: tmp_name,
+        ty: Type::Any,
+        mutable: false,
+        init: Some(source),
+    }];
+    out.extend(for_head_binding_stmts(
+        ctx,
+        binding,
+        Expr::LocalGet(tmp_id),
+        Type::Any,
+    )?);
+    Ok(out)
 }
 
 /// Wrap a desugared for-in loop body so a key that is deleted from the
