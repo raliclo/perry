@@ -268,9 +268,7 @@ fn live_iterator_realm_declarations_match_runtime() {
     );
     for method in ["Iterator.from", "Iterator.concat"] {
         assert_eq!(
-            decls
-                .get(method)
-                .and_then(|d| d["kind"].as_str()),
+            decls.get(method).and_then(|d| d["kind"].as_str()),
             Some("method"),
             "{method} must be declared as a method"
         );
