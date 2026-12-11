@@ -822,3 +822,32 @@ fn matches_glob_rejects_non_string_arguments() {
     .expect_err("null pattern header must throw");
     assert_eq!(prop_str(err, "code"), "ERR_INVALID_ARG_TYPE");
 }
+
+// A run of adjacent negative extglobs within the length limit reports `TooLarge` on a
+// 2 MiB thread instead of overflowing the stack (#16286): the depth of the segment
+// compiler follows nesting, not the number of adjacent groups.
+#[cfg(feature = "regex-engine")]
+#[test]
+fn matches_glob_adjacent_negative_extglobs_report_too_large() {
+    for pattern in [
+        "!(x)".repeat(16000),
+        "a!(x)".repeat(13000),
+        format!("@({})", "!(x)".repeat(16000)),
+    ] {
+        let answer = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                super::glob::matches(
+                    "y",
+                    &pattern,
+                    false,
+                    &mut |_: &str, _: bool| Ok::<(), ()>(()),
+                    &mut |_: &(), _: &str| Ok::<bool, ()>(false),
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(matches!(answer, Err(super::glob::GlobError::TooLarge)));
+    }
+}
