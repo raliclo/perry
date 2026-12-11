@@ -699,3 +699,155 @@ fn win32_parse_preserves_input_components() {
         }
     }
 }
+
+#[cfg(feature = "regex-engine")]
+#[test]
+fn matches_glob_rejects_non_string_arguments() {
+    use super::value_args::{
+        js_path_matches_glob_value, js_path_posix_matches_glob_value,
+        js_path_win32_matches_glob_value,
+    };
+    use super::*;
+    use crate::value::JSValue;
+
+    let _suppress = crate::gc::GcSuppressScope::new();
+    let str_val = |s: &str| f64::from_bits(JSValue::string_ptr(string_to_js(s)).bits());
+    let prop_str = |obj: f64, name: &str| -> String {
+        let key = str_val(name);
+        let val = unsafe { crate::object::js_object_get_property_key(obj, key) };
+        let ptr = crate::string::js_string_materialize_to_heap(val);
+        unsafe { string_from_header(ptr) }.unwrap_or_default()
+    };
+    let assert_invalid_arg = |label: &str, f: &dyn Fn() -> i32, expected_msg: &str| {
+        let err = crate::exception::catch_js_throw(f).expect_err(&format!(
+            "{label}: expected TypeError [ERR_INVALID_ARG_TYPE]"
+        ));
+        assert_eq!(prop_str(err, "name"), "TypeError", "{label}: error name");
+        assert_eq!(
+            prop_str(err, "code"),
+            "ERR_INVALID_ARG_TYPE",
+            "{label}: error code"
+        );
+        assert_eq!(
+            prop_str(err, "message"),
+            expected_msg,
+            "{label}: error message"
+        );
+    };
+
+    let v_null = f64::from_bits(crate::value::TAG_NULL);
+    let v_undef = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let v_true = f64::from_bits(crate::value::TAG_TRUE);
+    let v_obj =
+        f64::from_bits(JSValue::object_ptr(crate::object::js_object_alloc(0, 0) as *mut u8).bits());
+    let v_empty = str_val("");
+    let v_star = str_val("*");
+    let v_a = str_val("a");
+
+    assert_invalid_arg(
+        "path=null",
+        &|| js_path_matches_glob_value(v_null, v_empty),
+        "The \"path\" argument must be of type string. Received null",
+    );
+    assert_invalid_arg(
+        "pattern=null",
+        &|| js_path_matches_glob_value(v_empty, v_null),
+        "The \"pattern\" argument must be of type string. Received null",
+    );
+    assert_invalid_arg(
+        "path=undefined",
+        &|| js_path_matches_glob_value(v_undef, v_empty),
+        "The \"path\" argument must be of type string. Received undefined",
+    );
+    assert_invalid_arg(
+        "pattern=undefined",
+        &|| js_path_matches_glob_value(v_empty, v_undef),
+        "The \"pattern\" argument must be of type string. Received undefined",
+    );
+    assert_invalid_arg(
+        "path=123",
+        &|| js_path_matches_glob_value(123.0, v_star),
+        "The \"path\" argument must be of type string. Received type number (123)",
+    );
+    assert_invalid_arg(
+        "pattern=123",
+        &|| js_path_matches_glob_value(v_empty, 123.0),
+        "The \"pattern\" argument must be of type string. Received type number (123)",
+    );
+    assert_invalid_arg(
+        "path=true",
+        &|| js_path_matches_glob_value(v_true, v_star),
+        "The \"path\" argument must be of type string. Received type boolean (true)",
+    );
+    assert_invalid_arg(
+        "path={}",
+        &|| js_path_matches_glob_value(v_obj, v_star),
+        "The \"path\" argument must be of type string. Received an instance of Object",
+    );
+    // `path` is validated before `pattern`.
+    assert_invalid_arg(
+        "both non-string",
+        &|| js_path_matches_glob_value(v_null, 42.0),
+        "The \"path\" argument must be of type string. Received null",
+    );
+    assert_invalid_arg(
+        "win32 path=5",
+        &|| js_path_win32_matches_glob_value(5.0, v_star),
+        "The \"path\" argument must be of type string. Received type number (5)",
+    );
+    assert_invalid_arg(
+        "win32 pattern=5",
+        &|| js_path_win32_matches_glob_value(v_a, 5.0),
+        "The \"pattern\" argument must be of type string. Received type number (5)",
+    );
+    assert_invalid_arg(
+        "posix path=5",
+        &|| js_path_posix_matches_glob_value(5.0, v_star),
+        "The \"path\" argument must be of type string. Received type number (5)",
+    );
+    assert_invalid_arg(
+        "posix pattern=5",
+        &|| js_path_posix_matches_glob_value(v_a, 5.0),
+        "The \"pattern\" argument must be of type string. Received type number (5)",
+    );
+    // Direct pointer-ABI entry also rejects non-string headers.
+    let err = crate::exception::catch_js_throw(|| {
+        js_path_posix_matches_glob(std::ptr::null(), string_to_js(""))
+    })
+    .expect_err("null path header must throw");
+    assert_eq!(prop_str(err, "code"), "ERR_INVALID_ARG_TYPE");
+    let err = crate::exception::catch_js_throw(|| {
+        js_path_posix_matches_glob(string_to_js(""), std::ptr::null())
+    })
+    .expect_err("null pattern header must throw");
+    assert_eq!(prop_str(err, "code"), "ERR_INVALID_ARG_TYPE");
+}
+
+// A run of adjacent negative extglobs within the length limit reports `TooLarge` on a
+// 2 MiB thread instead of overflowing the stack (#16286): the depth of the segment
+// compiler follows nesting, not the number of adjacent groups.
+#[cfg(feature = "regex-engine")]
+#[test]
+fn matches_glob_adjacent_negative_extglobs_report_too_large() {
+    for pattern in [
+        "!(x)".repeat(16000),
+        "a!(x)".repeat(13000),
+        format!("@({})", "!(x)".repeat(16000)),
+    ] {
+        let answer = std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || {
+                super::glob::matches(
+                    "y",
+                    &pattern,
+                    false,
+                    &mut |_: &str, _: bool| Ok::<(), ()>(()),
+                    &mut |_: &(), _: &str| Ok::<bool, ()>(false),
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(matches!(answer, Err(super::glob::GlobError::TooLarge)));
+    }
+}
