@@ -417,16 +417,14 @@ fn parse_error_throws_syntax_error() {
 
 #[test]
 fn unsupported_construct_diagnostic_names_the_construct() {
-    // #10661 narrowed what counts as "unsupported" here: a plain class
-    // expression is now interpreted (see the `class_expression_*` tests
-    // above). `extends` stays out of the supported subset (no superclass
-    // chain / `super()` machinery exists in this interpreter), so it is
-    // still the representative "diagnostic names the construct" case.
+    // Class expressions, with or without `extends`, are interpreted; a class
+    // field is outside the supported subset, so it is the representative
+    // "diagnostic names the construct" case.
     let result = catch_throw(|| {
-        let f = dyn_fn(&["return class extends Array {}"]);
+        let f = dyn_fn(&["return class { x = 1; }"]);
         call(f, &[])
     });
-    let exc = result.expect_err("class expression with extends must be rejected");
+    let exc = result.expect_err("class field must be rejected");
     let msg = error_message(exc);
     assert!(
         msg.contains("unsupported construct") && msg.contains("class"),
