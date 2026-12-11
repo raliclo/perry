@@ -21,6 +21,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 fn perry_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_perry"))
 }
@@ -67,6 +70,7 @@ fn compile(dir: &Path) -> (PathBuf, String) {
     for key in GC_ENV {
         cmd.env_remove(key);
     }
+    cmd.envs(gc_verify::COMPILE_ENV);
     let compile = cmd.output().expect("run perry compile");
     assert!(
         compile.status.success(),
@@ -99,7 +103,7 @@ fn run(bin: &Path, dir: &Path, scheduled: bool) -> Output {
         cmd.env("PERRY_GC_SCHEDULE_SEED", "11528")
             .env("PERRY_GC_SCHEDULE_RATE", "1")
             .env("PERRY_GC_FORCE_EVACUATE", "1")
-            .env("PERRY_GC_VERIFY_EVACUATION", "1")
+            .envs(gc_verify::RUN_ENV)
             .env("PERRY_GC_PROTECT_FROMSPACE", "1")
             .env("PERRY_GC_PROTECT_FROMSPACE_DEPTH", "64");
     }
@@ -158,6 +162,7 @@ fn slow_arms_that_run_allocating_user_code_keep_the_callers_values_relocated() {
         String::from_utf8_lossy(&scheduled.stdout)
     );
     assert_eq!(String::from_utf8_lossy(&scheduled.stdout), NODE_ORACLE);
+    gc_verify::assert_verified(&stderr, "scheduled");
     for field in ["copying_minors", "moved_objects"] {
         assert!(
             verdict_field(&stderr, field) > 0,
