@@ -2435,11 +2435,11 @@
       "file": "crates/perry-runtime/src/string/intern.rs",
       "name": "INTERN_TABLE",
       "verdict": "weak_heap_change_cache",
-      "why": "Re-audited 2026-10-23 against the pinned-source diffs. The existing direct-mapped string-reuse cache is weak: every collection HeapChange clears all entries at entry before any free or move. gc_realloc validates the malloc cell and clears before realloc only for GC_TYPE_STRING; unrelated reallocations leave cached string addresses unchanged. Both production insertion funnels still use publish_intern_entry, which refuses publication throughout every open HeapChange, including nested scopes and realloc. Ordinary readers need no per-lookup scope check. New property-atom creation, image seeding, mixed-hash probing and weak metadata rewrite/prune operate on the separate ATOMS table; atom hits published into INTERN_TABLE still use the same guarded publication funnel. The cache itself is not scanned and holds no strong root. Const-initialized malloc bookkeeping only defers native Vec capacity reservation; it does not change string realloc validation or HeapChange ordering. Concat changes isolate numeric test counters and add no publication path. Existing tests cover unrelated/string realloc, nested publication exclusion through both writers, young-string death and live relocation. WRT3a re-audit: these sources equal e6e7cc419 and the parent. INTERN_TABLE publication still passes the HeapChange exclusion funnel; collection and string realloc clear the weak cache before changing heap addresses, and the current runtime suite covers nested scopes, realloc and relocation. Re-audited #13411: concat.rs extracts numeric heap-string construction into concat_formatted_number and reuses formatted digits after the inline-string capacity/ASCII checks decline. The existing INTERN_TABLE lookup in js_string_concat is unchanged. The extracted helper uses the separate concat memo and the same rooted allocation fallback; it adds no INTERN_TABLE writer. All weak-cache publication still goes through publish_intern_entry, and HeapChange exclusion/invalidation is unchanged. Re-audited 2026-10-29 against #13431 and the #13397/#13472 concat and ASCII-region work. INTERN_TABLE still has exactly two production writers: publish_intern_entry, which returns early for the whole duration of every open HeapChange, and discard_weak_interns, a full clear called from HeapChange::begin for every kind except Realloc and from gc_realloc before a GC_TYPE_STRING cell can move or be released. Every other slot site in the crate is a read: the concat fast path, js_string_intern, intern_prehashed_bytes and intern_lookup_bytes only load entries. #13431's new AtomTable::probe_from/seed_if_absent and the weak metadata rewrite/prune sites write ATOMS, the immutable image atom table repaired by scan_property_atoms and pruned before sweep. gc/malloc.rs gained only malloc_object_count(). No new publication path was added. Re-audited 2026-11-02 (RELPREP) against d70032de4..ab8fc9070: concat.rs changed only the line wrapping of two copy_from_nonoverlapping calls in write_decimal. No INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-11-03 (RELPREP) intern.rs against 140dd6950359/f134e5b860dd: lookup_from gains a builtin-global-atom answer and js_string_register_property_atom reuses the probe's vacant slot; both act on the separate ATOMS table (image atoms, weak metadata rewritten after tracing) and neither adds an INTERN_TABLE publication path, so the HeapChange exclusion funnel is unchanged. Re-audited 2026-11-15 against intern.rs since f134e5b860 (4d4391a1b0, 5a2a48419f, 1c6eaf58bc) and concat.rs since f648648270: no added or removed line names INTERN_TABLE, with_intern_table, publish_intern_entry or discard_weak_interns. intern.rs adds the keyed probe over ATOMS (probe_slots/probe_mask, sync_probe, short_key_atom*, key_word_atom*, key_first_atom, retract_agent_atoms on drop), property_atom_from_bytes/mint_property_atom (ATOMS publication), replace_from for ATOMS rehash and prune, and a debug assertion; all act on the separate ATOMS table. concat.rs adds the short_pair inline-string fast arm in js_string_concat_box (inline strings, no heap string, no intern access) and deletes the INT32_TAG arm of concat_chain_sized; its INTERN_TABLE read at the concat fast path is unchanged. The two production writers and the HeapChange exclusion and invalidation are unchanged. Re-audited 2026-11-23 string/concat.rs (raw-handle ratchet): rooted operands are read through across_const/with_const_ptr at their use; no intern-table insertion, lookup or heap-change funnel changed. Re-audited 2026-11-24 string/concat.rs: rustfmt line wrapping only, the tokens are unchanged. Re-audited 2026-11-26 string/concat.rs (string-length-cap): append_chain_all_heap_strings adds a length check before its in-place arm; no INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-11-26 string/concat.rs (over-long string refusal): each concat allocation site adds a check_string_length call before reserving storage; no INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-12-01 against intern.rs since 4d4391a1b0, concat.rs since 9bbab14566 and gc/malloc.rs since efd2738fbe: concat.rs changed only `#[unsafe(no_mangle)]` spelling; intern.rs adds the same spelling plus two external-gc functions that touch only ATOMS (native_program_atom_directory_is_empty reads its length, reset_native_program_atom_directory zeroes its slots after the host heap finished and swept), never INTERN_TABLE; malloc.rs adds cfg(external-gc) host_active() branches at the top of gc_malloc, the batch allocator and gc_realloc that hand allocation to the host heap. The host heap keeps the weak-cache funnel: gc/external.rs host reallocation opens HeapChange::begin(Realloc) and calls discard_weak_interns before the address can change, and its sweep opens HeapChange::begin(Sweep), which clears the cache at entry; publish_intern_entry still refuses publication throughout every open HeapChange. INTERN_TABLE still has exactly two production writers (publish_intern_entry, discard_weak_interns) and holds no strong root. Re-audited c959411b61: static_key_atom delegates to property_atom_from_bytes, which probes ATOMS and mints into ATOMS on a miss. Weak intern publication still checks heap_change_open, and discard_weak_interns still clears entries before collection or string reallocation. The host program-name bit belongs to ATOMS, whose existing scanner visits it. INTERN_TABLE still holds only weak reuse slots cleared before collection. Re-audited 2026-12-10 against intern.rs since 72691f3097 and gc/malloc.rs since c9a964acf6; heap_generation.rs and concat.rs are unchanged. The intern.rs diff touches only the ATOMS table (AtomTable's probe view moves into a boxed ProbeView born with the table, the table is born holding the program's image names via the new intern_birth module, property atoms are minted old, scan_property_atoms skips young-scoped passes, the seed helpers move out) and rustfmt wrapping; it adds or removes no line naming INTERN_TABLE, publish_intern_entry, discard_weak_interns or with_intern_table. INTERN_TABLE is still written in production only by publish_intern_entry, which returns while heap_change_open(), and discard_weak_interns, a full clear called from HeapChange::begin for every kind except Realloc and from gc_realloc (malloc.rs:712) and the host reallocation (gc/external.rs:356) before a GC_TYPE_STRING cell can move; the remaining writer, test_evict_interned, is cfg(test). malloc.rs changes only rustfmt wrapping and the birth hook rename (gc_note_black_birth to gc_note_cycle_birth), neither of which publishes or reads an intern entry. Every freeing or moving site in the crate still opens a HeapChange (copying.rs:1162, arena/promote.rs:319, arena/reset.rs:14, arena/from_space.rs:332, old_free.rs:736, oldgen.rs:1387, leaf_service.rs:184, cycle/atomic_finalize.rs:307, external.rs:600), so the weak cache is still cleared before any address it holds can change. Re-audited 2026-12-10 against the mark-window change: hide_weak_names, called from satb_arm and satb_disarm, adds a third caller of discard_weak_interns, when this agent's full cycle starts marking. A collector step does not open a HeapChange before its sweep, so an entry published before the snapshot could otherwise hand out a string the cycle has not marked. An entry published during the mark names a string that was strong at that moment: reachable at the snapshot, born since, or shaded by AtomTable::lookup_hidden. No writer was added; the rest of the diff changes what ATOMS lookups read.",
+      "why": "Re-audited 2026-10-23 against the pinned-source diffs. The existing direct-mapped string-reuse cache is weak: every collection HeapChange clears all entries at entry before any free or move. gc_realloc validates the malloc cell and clears before realloc only for GC_TYPE_STRING; unrelated reallocations leave cached string addresses unchanged. Both production insertion funnels still use publish_intern_entry, which refuses publication throughout every open HeapChange, including nested scopes and realloc. Ordinary readers need no per-lookup scope check. New property-atom creation, image seeding, mixed-hash probing and weak metadata rewrite/prune operate on the separate ATOMS table; atom hits published into INTERN_TABLE still use the same guarded publication funnel. The cache itself is not scanned and holds no strong root. Const-initialized malloc bookkeeping only defers native Vec capacity reservation; it does not change string realloc validation or HeapChange ordering. Concat changes isolate numeric test counters and add no publication path. Existing tests cover unrelated/string realloc, nested publication exclusion through both writers, young-string death and live relocation. WRT3a re-audit: these sources equal e6e7cc419 and the parent. INTERN_TABLE publication still passes the HeapChange exclusion funnel; collection and string realloc clear the weak cache before changing heap addresses, and the current runtime suite covers nested scopes, realloc and relocation. Re-audited #13411: concat.rs extracts numeric heap-string construction into concat_formatted_number and reuses formatted digits after the inline-string capacity/ASCII checks decline. The existing INTERN_TABLE lookup in js_string_concat is unchanged. The extracted helper uses the separate concat memo and the same rooted allocation fallback; it adds no INTERN_TABLE writer. All weak-cache publication still goes through publish_intern_entry, and HeapChange exclusion/invalidation is unchanged. Re-audited 2026-10-29 against #13431 and the #13397/#13472 concat and ASCII-region work. INTERN_TABLE still has exactly two production writers: publish_intern_entry, which returns early for the whole duration of every open HeapChange, and discard_weak_interns, a full clear called from HeapChange::begin for every kind except Realloc and from gc_realloc before a GC_TYPE_STRING cell can move or be released. Every other slot site in the crate is a read: the concat fast path, js_string_intern, intern_prehashed_bytes and intern_lookup_bytes only load entries. #13431's new AtomTable::probe_from/seed_if_absent and the weak metadata rewrite/prune sites write ATOMS, the immutable image atom table repaired by scan_property_atoms and pruned before sweep. gc/malloc.rs gained only malloc_object_count(). No new publication path was added. Re-audited 2026-11-02 (RELPREP) against d70032de4..ab8fc9070: concat.rs changed only the line wrapping of two copy_from_nonoverlapping calls in write_decimal. No INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-11-03 (RELPREP) intern.rs against 140dd6950359/f134e5b860dd: lookup_from gains a builtin-global-atom answer and js_string_register_property_atom reuses the probe's vacant slot; both act on the separate ATOMS table (image atoms, weak metadata rewritten after tracing) and neither adds an INTERN_TABLE publication path, so the HeapChange exclusion funnel is unchanged. Re-audited 2026-11-15 against intern.rs since f134e5b860 (4d4391a1b0, 5a2a48419f, 1c6eaf58bc) and concat.rs since f648648270: no added or removed line names INTERN_TABLE, with_intern_table, publish_intern_entry or discard_weak_interns. intern.rs adds the keyed probe over ATOMS (probe_slots/probe_mask, sync_probe, short_key_atom*, key_word_atom*, key_first_atom, retract_agent_atoms on drop), property_atom_from_bytes/mint_property_atom (ATOMS publication), replace_from for ATOMS rehash and prune, and a debug assertion; all act on the separate ATOMS table. concat.rs adds the short_pair inline-string fast arm in js_string_concat_box (inline strings, no heap string, no intern access) and deletes the INT32_TAG arm of concat_chain_sized; its INTERN_TABLE read at the concat fast path is unchanged. The two production writers and the HeapChange exclusion and invalidation are unchanged. Re-audited 2026-11-23 string/concat.rs (raw-handle ratchet): rooted operands are read through across_const/with_const_ptr at their use; no intern-table insertion, lookup or heap-change funnel changed. Re-audited 2026-11-24 string/concat.rs: rustfmt line wrapping only, the tokens are unchanged. Re-audited 2026-11-26 string/concat.rs (string-length-cap): append_chain_all_heap_strings adds a length check before its in-place arm; no INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-11-26 string/concat.rs (over-long string refusal): each concat allocation site adds a check_string_length call before reserving storage; no INTERN_TABLE writer, reader or HeapChange ordering changed. Re-audited 2026-12-01 against intern.rs since 4d4391a1b0, concat.rs since 9bbab14566 and gc/malloc.rs since efd2738fbe: concat.rs changed only `#[unsafe(no_mangle)]` spelling; intern.rs adds the same spelling plus two external-gc functions that touch only ATOMS (native_program_atom_directory_is_empty reads its length, reset_native_program_atom_directory zeroes its slots after the host heap finished and swept), never INTERN_TABLE; malloc.rs adds cfg(external-gc) host_active() branches at the top of gc_malloc, the batch allocator and gc_realloc that hand allocation to the host heap. The host heap keeps the weak-cache funnel: gc/external.rs host reallocation opens HeapChange::begin(Realloc) and calls discard_weak_interns before the address can change, and its sweep opens HeapChange::begin(Sweep), which clears the cache at entry; publish_intern_entry still refuses publication throughout every open HeapChange. INTERN_TABLE still has exactly two production writers (publish_intern_entry, discard_weak_interns) and holds no strong root. Re-audited c959411b61: static_key_atom delegates to property_atom_from_bytes, which probes ATOMS and mints into ATOMS on a miss. Weak intern publication still checks heap_change_open, and discard_weak_interns still clears entries before collection or string reallocation. The host program-name bit belongs to ATOMS, whose existing scanner visits it. INTERN_TABLE still holds only weak reuse slots cleared before collection. Re-audited 2026-12-10 against intern.rs since 72691f3097 and gc/malloc.rs since c9a964acf6; heap_generation.rs and concat.rs are unchanged. The intern.rs diff touches only the ATOMS table (AtomTable's probe view moves into a boxed ProbeView born with the table, the table is born holding the program's image names via the new intern_birth module, property atoms are minted old, scan_property_atoms skips young-scoped passes, the seed helpers move out) and rustfmt wrapping; it adds or removes no line naming INTERN_TABLE, publish_intern_entry, discard_weak_interns or with_intern_table. INTERN_TABLE is still written in production only by publish_intern_entry, which returns while heap_change_open(), and discard_weak_interns, a full clear called from HeapChange::begin for every kind except Realloc and from gc_realloc (malloc.rs:712) and the host reallocation (gc/external.rs:356) before a GC_TYPE_STRING cell can move; the remaining writer, test_evict_interned, is cfg(test). malloc.rs changes only rustfmt wrapping and the birth hook rename (gc_note_black_birth to gc_note_cycle_birth), neither of which publishes or reads an intern entry. Every freeing or moving site in the crate still opens a HeapChange (copying.rs:1162, arena/promote.rs:319, arena/reset.rs:14, arena/from_space.rs:332, old_free.rs:736, oldgen.rs:1387, leaf_service.rs:184, cycle/atomic_finalize.rs:307, external.rs:600), so the weak cache is still cleared before any address it holds can change. Re-audited 2026-12-10 against the mark-window change: hide_weak_names, called from satb_arm and satb_disarm, adds a third caller of discard_weak_interns, when this agent's full cycle starts marking. A collector step does not open a HeapChange before its sweep, so an entry published before the snapshot could otherwise hand out a string the cycle has not marked. An entry published during the mark names a string that was strong at that moment: reachable at the snapshot, born since, or shaded by AtomTable::lookup_hidden. No writer was added; the rest of the diff changes what ATOMS lookups read. Re-audited 2026-12-11 against f6827e8bfc..1dce0c4ef5 (8bec27a74c, then rustfmt): INTERN_TABLE becomes a zeroed_cache::PrefixPages whose live width doubles as it fills. Its writers are still exactly two: publish_intern_entry, which returns while heap_change_open() and otherwise stores the entry and, on a fill past half the live width, grows in place (grow copies the live prefix into a native Vec, zeroes it, and publish's refile closure writes each old entry back under the doubled width: the same weak hash/address pairs, no new address and no GC allocation); and discard_weak_interns, now PrefixPages::clear, which zeroes the whole live prefix (no slot at or above the live width is ever written, which intern_prefix_grows_and_nothing_lives_above_the_width asserts). concat.rs and the lookups only read, through intern_slot(hash). HeapChange ordering, the clear before string realloc, and the cache's weakness are unchanged.",
       "sources": {
-        "crates/perry-runtime/src/string/intern.rs": "588112f86bd70cd801580bdc3c563ed35055634fa95c2d70aed061529587bb62",
+        "crates/perry-runtime/src/string/intern.rs": "cfc0e078adf4c1ebc620017e3af77de4027fae59f06c9707f0ef2c36aa7f17b5",
         "crates/perry-runtime/src/gc/heap_generation.rs": "8344c9995c62342714b40a947dd20338a56fcd1cb8f031356e865b9121d6ee2f",
-        "crates/perry-runtime/src/string/concat.rs": "209ab4e7642b37f2d8b0d9aa9af2402f142479be7eb929367b9eef4f1f4eca43",
+        "crates/perry-runtime/src/string/concat.rs": "3d6e3f2527599031208a63b595c2fb5b7ca817168571b49fc9321a9e1f94acdc",
         "crates/perry-runtime/src/gc/malloc.rs": "bb2e68b3d3723eb32778a4595a496e7964d707082f3c1ee8b3fde89801a4a4ba"
       }
     },
@@ -3204,6 +3204,204 @@
       "name": "TIMERS_PHASE_RAN",
       "verdict": "not_a_gc_pointer",
       "why": "0ff4f7bd04: per-thread Cell<bool> set when the loop first enters a timers phase and read by timers_phase_has_run (phases.rs:51-67). A flag."
+    },
+    {
+      "file": "crates/perry-runtime/src/arena/allocators.rs",
+      "name": "YOUNG_LARGE_BIRTH_COLOUR_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/arena/walk.rs",
+      "name": "YOUNG_CLEAN_END_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/barrier/mod.rs",
+      "name": "CYCLE_OLD_BIT_BIRTH_BYTES",
+      "verdict": "not_a_gc_pointer",
+      "why": "Cell<usize> byte count (R-BASELINE-MARKED): old bytes born below TAMS since the open full's snapshot, added by note_cycle_old_bit_birth_bytes and the barrier's header-size sum, taken with replace(0) at the full's publish. A size, never an address."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/cycle.rs",
+      "name": "YOUNG_JUDGED_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/cycle.rs",
+      "name": "RS_ONE_STEP_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/cycle.rs",
+      "name": "BASELINE_OCCUPANCY_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/cycle_malloc_trim.rs",
+      "name": "TEST_PARK_PURGE_OWED_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/minor_in_cycle.rs",
+      "name": "YOUNG_LIFT_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/minor_in_cycle.rs",
+      "name": "RECOLOUR_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/minor_in_cycle.rs",
+      "name": "MINORS_IN_CYCLE",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<u64> fixture counter that stores only a count for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/old_free.rs",
+      "name": "FORGOTTEN_UNCOUNTED_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy.rs",
+      "name": "ASSIST_IN_COLLECTOR_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "FULL_BYTES_PER_WORK_UNIT",
+      "verdict": "not_a_gc_pointer",
+      "why": "Cell<usize> pacing ratio (R-PACE-OLD D2): old bytes per work unit of the last completed old-reclaim full, set to (opened_old_bytes / mark_done).max(1) and read by the assist pacer. A ratio, never an address."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "ASSIST_QUANTUM_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "MAX_ASSIST_UNITS",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<usize> fixture counter that stores only a count for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "SAFEPOINT_BLOCK_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PACE_SLICE_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PACE_OLD_ONLY_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PACE_PROPORTIONAL_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "GOAL_FROM_BAND_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PARK_AT_THRESHOLD_SYNC_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "SWEEP_TERM_AT_BUILD_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "SWEEP_TERM_PENDING",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "TRIG_OPEN_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "ONE_LIMIT_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "LIMIT_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "LIMIT_ASKED_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "AT_THRESHOLD_SYNC_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PROMOTION_UNCOUNTED_SABOTAGED",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<bool> one-shot sabotage switch that stores only true/false for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "DRAIN_OLD_AFTER",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<usize> fixture counter that stores only a count for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "PACED_UNITS",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<usize> fixture counter that stores only a count for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/policy/budgeted.rs",
+      "name": "LIMIT_DRAINS",
+      "verdict": "test_only",
+      "why": "#[cfg(test)] std::cell::Cell<u64> fixture counter that stores only a count for the TRIGFULL1 budgeted-full fixtures; absent from shipped binaries."
+    },
+    {
+      "file": "crates/perry-runtime/src/gc/telemetry.rs",
+      "name": "FULL_ASSISTS",
+      "verdict": "not_a_gc_pointer",
+      "why": "Cell<usize> telemetry count: the assists the finishing budgeted full took, for its gc-log done line; usize::MAX when none is finishing. A count, never an address."
     }
   ],
   "_FRONTIER_README": "Identity-pinned debt ratchet over new perry-ui* candidates and otherwise-unclassified core raw/Perry TLS declarations (see the census docstring, “The identity-pinned frontier”). A new uncovered holder fails until it is scanned, receives a researched holders verdict, or is deliberately pinned as debt. Moving a researched false positive to holders graduates it from this list. A fixed or classified holder makes its old frontier pin stale, so the receipt must be deleted.",
