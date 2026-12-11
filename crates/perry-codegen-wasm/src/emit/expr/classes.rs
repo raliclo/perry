@@ -31,6 +31,7 @@ impl<'a> FuncEmitCtx<'a> {
                 captures,
                 mutable_captures,
                 captures_this,
+                captures_new_target,
                 is_arrow,
                 ..
             } => {
@@ -57,6 +58,7 @@ impl<'a> FuncEmitCtx<'a> {
                     let local_map = self.local_map;
                     let cap_locals = captures
                         .iter()
+                        .chain(new_target_capture(*captures_new_target))
                         .chain(mutable_captures.iter())
                         .map(|id| local_map.get(id).copied());
                     // In a static method, `this` is the class it read on entry.
@@ -406,6 +408,8 @@ impl<'a> FuncEmitCtx<'a> {
                             func.instruction(&Instruction::Drop);
                         }
                     }
+                    let class_value = Expr::ClassRef(class_name.clone());
+                    self.emit_pass_new_target(func, class_name, &class_value);
                     self.emit_wasm_call(func, ctor_idx);
                 }
                 // If no compiled constructor, just leave the instance handle on stack
@@ -448,6 +452,15 @@ impl<'a> FuncEmitCtx<'a> {
             Expr::This => {
                 func.instruction(&Instruction::LocalGet(self.this_local.unwrap_or(0)));
             }
+            Expr::NewTarget => match self.local_map.get(&NEW_TARGET_LOCAL) {
+                Some(&local) => {
+                    func.instruction(&Instruction::LocalGet(local));
+                }
+                None => {
+                    func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
+                }
+            },
+
             Expr::SuperCall(args, _) => {
                 // Call parent constructor: super(args)
                 // this is local 0 in the current constructor
@@ -497,6 +510,7 @@ impl<'a> FuncEmitCtx<'a> {
                                     func.instruction(&Instruction::Drop);
                                 }
                             }
+                            self.emit_pass_new_target(func, parent_name, &Expr::NewTarget);
                             self.emit_wasm_call(func, ctor_idx);
                             func.instruction(&Instruction::Drop); // parent ctor returns this, discard
                             called = true;
@@ -592,6 +606,7 @@ impl<'a> FuncEmitCtx<'a> {
                     self.emit_store_arg(func, 1, &Expr::Number(slot));
                     self.emit_store_arg(func, 2, &ctor_args);
                     self.emit_store_arg(func, 3, &caps);
+                    self.emit_pass_new_target(func, parent_name, &Expr::NewTarget);
                     self.emit_memcall(func, "super_call_spread", 4);
                     func.instruction(&Instruction::Drop);
                 } else if self.extends_builtin_error(&current_class) {
@@ -954,6 +969,19 @@ impl<'a> FuncEmitCtx<'a> {
 
     pub(in crate::emit) fn class_ctor_slot(&self, class_name: &str) -> f64 {
         self.emitter.class_ctor_slot(class_name)
+    }
+
+    /// Hands `value` as `new.target` to `class_name`'s compiled constructor, which is
+    /// the next one called, if it takes one.
+    fn emit_pass_new_target(&mut self, func: &mut Function, class_name: &str, value: &Expr) {
+        if !self.emitter.new_target_ctor_classes.contains(class_name) {
+            return;
+        }
+        let slot = self.class_ctor_slot(class_name);
+        self.emit_frame_begin(func, 2);
+        self.emit_store_arg(func, 0, value);
+        self.emit_store_const(func, 1, slot);
+        self.emit_memcall_void(func, "new_target_set", 2);
     }
 
     /// The receiver a class-environment node resolves its evaluation from: `this`

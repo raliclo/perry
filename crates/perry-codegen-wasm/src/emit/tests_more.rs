@@ -1661,3 +1661,6 @@ mod inline_ops;
 
 #[path = "runtime_value_tests.rs"]
 mod runtime_value;
+
+#[path = "new_target_tests.rs"]
+mod new_target;
