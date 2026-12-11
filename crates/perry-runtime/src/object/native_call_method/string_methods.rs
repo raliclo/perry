@@ -15,7 +15,7 @@ pub(super) unsafe fn dispatch_string(
     let raw_bits = object.to_bits();
     let refreshed_args = || crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(arg_handles);
     let _ = (root_scope, object_handle, &refreshed_args, raw_bits, jsval);
-    let _ = (method_name_ptr, method_name_len);
+    let _ = (method_name_ptr, method_name_len, args_ptr);
     // Issue #514 followup: string method dispatch on any-typed receivers.
     // When `(s: any).at(-1)` / `.slice(1)` / etc. lower through the
     // dispatch tower and `s` actually holds a string, we need to route
@@ -151,19 +151,28 @@ pub(super) unsafe fn dispatch_string(
                     return Some(f64::from_bits(JSValue::string_ptr(exported).bits()));
                 }
                 "equals" if crate::buffer::asymmetric_key_meta(s_ptr as usize).is_some() => {
-                    if args_len == 0 || args_ptr.is_null() {
-                        return Some(f64::from_bits(JSValue::bool(false).bits()));
-                    }
-                    let other = unsafe { *args_ptr };
+                    // KeyObject.prototype.equals (#16347): another asymmetric
+                    // key compares by its stored form, a secret key (another
+                    // KeyObject type) is `false`, and a non-KeyObject throws
+                    // ERR_INVALID_ARG_TYPE, as the secret-key arm does (#16342).
+                    let other = arg_at(0).unwrap_or(f64::from_bits(crate::value::TAG_UNDEFINED));
                     let other_ptr = crate::value::js_get_string_pointer_unified(other)
                         as *const crate::StringHeader;
-                    if other_ptr.is_null()
-                        || crate::buffer::asymmetric_key_meta(other_ptr as usize).is_none()
+                    if !other_ptr.is_null()
+                        && crate::buffer::asymmetric_key_meta(other_ptr as usize).is_some()
                     {
-                        return Some(f64::from_bits(JSValue::bool(false).bits()));
+                        let eq = crate::string::js_string_equals(receiver_string(), other_ptr) != 0;
+                        return Some(f64::from_bits(JSValue::bool(eq).bits()));
                     }
-                    let eq = crate::string::js_string_equals(s_ptr, other_ptr) != 0;
-                    return Some(f64::from_bits(JSValue::bool(eq).bits()));
+                    let other_addr = crate::value::addr_class::object_ref_addr(other);
+                    if other_addr == 0 || !crate::buffer::is_secret_key(other_addr) {
+                        crate::validators::throw_invalid_arg_type(
+                            "otherKeyObject",
+                            "an instance of KeyObject",
+                            other,
+                        );
+                    }
+                    return Some(f64::from_bits(JSValue::bool(false).bits()));
                 }
                 "at" => {
                     // ToIntegerOrInfinity(pos) can run user `valueOf` and move the
