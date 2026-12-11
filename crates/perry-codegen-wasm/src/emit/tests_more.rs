@@ -281,6 +281,62 @@ toggle._inp.dispatch("click");
     );
 }
 
+// `WebView({...})` and the `webview*` functions drive an `<iframe>`: a load outside
+// `allowedDomains`, or one `onShouldNavigate` refuses, blanks the frame without
+// reaching `onLoaded`, and the blank page's own load is not a navigation.
+#[test]
+fn webview_options_and_functions_drive_an_iframe() {
+    let dom = format!(
+        "{WIDGET_DOM}{}",
+        r#"
+const createElement = document.createElement;
+document.createElement = tag => {
+  const el = createElement(tag);
+  if (tag === "iframe") el.contentWindow = {
+    location: { get href() { return el.src; } },
+    history: { length: 2, back() { console.log("history back"); }, forward() {} },
+    eval: js => "ran " + js,
+  };
+  return el;
+};
+"#
+    );
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+import { WebView, webviewLoadUrl, webviewCanGoBack, webviewGoBack, webviewEvaluateJs } from "perry/ui";
+const wv = WebView({
+  url: "https://a.test/start",
+  allowedDomains: ["a.test"],
+  width: 320,
+  onShouldNavigate: (url: string) => { console.log("should " + url); return !url.endsWith("/stop"); },
+  onLoaded: (url: string) => { console.log("loaded " + url); },
+  onError: (code: number, message: string) => { console.log("error " + code + " " + message); },
+});
+webviewLoadUrl(wv, "https://sub.a.test/next");
+console.log("canGoBack " + webviewCanGoBack(wv));
+webviewGoBack(wv);
+webviewEvaluateJs(wv, "1+1", (result: string) => { console.log("eval " + result); });
+"#,
+            &dom,
+            r#"
+const f = [...uiHandles.values()].find(e => e.tagName === "IFRAME");
+console.log(f.src + " " + f.style.width);
+f.dispatch("load");
+f.src = "https://evil.test/"; f.dispatch("load"); console.log("outside " + f.src);
+f.dispatch("load");
+f.src = "https://a.test/stop"; f.dispatch("load"); console.log("refused " + f.src);
+f.dispatch("error");
+"#
+        ),
+        concat!(
+            "canGoBack 1\nhistory back\neval ran 1+1\nhttps://sub.a.test/next 320px\n",
+            "should https://sub.a.test/next\nloaded https://sub.a.test/next\noutside about:blank\n",
+            "should https://a.test/stop\nrefused about:blank\nerror 0 iframe load error"
+        )
+    );
+}
+
 // `Label(text, field)` is a `<label for>` naming the field's id, or the input inside a
 // composite widget such as a Toggle; `widgetSetAccessibilityLabel` sets that control's `aria-label`.
 #[test]
