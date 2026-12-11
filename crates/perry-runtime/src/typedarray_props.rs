@@ -1163,10 +1163,13 @@ pub(crate) unsafe fn typed_array_prototype_chain_has(owner: usize, name: &str) -
     false
 }
 
-/// The element kind for a TypedArray owner address (`None` for the
-/// `BufferHeader`-backed `Uint8Array` representation).
+/// The element kind for a TypedArray owner address. A Node `Buffer` misses the
+/// kind lookup but is a `Uint8Array`, whose prototype its chain runs through.
 fn typed_array_owner_kind_id(owner: usize) -> Option<u8> {
-    lookup_typed_array_kind(owner)
+    match typed_array_owner_kind(owner)? {
+        TypedArrayOwnerKind::TypedArray => lookup_typed_array_kind(owner),
+        TypedArrayOwnerKind::Uint8ArrayBuffer => Some(crate::typedarray_hook_slots::KIND_UINT8),
+    }
 }
 
 /// Classify a string key against a typed array's CanonicalNumericIndexString
