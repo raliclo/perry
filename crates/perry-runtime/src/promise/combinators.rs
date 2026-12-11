@@ -510,15 +510,6 @@ pub(super) fn combinator_items(value: f64, step_protocol: bool) -> Result<Combin
     Err(not_iterable_error_value(value))
 }
 
-pub(super) fn combinator_iterable_to_array_caught(
-    value: f64,
-) -> Result<*mut crate::array::ArrayHeader, f64> {
-    match combinator_items_caught(value, false)? {
-        CombinatorItems::Listed(arr) => Ok(arr),
-        CombinatorItems::Stepped => unreachable!("a drain lists every iterable"),
-    }
-}
-
 /// [`combinator_items`], with a throw from the iterable's own code (an
 /// `[Symbol.iterator]` getter, a drained iterator) returned as `Err`.
 pub(super) fn combinator_items_caught(
