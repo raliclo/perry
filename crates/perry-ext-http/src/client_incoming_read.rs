@@ -51,8 +51,13 @@ fn bool_value(value: bool) -> f64 {
     f64::from_bits(if value { TAG_TRUE } else { TAG_FALSE })
 }
 
-fn self_value(handle: Handle) -> f64 {
+pub(crate) fn self_value(handle: Handle) -> f64 {
     f64::from_bits(perry_ffi::JsValue::from_object_ptr(handle as usize as *mut u8).bits())
+}
+
+/// `this` for a listener of `handle`: the response itself, as in Node's `emit`.
+pub(crate) fn this_value(handle: Handle) -> perry_ffi::JsThis {
+    perry_ffi::JsThis::from_f64(self_value(handle))
 }
 
 fn has_listener(im: &IncomingMessageHandle, event: &str) -> bool {
@@ -206,10 +211,11 @@ pub(crate) unsafe fn deliver_to_consumers(incoming: Handle, bytes: &[u8], end: b
             return;
         };
         let arg = scope.root_nanbox(arg);
+        let this = this_value(incoming);
         for cb in data_listeners {
             if cb.get() != 0 {
                 let closure = JsClosure::from_raw(cb.get() as *const RawClosureHeader);
-                let _ = closure.call1(perry_ffi::JsThis::UNDEFINED, arg.get());
+                let _ = closure.call1(this, arg.get());
             }
         }
         for dest in pipes {
@@ -501,10 +507,10 @@ pub(crate) fn unpipe(handle: Handle, dest: Option<f64>) -> f64 {
     self_value(handle)
 }
 
-/// `res.emit(event, ...args)`: call `event`'s listeners with `args`; a
-/// `'data'` emit also writes `args[0]` to every pipe destination, which Node
-/// reaches through the `'data'` listener `pipe` installs. Returns whether any
-/// listener or destination received it.
+/// `res.emit(event, ...args)`: call `event`'s listeners with `args` and
+/// `this` = `res`; a `'data'` emit also writes `args[0]` to every pipe
+/// destination, which Node reaches through the `'data'` listener `pipe`
+/// installs. Returns whether any listener or destination received it.
 pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
     unsafe {
         let Some((listeners, pipes)) = get_handle_mut::<IncomingMessageHandle>(handle).map(|im| {
@@ -527,6 +533,7 @@ pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
             .iter()
             .map(|value| scope.root_nanbox(*value))
             .collect::<Vec<_>>();
+        let this = this_value(handle);
         let mut delivered = false;
         for callback in listeners {
             if callback.get() == 0 {
@@ -535,7 +542,7 @@ pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
             delivered = true;
             let values = args.iter().map(|arg| arg.get()).collect::<Vec<_>>();
             let closure = JsClosure::from_raw(callback.get() as *const RawClosureHeader);
-            let _ = closure.call_slice(perry_ffi::JsThis::UNDEFINED, &values);
+            let _ = closure.call_slice(this, &values);
         }
         let chunk = args
             .first()

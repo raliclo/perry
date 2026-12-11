@@ -525,14 +525,71 @@ mod tests {
         perry_ffi::drop_handle(handle);
     }
 
+    fn string(value: &str) -> f64 {
+        f64::from_bits(
+            perry_ffi::JsValue::from_string_ptr(crate::alloc_string(value).as_raw()).bits(),
+        )
+    }
+
+    fn response_value(handle: i64) -> u64 {
+        perry_ffi::JsValue::from_object_ptr(handle as usize as *mut u8).bits()
+    }
+
+    thread_local! {
+        static SEEN_THIS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    extern "C" fn record_this(
+        _: *const perry_ffi::RawClosureHeader,
+        this: perry_ffi::JsThis,
+    ) -> f64 {
+        SEEN_THIS.with(|seen| seen.set(this.bits()));
+        f64::from_bits(TAG_UNDEFINED)
+    }
+
+    fn this_recorder() -> i64 {
+        perry_ffi::alloc_closure(perry_ffi::js_function_info!(record_this, 0), 0) as i64
+    }
+
+    fn seen_this() -> u64 {
+        SEEN_THIS.with(|seen| seen.replace(0))
+    }
+
     #[test]
     fn emit_without_listeners_reports_false() {
         perry_ffi::initialize_runtime_fixture();
         let handle = incoming_message();
         let roots = perry_ffi::TransientRootScope::enter();
-        let event = roots.root_addr(crate::alloc_string("custom").as_raw() as i64);
-        let event = f64::from_bits(0x7FFF_0000_0000_0000 | (event.get() as u64 & PTR_MASK));
-        assert_eq!(call(handle, "emit", &[event]).unwrap().to_bits(), TAG_FALSE);
+        let event = roots.root_nanbox(string("custom"));
+        assert_eq!(
+            call(handle, "emit", &[event.get()]).unwrap().to_bits(),
+            TAG_FALSE
+        );
+        perry_ffi::drop_handle(handle);
+    }
+
+    #[test]
+    fn listeners_run_with_this_set_to_the_response() {
+        perry_ffi::initialize_runtime_fixture();
+        let handle = incoming_message();
+        let roots = perry_ffi::TransientRootScope::enter();
+        let listener = roots.root_addr(this_recorder());
+        with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+            im.listeners.insert("x".to_string(), vec![listener.get()]);
+            im.listeners
+                .insert("data".to_string(), vec![listener.get()]);
+        });
+        seen_this();
+
+        unsafe { crate::client_events::fire_incoming_event(handle, "x", None) };
+        assert_eq!(seen_this(), response_value(handle), "a native event");
+
+        let event = roots.root_nanbox(string("x"));
+        call(handle, "emit", &[event.get()]).unwrap();
+        assert_eq!(seen_this(), response_value(handle), "res.emit");
+
+        unsafe { crate::client_incoming_read::deliver_to_consumers(handle, b"chunk", false) };
+        assert_eq!(seen_this(), response_value(handle), "a 'data' chunk");
         perry_ffi::drop_handle(handle);
     }
 }

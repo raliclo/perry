@@ -176,15 +176,16 @@ pub(crate) unsafe fn fire_incoming_event(incoming: Handle, event: &str, arg: Opt
         let scope = perry_ffi::TransientRootScope::enter();
         let listeners = scope.root_addrs(&listeners);
         let arg = arg.map(|value| scope.root_nanbox(value));
+        let this = crate::client_incoming_read::this_value(incoming);
         for callback in listeners {
             if callback.get() == 0 {
                 continue;
             }
             let closure = JsClosure::from_raw(callback.get() as *const RawClosureHeader);
             if let Some(value) = &arg {
-                let _ = closure.call1(perry_ffi::JsThis::UNDEFINED, value.get());
+                let _ = closure.call1(this, value.get());
             } else {
-                let _ = closure.call0(perry_ffi::JsThis::UNDEFINED);
+                let _ = closure.call0(this);
             }
         }
     }
