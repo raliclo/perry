@@ -68,3 +68,19 @@ fn a_generic_call_under_an_unlisted_variant_targets_its_specialization() {
     assert_eq!(callees.len(), 1, "{callees:?}");
     assert_ne!(callees[0], generic, "the call still targets generic `id`");
 }
+
+#[test]
+fn a_forward_call_under_an_unlisted_variant_is_padded() {
+    let module = monomorphized(
+        "function f(): number { return Math.sin(g(1)); }
+        function g(a: number, b?: number): number { return a; }",
+    );
+    let arg_counts: Vec<usize> = calls(&function(&module, "f").body)
+        .into_iter()
+        .map(|call| match call {
+            Expr::Call { args, .. } => args.len(),
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(arg_counts, vec![2]);
+}
