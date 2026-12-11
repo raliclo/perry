@@ -73,8 +73,6 @@ pub(crate) mod sealed_buffers;
 pub mod segview;
 #[cfg(test)]
 mod segview_tests;
-#[cfg(test)]
-mod walker_coverage_tests;
 mod shadow_slots;
 pub(crate) mod spec_abi_sites;
 mod straight_line_stores;
@@ -82,6 +80,8 @@ pub(crate) mod suffix_strings;
 mod this_as_value;
 pub(crate) mod typed_locals;
 mod uppercase_strings;
+#[cfg(test)]
+mod walker_coverage_tests;
 
 // Public re-exports for the visible API.
 pub use cjs_scaffolding::{
