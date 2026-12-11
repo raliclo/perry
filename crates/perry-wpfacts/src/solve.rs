@@ -1168,6 +1168,10 @@ impl Model {
         };
         let rule0 = self.stop_top.as_mut().map(|s| s.enter_rule(n, c, ci));
         self.with_s(|m| m.apply(n, &c, &toks, prim));
+        #[cfg(test)]
+        if let Some(hook) = self.replay_hook {
+            hook(self, n, c);
+        }
         if let (Some(r0), Some(s)) = (rule0, self.stop_top.as_mut()) {
             s.leave_rule(r0);
         }
