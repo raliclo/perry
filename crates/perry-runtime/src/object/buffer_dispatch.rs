@@ -471,6 +471,31 @@ unsafe fn secret_key_jwk_object(buf_ptr: *mut crate::buffer::BufferHeader) -> f6
     f64::from_bits(JSValue::pointer(obj as *mut u8).bits())
 }
 
+/// `KeyObject.prototype.equals(otherKeyObject)` for a secret-key receiver
+/// (#16342). A secret KeyObject is buffer-backed, so its `equals` reaches
+/// [`dispatch_builtin_buffer_method`], but it is not `Buffer.prototype.equals`:
+/// another secret key compares by its bytes, a KeyObject of another type
+/// (string-backed asymmetric key) is `false`, and only a non-KeyObject throws.
+unsafe fn secret_key_equals(buf_ptr: *mut crate::buffer::BufferHeader, other: f64) -> f64 {
+    let other_addr = crate::value::addr_class::object_ref_addr(other);
+    let eq = if other_addr != 0 && crate::buffer::is_secret_key(other_addr) {
+        crate::buffer::js_buffer_equals(buf_ptr, other_addr as *const _) != 0
+    } else {
+        let v = JSValue::from_bits(other.to_bits());
+        if !(v.is_string()
+            && crate::buffer::asymmetric_key_meta(v.as_string_ptr() as usize).is_some())
+        {
+            crate::validators::throw_invalid_arg_type(
+                "otherKeyObject",
+                "an instance of KeyObject",
+                other,
+            );
+        }
+        false
+    };
+    f64::from_bits(JSValue::bool(eq).bits())
+}
+
 unsafe fn js_string_from_value(bits: f64) -> Option<String> {
     // Heap or inline SSO string (#11519).
     crate::string::with_string_value_bytes(bits, |bytes| {
@@ -1191,6 +1216,12 @@ pub(crate) unsafe fn dispatch_builtin_buffer_method(
             let result = crate::buffer::js_buffer_fill_value_range(buf_ptr, value, start, end, enc);
             f64::from_bits(JSValue::pointer(result as *mut u8).bits())
         }
+        "equals" if crate::buffer::is_secret_key(addr) => secret_key_equals(
+            buf_ptr,
+            args.first()
+                .copied()
+                .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED)),
+        ),
         "equals" => {
             validate_buffer_target(
                 args.first()
