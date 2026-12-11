@@ -154,7 +154,7 @@ crate::realm_decl! { "node:path.matchesGlob", effects = { stores(fresh); returns
 /// `path.matchesGlob(path, pattern)` over NaN-boxed operands.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_path_matches_glob_value(path: f64, pattern: f64) -> i32 {
-    with_matches_glob_headers(path, pattern, super::js_path_matches_glob)
+    with_matches_glob_headers(path, pattern, |p, q| super::js_path_matches_glob(p, q))
 }
 
 /// Keepalive anchor — see [`KEEP_PATH_ARG_HEADER`].
@@ -165,7 +165,9 @@ static KEEP_PATH_MATCHES_GLOB_VALUE: extern "C" fn(f64, f64) -> i32 = js_path_ma
 /// `path.win32.matchesGlob(path, pattern)` over NaN-boxed operands.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_path_win32_matches_glob_value(path: f64, pattern: f64) -> i32 {
-    with_matches_glob_headers(path, pattern, super::js_path_win32_matches_glob)
+    with_matches_glob_headers(path, pattern, |p, q| {
+        super::js_path_win32_matches_glob(p, q)
+    })
 }
 
 /// Keepalive anchor — see [`KEEP_PATH_ARG_HEADER`].
