@@ -257,3 +257,35 @@ console.log([...custom].join(",") + " " + first + " " + closed);
         "1,2 3 12\n1,2,3 1 1"
     );
 }
+
+// `Array.from` iterates an object literal whose `[Symbol.iterator]` is a method, with
+// and without a map function; a map function that throws closes the iterator (#15116).
+#[test]
+fn object_literal_symbol_iterator_array_from() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const gen = { *[Symbol.iterator]() { yield 1; yield 2; } };
+let closed = 0;
+const custom = {
+  [Symbol.iterator]() {
+    let i = 0;
+    return {
+      next() { return i < 3 ? { value: ++i, done: false } : { value: undefined, done: true }; },
+      return() { closed += 1; return { value: undefined, done: true }; },
+    };
+  }
+};
+const doubled = Array.from(custom, (v, i) => v * 10 + i);
+let caught = "";
+try {
+  Array.from(custom, (v) => { if (v === 2) throw new Error("stop"); return v; });
+} catch (e) {
+  caught = (e as Error).message;
+}
+console.log(Array.from(gen).join(",") + " " + Array.from(custom).join(",") + " " + doubled.join(",") + " " + caught + " " + closed);
+"#
+        ),
+        "1,2 1,2,3 10,21,32 stop 1"
+    );
+}

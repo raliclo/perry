@@ -2286,6 +2286,28 @@ function __iteratorStep(iter, next, read) {
   __iteratorStepValue = !done && read !== false ? result.value : undefined;
   return done;
 }
+// A value whose `[Symbol.iterator]` is a Perry closure, as a host iterable that drives
+// it through the program's `next` and `return`; any other value is returned as is.
+function __hostIterable(v) {
+  const iterate = v?.[Symbol.iterator];
+  if (typeof iterate === "function" || __typeOf(iterate) !== "function") return v;
+  return {
+    [Symbol.iterator]() {
+      const it = __invokeCallable(iterate, v, []);
+      const next = it.next;
+      return {
+        next() {
+          const done = __iteratorStep(it, next, true);
+          return { value: __iteratorStepValue, done };
+        },
+        return() {
+          __iteratorClose(it);
+          return { value: undefined, done: true };
+        },
+      };
+    },
+  };
+}
 function __iterableToArray(v) {
   if (Array.isArray(v)) return v;
   const iterate = v?.[Symbol.iterator];
@@ -2732,18 +2754,19 @@ const __memDispatch = {
   array_reverse: (arr) => { if (__arrayOrTyped(arr)) arr.reverse(); return arr; },
   array_flat: (arr) => Array.isArray(arr) ? arr.flat() : [],
   array_is_array: (val) => Array.isArray(val) ? 1 : 0,
-  array_from: (val) => Array.from(val),
+  array_from: (val) => Array.from(__hostIterable(val)),
   // `Array.from(value, mapFn, thisArg)`: mapFn receives (element, index), with `this`
   // bound to thisArg. An undefined mapFn maps nothing; any other value that is not
   // callable is a TypeError before `value` is read. An exception mapFn left pending is
   // thrown here, so the host stops and closes the iterator.
   array_from_mapped: (val, fn, thisArg) => {
-    if (fn === undefined) return Array.from(val);
+    if (fn === undefined) return Array.from(__hostIterable(val));
     if (__typeOf(fn) !== 'function') {
       const what = fn === null ? 'object null' : typeof fn === 'string' ? `string "${fn}"`
         : ['object', 'bigint', 'symbol'].includes(typeof fn) ? typeof fn : `${typeof fn} ${fn}`;
       throw new TypeError(`${what} is not a function`);
     }
+    val = __hostIterable(val);
     return Array.from(val, (v, i) => {
       const mapped = __memDispatch.reflect_apply(fn, thisArg, [v, i]);
       __memDispatch.propagate_exception(true);
