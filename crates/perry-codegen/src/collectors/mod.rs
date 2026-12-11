@@ -73,6 +73,8 @@ pub(crate) mod sealed_buffers;
 pub mod segview;
 #[cfg(test)]
 mod segview_tests;
+#[cfg(test)]
+mod walker_coverage_tests;
 mod shadow_slots;
 pub(crate) mod spec_abi_sites;
 mod straight_line_stores;
