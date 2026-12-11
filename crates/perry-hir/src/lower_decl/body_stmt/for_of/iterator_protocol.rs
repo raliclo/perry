@@ -195,6 +195,15 @@ pub(super) fn lower_iterator_protocol_for_of(
             });
         }
 
+        let pat_head_binding = if matches!(&for_of_stmt.left, ast::ForHead::Pat(_)) {
+            Some(crate::lower::predefine_for_head(
+                ctx,
+                &for_of_stmt.left,
+                Type::Any,
+            )?)
+        } else {
+            None
+        };
         let binding_pat: Option<&ast::Pat> =
             if let ast::ForHead::VarDecl(var_decl) = &for_of_stmt.left {
                 var_decl.decls.first().map(|d| &d.name)
@@ -211,7 +220,8 @@ pub(super) fn lower_iterator_protocol_for_of(
         } else {
             Expr::LocalGet(result_id)
         };
-        let guard_binding = binding_pat.is_some_and(|p| !matches!(p, ast::Pat::Ident(_)));
+        let guard_binding = pat_head_binding.is_some()
+            || binding_pat.is_some_and(|p| !matches!(p, ast::Pat::Ident(_)));
         let value_id = ctx.fresh_local();
         ctx.locals
             .push((format!("__gen_value_{value_id}"), value_id, Type::Any));
@@ -231,44 +241,50 @@ pub(super) fn lower_iterator_protocol_for_of(
         };
 
         let mut body_stmts: Vec<Stmt> = Vec::new();
-        match binding_pat {
-            Some(ast::Pat::Ident(ident)) => {
-                let name = ident.id.sym.to_string();
-                let id = ctx.define_local(name.clone(), Type::Any);
-                body_stmts.push(Stmt::Let {
-                    lexical: false,
-                    byte_offset: stmt.span().lo.0,
-                    id,
-                    name,
-                    ty: Type::Any,
-                    mutable: false,
-                    init: Some(value_expr),
-                });
-            }
-            Some(pat) => {
-                let mut var_ids = Vec::new();
-                collect_for_of_pattern_leaves(ctx, pat, &mut var_ids);
-                let mut var_idx = 0usize;
-                emit_for_of_pattern_binding(
-                    ctx,
-                    pat,
-                    value_expr,
-                    &var_ids,
-                    &mut var_idx,
-                    &mut body_stmts,
-                )?;
-            }
-            None => {
-                let item_id = ctx.define_local("__gen_item".to_string(), Type::Any);
-                body_stmts.push(Stmt::Let {
-                    lexical: false,
-                    byte_offset: stmt.span().lo.0,
-                    id: item_id,
-                    name: "__gen_item".to_string(),
-                    ty: Type::Any,
-                    mutable: false,
-                    init: Some(value_expr),
-                });
+        if let Some(binding) = pat_head_binding.as_ref() {
+            body_stmts.extend(crate::lower::for_await_head_binding_stmts(
+                ctx, binding, value_expr,
+            )?);
+        } else {
+            match binding_pat {
+                Some(ast::Pat::Ident(ident)) => {
+                    let name = ident.id.sym.to_string();
+                    let id = ctx.define_local(name.clone(), Type::Any);
+                    body_stmts.push(Stmt::Let {
+                        lexical: false,
+                        byte_offset: stmt.span().lo.0,
+                        id,
+                        name,
+                        ty: Type::Any,
+                        mutable: false,
+                        init: Some(value_expr),
+                    });
+                }
+                Some(pat) => {
+                    let mut var_ids = Vec::new();
+                    collect_for_of_pattern_leaves(ctx, pat, &mut var_ids);
+                    let mut var_idx = 0usize;
+                    emit_for_of_pattern_binding(
+                        ctx,
+                        pat,
+                        value_expr,
+                        &var_ids,
+                        &mut var_idx,
+                        &mut body_stmts,
+                    )?;
+                }
+                None => {
+                    let item_id = ctx.define_local("__gen_item".to_string(), Type::Any);
+                    body_stmts.push(Stmt::Let {
+                        lexical: false,
+                        byte_offset: stmt.span().lo.0,
+                        id: item_id,
+                        name: "__gen_item".to_string(),
+                        ty: Type::Any,
+                        mutable: false,
+                        init: Some(value_expr),
+                    });
+                }
             }
         }
         let user_body = lower_body_stmt(ctx, &for_of_stmt.body)?;
