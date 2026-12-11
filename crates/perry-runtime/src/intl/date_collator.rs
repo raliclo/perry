@@ -14,9 +14,15 @@ mod icu;
 use icu::{
     icu_component_parts, icu_components, icu_numeric_time_parts, icu_style, icu_style_parts,
 };
+#[cfg(all(test, feature = "intl-datetime"))]
+mod calendar_option_tests;
 mod icu_full;
 #[cfg(all(test, feature = "intl-datetime"))]
 mod locale_time_tests;
+#[cfg(all(test, feature = "intl-datetime"))]
+mod two_digit_date_tests;
+#[cfg(all(test, feature = "intl-full-data"))]
+mod weekday_time_tests;
 
 /// ECMA-402 FormatDateTime / HandleDateTimeValue step 1: coerce the
 /// `format`/`formatToParts` argument to a TimeClip'd integer-millisecond value.
@@ -133,10 +139,12 @@ fn dtf_zone_local_secs(
 /// The locale a DateTimeFormat draws its fields in. ResolveLocale keeps a
 /// `nu` keyword in the resolved locale only when the tag itself carried it,
 /// so a `numberingSystem` option other than the locale's default is added
-/// back here (`ar-EG` with `latn` writes `2:07`, not `٢:٠٧`).
+/// back here (`ar-EG` with `latn` writes `2:07`, not `٢:٠٧`). The same goes
+/// for `ca`: the resolved calendar is added when it is not the locale's own
+/// (#16436).
 fn dtf_format_locale(obj: *const ObjectHeader) -> String {
     let locale = get_string_field(obj, KEY_LOCALE).unwrap_or_else(|| "en-US".to_string());
-    match get_string_field(obj, KEY_NUMBERING_SYSTEM) {
+    let locale = match get_string_field(obj, KEY_NUMBERING_SYSTEM) {
         Some(ns)
             if numbering_system::numbering_system_from_locale(&locale).is_none()
                 && ns != numbering_system::default_numbering_system(&locale) =>
@@ -144,7 +152,14 @@ fn dtf_format_locale(obj: *const ObjectHeader) -> String {
             numbering_system::with_numbering_system_keyword(&locale, &ns)
         }
         _ => locale,
+    };
+    #[cfg(feature = "intl-datetime")]
+    if let Some(with_calendar) = get_string_field(obj, KEY_CALENDAR)
+        .and_then(|calendar| crate::intl::icu_dtf::locale_with_calendar(&locale, &calendar))
+    {
+        return with_calendar;
     }
+    locale
 }
 
 fn format_parts_with_dtf_obj(
