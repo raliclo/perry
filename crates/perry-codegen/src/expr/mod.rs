@@ -3408,6 +3408,8 @@ mod hit_path_tests;
 pub(crate) mod index_get;
 pub(crate) use index_get::guarded_array::emit_spread_stack_admission;
 pub(crate) mod booleans;
+#[cfg(test)]
+mod const_read_binding_tests;
 pub(crate) mod heal_holder;
 pub(crate) mod held_len;
 #[cfg(test)]
@@ -3416,7 +3418,6 @@ pub(crate) mod index_key;
 pub(crate) mod int32_key;
 pub(crate) mod int32_operand;
 pub(crate) mod int32_shadow;
-pub(crate) mod number_shadow;
 pub(crate) mod int_product;
 #[cfg(test)]
 mod kind_entry_selection_tests;
@@ -3425,9 +3426,8 @@ pub(crate) mod literal_strings;
 mod map_entry_fusion_tests;
 pub(crate) mod masked_window;
 #[cfg(test)]
-mod const_read_binding_tests;
-#[cfg(test)]
 mod null_default_numeric_add_tests;
+pub(crate) mod number_shadow;
 pub(crate) mod string_length;
 pub(crate) mod string_window;
 pub(crate) mod suffix_cursor;
