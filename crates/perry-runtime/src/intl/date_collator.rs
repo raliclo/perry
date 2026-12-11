@@ -15,11 +15,11 @@ use icu::{
     dtf_locale, icu_component_parts, icu_components, icu_numeric_time_parts, icu_style,
     icu_style_parts,
 };
+#[cfg(all(test, feature = "intl-datetime"))]
+mod calendar_option_tests;
 mod icu_full;
 #[cfg(all(test, feature = "intl-datetime"))]
 mod locale_time_tests;
-#[cfg(all(test, feature = "intl-datetime"))]
-mod calendar_option_tests;
 #[cfg(all(test, feature = "intl-datetime"))]
 mod two_digit_date_tests;
 #[cfg(all(test, feature = "intl-full-data"))]
