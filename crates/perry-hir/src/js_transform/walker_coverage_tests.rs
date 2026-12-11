@@ -35,6 +35,20 @@ fn a_local_native_call_under_an_unlisted_variant_is_rewritten() {
 }
 
 #[test]
+fn an_imported_native_call_under_an_unlisted_variant_is_rewritten() {
+    let mut module = lower_src(
+        r#"import { pool } from "./db";
+        pool.end();
+        typeof pool.end();"#,
+    );
+    let instances = HashMap::from([("pool".to_string(), pool())]);
+    for stmt in &mut module.init {
+        super::cross_module_natives::fix_native_instance_stmt(stmt, &instances, &HashMap::new());
+    }
+    assert_eq!(native_calls_named(&module, "end"), 2, "{:#?}", module.init);
+}
+
+#[test]
 fn a_class_field_native_call_under_an_unlisted_variant_is_rewritten() {
     let mut module = lower_src(
         r#"import * as net from "net";
