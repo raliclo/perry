@@ -723,6 +723,9 @@ fn object_has_property_generic(obj: f64, key: f64) -> f64 {
         if builtin_own {
             return nanbox_true;
         }
+        if let Some(present) = unsafe { recorded_prototype_has(obj_addr as usize, key) } {
+            return if present { nanbox_true } else { nanbox_false };
+        }
         // An Error whose [[Prototype]] is a Proxy: HasProperty asks the
         // proxy's `has` trap and reads no value (the value read below would
         // run its `get` trap instead).
@@ -1006,13 +1009,6 @@ fn object_has_property_generic(obj: f64, key: f64) -> f64 {
                 // Issue #233: resolve a grow forwarding pointer so `index in arr`
                 // / `arr.hasOwnProperty(i)` stay correct after `arr.length = N`.
                 let arr = crate::array::clean_arr_ptr(obj_ptr as *const crate::array::ArrayHeader);
-                // Named keys still need Proxy dispatch below. Indexed keys use
-                // array_spec_has_index, which owns the complete prototype walk.
-                let proxy_proto =
-                    super::super::prototype_chain::object_static_prototype(obj_ptr as usize)
-                        .filter(|&b| (b >> 48) == 0x7FFD)
-                        .map(f64::from_bits)
-                        .filter(|&v| crate::proxy_hooks::proxy_is_proxy(v) != 0);
                 // Numeric key: extract the index. Accept both NaN-boxed i32
                 // and plain f64 (e.g. literal `1`) provided it's a
                 // non-negative integer in range.
@@ -1043,29 +1039,25 @@ fn object_has_property_generic(obj: f64, key: f64) -> f64 {
                             if super::super::has_own_helpers::array_own_key_present(arr, key_str) {
                                 return nanbox_true;
                             }
+                            // Indexed keys use array_spec_has_index, which owns
+                            // the complete prototype walk.
                             if let Some(idx) = super::super::canonical_array_index(key_name) {
                                 return if crate::array::array_spec_has_index(arr, idx) {
                                     nanbox_true
                                 } else {
                                     nanbox_false
                                 };
-                            } else if super::accessors::array_prototype_property_value_key(
+                            }
+                            if let Some(present) = recorded_prototype_has(obj_ptr as usize, key) {
+                                return if present { nanbox_true } else { nanbox_false };
+                            }
+                            if super::accessors::array_prototype_property_value_key(
                                 key_str,
                                 obj_ptr as usize,
                             )
                             .is_some()
                             {
                                 return nanbox_true;
-                            }
-                            if let Some(proxy) = proxy_proto {
-                                return if crate::value::js_is_truthy(crate::proxy_hooks::proxy_has(
-                                    proxy, key,
-                                )) != 0
-                                {
-                                    nanbox_true
-                                } else {
-                                    nanbox_false
-                                };
                             }
                         }
                     }
@@ -1525,6 +1517,25 @@ unsafe fn native_module_namespace_has_property(
     let key =
         crate::value::js_nanbox_get_pointer(key_h.get_nanbox_f64()) as *const crate::StringHeader;
     prototype_value_has_property(proto_bits, key)
+}
+
+/// [[HasProperty]] on the [[Prototype]] recorded for an exotic or array
+/// receiver (`Object.setPrototypeOf(date, proto)`): presence only, so a Proxy
+/// answers through its `has` trap (never `get`) and an inherited `undefined`
+/// is present (#16409). `None` when no prototype is recorded, or when the
+/// recorded chain does not hold the key: the caller's intrinsic-prototype
+/// answer still applies to a chain that ends in a built-in prototype.
+unsafe fn recorded_prototype_has(addr: usize, key: f64) -> Option<bool> {
+    let bits = super::super::prototype_chain::object_static_prototype(addr)?;
+    if bits == crate::value::TAG_NULL {
+        return Some(false);
+    }
+    let proto = f64::from_bits(bits);
+    if crate::proxy_hooks::proxy_is_proxy(proto) != 0 {
+        return Some(crate::value::js_is_truthy(crate::proxy_hooks::proxy_has(proto, key)) != 0);
+    }
+    let key_hdr = crate::value::js_get_string_pointer_unified(key) as *const crate::StringHeader;
+    prototype_value_has_property(bits, key_hdr).then_some(true)
 }
 
 /// #9192: ECMA-262 `[[HasProperty]]` on a value that is serving as some other
