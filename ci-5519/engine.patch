@@ -1,6 +1,6 @@
 diff --git a/native/linux/src/gtk_host.rs b/native/linux/src/gtk_host.rs
 new file mode 100644
-index 00000000..76076ed1
+index 00000000..dcd0d22b
 --- /dev/null
 +++ b/native/linux/src/gtk_host.rs
 @@ -0,0 +1,1046 @@
@@ -540,8 +540,8 @@ index 00000000..76076ed1
 +impl X11Child {
 +    /// The child gets a depth-24 TrueColor visual of its own. GDK gives the
 +    /// toplevel a 32-bit ARGB visual when the screen has one, and a child
-+    /// inheriting it shows nothing with some Vulkan drivers (Mesa 23
-+    /// lavapipe); the swapchain is opaque anyway.
++    /// inheriting it shows nothing with some Vulkan drivers (lavapipe on
++    /// Ubuntu 22.04); the swapchain is opaque anyway.
 +    unsafe fn create(display: *mut x11::xlib::Display, parent: c_ulong, rect: Rect) -> Self {
 +        use x11::xlib;
 +        let s = rect.scale;
