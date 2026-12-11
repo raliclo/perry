@@ -813,6 +813,32 @@ pub(crate) unsafe fn ec_p256_private_jwk_object(
     Some(obj)
 }
 
+/// RFC 8037 OKP JWK for an Ed25519 / X25519 key, in node's key order
+/// (`kty`, `crv`, `x`, then `d` for a private key).
+pub(crate) unsafe fn okp_jwk_object(
+    crv: &str,
+    public: &[u8; 32],
+    private: Option<&[u8; 32]>,
+) -> Option<*mut ObjectHeader> {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let obj = js_object_alloc(0, 4);
+    if obj.is_null() {
+        return None;
+    }
+    let obj = scope.root_raw_mut_ptr(obj);
+    let set = |name: &[u8], value: &str| {
+        set_object_string_field(obj.get_raw_mut_ptr::<ObjectHeader>(), name, value)
+    };
+    let b64 = |bytes: &[u8]| perry_base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    set(b"kty", "OKP");
+    set(b"crv", crv);
+    set(b"x", &b64(public));
+    if let Some(private) = private {
+        set(b"d", &b64(private));
+    }
+    Some(obj.get_raw_mut_ptr::<ObjectHeader>())
+}
+
 pub(super) unsafe fn jwk_rsa_private_to_pem(jwk_bits: u64) -> Option<String> {
     use rsa::pkcs8::EncodePrivateKey;
     let kty = object_field_string(jwk_bits, b"kty")?;
