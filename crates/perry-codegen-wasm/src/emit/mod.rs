@@ -56,7 +56,7 @@ use wasm_encoder::{
 // `use super::*;` see these names at module scope.
 use binary::NumericOp;
 use closures::{
-    closure_this, collect_closures_from_expr, collect_closures_from_stmts,
+    closure_this, collect_closures_from_expr, collect_closures_from_stmts, function_receives_this,
     generator_record_captures, new_target_capture, reads_new_target, ClosureThis, CollectedClosure,
     NEW_TARGET_LOCAL,
 };
