@@ -1013,3 +1013,36 @@ fn proven_clamped_and_bigint_owners_keep_their_stores_out_of_the_region() {
         );
     }
 }
+
+/// The type words the owner admission of `operate`'s receivers compares the
+/// header against: the operand of every `icmp eq` in a `bytes.inline.guard`
+/// block.
+fn owner_admission_types(ir: &str) -> std::collections::BTreeSet<String> {
+    let mut types = std::collections::BTreeSet::new();
+    let mut inside = false;
+    for line in ir.lines() {
+        if !line.starts_with(' ') && line.ends_with(':') {
+            inside = line.starts_with("bytes.inline.guard.");
+        } else if inside && line.contains("icmp eq i64") {
+            types.insert(line.rsplit(", ").next().unwrap().trim().to_owned());
+        }
+    }
+    types
+}
+
+#[test]
+fn uint8_owner_admission_also_admits_a_node_buffer_owner() {
+    let buffer = crate::runtime_abi::GC_TYPE_BUFFER.to_string();
+    let uint8 = crate::runtime_abi::GC_TYPE_BUFFER_UINT8ARRAY.to_string();
+    let types = owner_admission_types(&ir("Uint8Array", rmw()));
+    assert!(
+        types.contains(&uint8) && types.contains(&buffer),
+        "a Uint8Array receiver admits both byte-view owners: {types:?}"
+    );
+    // Every other width keeps its own brand only.
+    let types = owner_admission_types(&ir("Int8Array", rmw()));
+    assert!(
+        !types.is_empty() && !types.contains(&buffer) && !types.contains(&uint8),
+        "an Int8Array receiver admits no byte-view owner: {types:?}"
+    );
+}
