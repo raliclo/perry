@@ -1384,13 +1384,14 @@ impl WasmModuleEmitter {
             }
             // The same `closure_new` / `closure_set_capture` sequence as the WASM arm in
             // `emit/expr/classes.rs`. The body is a module function, so a captured `this`
-            // is undefined.
+            // or `new.target` is undefined.
             Expr::Closure {
                 func_id,
                 body,
                 captures,
                 mutable_captures,
                 captures_this,
+                captures_new_target,
                 is_arrow,
                 ..
             } => {
@@ -1412,8 +1413,10 @@ impl WasmModuleEmitter {
                 );
                 let mut values: Vec<String> = captures
                     .iter()
+                    .chain(new_target_capture(*captures_new_target))
                     .chain(mutable_captures.iter())
                     .map(|id| match locals.get(id) {
+                        _ if *id == NEW_TARGET_LOCAL => "undefined".to_string(),
                         Some(cell) if self.js_boxed(*id) => cell.clone(),
                         _ => format!("toJsValue({})", self.emit_js_expr(&Expr::LocalGet(*id), locals)),
                     })

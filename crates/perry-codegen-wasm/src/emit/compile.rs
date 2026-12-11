@@ -865,6 +865,9 @@ impl WasmModuleEmitter {
                     if class.constructor.is_none() {
                         self.forwarding_ctor_classes.insert(class.name.clone());
                     }
+                    if ctor_takes_new_target(class, &classes) {
+                        self.new_target_ctor_classes.insert(class.name.clone());
+                    }
                     user_func_idx += 1;
                 }
                 // Instance methods: params = this + declared params
@@ -1650,6 +1653,7 @@ impl WasmModuleEmitter {
                 self.current_mod_idx = *mod_idx;
                 let home_class = closure_class.get(&(*mod_idx, *func_id)).map(String::as_str);
                 let func = self.compile_closure(
+                    *func_id,
                     params,
                     body,
                     captures,

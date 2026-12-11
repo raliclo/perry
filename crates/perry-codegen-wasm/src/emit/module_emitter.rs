@@ -70,6 +70,9 @@ pub(super) struct WasmModuleEmitter {
     /// (`constructor_of`): its `super(...)` passes its parameters on as they are, a
     /// rest parameter already as one array.
     pub(super) forwarding_ctor_classes: std::collections::BTreeSet<String>,
+    /// Classes whose compiled constructor takes `new.target` on entry
+    /// (`ctor_takes_new_target`): whatever calls it passes one first (`new_target_set`).
+    pub(super) new_target_ctor_classes: std::collections::BTreeSet<String>,
     /// Each class's constructor parameters that hold its captures, by name and local id.
     pub(super) ctor_cap_params: BTreeMap<String, Vec<(String, u32)>>,
     /// Enum member values: (enum_name, member_name) → numeric value or string
@@ -181,6 +184,7 @@ impl WasmModuleEmitter {
             user_classes: std::collections::BTreeSet::new(),
             implicit_ctor_classes: std::collections::BTreeSet::new(),
             forwarding_ctor_classes: std::collections::BTreeSet::new(),
+            new_target_ctor_classes: std::collections::BTreeSet::new(),
             ctor_cap_params: BTreeMap::new(),
             enum_values: BTreeMap::new(),
             nan_temp_global: 0, // set during compile()
@@ -219,6 +223,14 @@ impl WasmModuleEmitter {
     }
 
     /// The table slot of `class_name`'s compiled constructor, or -1 without one.
+    /// The table slot of the function `func_id` of the module being compiled, or -1.
+    pub(super) fn table_slot_of(&self, func_id: FuncId) -> f64 {
+        self.func_map
+            .get(&func_id)
+            .and_then(|idx| self.func_to_table_idx.get(idx))
+            .map_or(-1.0, |&slot| slot as f64)
+    }
+
     pub(super) fn class_ctor_slot(&self, class_name: &str) -> f64 {
         self.class_ctor_map
             .get(class_name)

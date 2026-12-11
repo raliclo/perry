@@ -1709,6 +1709,17 @@ class __FnInfo {
 // receiver of a method call through `closure_this` on entry.
 class __PerryReceiverClosure extends __PerryClosure {}
 let __closureReceiver;
+// The `new.target` passed to the compiled constructor at table slot `__newTargetSlot`,
+// which is called next and takes it on entry (`new_target_take`).
+let __newTarget;
+let __newTargetSlot = -1;
+function __passNewTarget(value, slot) {
+  __newTarget = value;
+  __newTargetSlot = slot | 0;
+}
+function __isConstructor(v) {
+  return __isPerryClosure(v) ? __PerryClosure.isConstructor(v) : typeof v === 'function';
+}
 // One value per function declaration, keyed by its table index (`function_value`).
 const __functionValues = new Map();
 // One namespace object per source module, keyed by its module index (`module_namespace`).
@@ -1942,9 +1953,14 @@ function __classCtor(className, ctorIdx, caps, base, init = 0) {
     if (new.target === undefined) {
       throw new TypeError(`Class constructor ${className} cannot be invoked without 'new'`);
     }
+    // GetPrototypeFromConstructor: `Reflect.construct(C, args, D)` makes an instance of D.
+    const targetProto = new.target === ctor ? undefined : new.target.prototype;
+    const instanceProto = targetProto !== null && typeof targetProto === 'object'
+      ? targetProto
+      : evaluated ? proto : undefined;
     const self = typeof base === 'string'
-      ? Object.setPrototypeOf(Reflect.construct(globalThis[base], []), proto)
-      : __classInstance(className, evaluated ? proto : undefined);
+      ? Object.setPrototypeOf(Reflect.construct(globalThis[base], []), instanceProto || proto)
+      : __classInstance(className, instanceProto);
     if (init & 1) __memDispatch.host_super_init(self, args);
     if (init & 2) __memDispatch.error_super_init(self, init & 4 ? args[0] : undefined);
     if (ctorIdx < 0) return self;
@@ -1953,6 +1969,7 @@ function __classCtor(className, ctorIdx, caps, base, init = 0) {
     // `synthesize_class_captures`): an evaluation passes its own.
     const envCaps = evaluated ? __evaluationOf(ctor).caps : [];
     args.push(...envCaps);
+    __passNewTarget(new.target, ctorIdx);
     const result = __bitsToJsValue(
       __invokeConstructor(impl, envCaps.length, __jsValueToBits(self), ...args.map(__jsValueToBits)));
     // [[Construct]]: only an object result replaces the instance; `return;` yields undefined.
@@ -2823,6 +2840,26 @@ const __memDispatch = {
     const receiver = __closureReceiver;
     __closureReceiver = undefined;
     return receiver;
+  },
+  new_target_set: (value, slot) => __passNewTarget(value, slot),
+  // A constructor's `new.target`, taken on entry: the one passed for its table slot.
+  new_target_take: (slot) => {
+    const value = __newTargetSlot === (slot | 0) ? __newTarget : undefined;
+    __passNewTarget(undefined, -1);
+    return value;
+  },
+  // A missing `newTarget` lowers to undefined.
+  reflect_construct: (target, args, newTarget = target) => {
+    for (const c of [target, newTarget]) {
+      if (!__isConstructor(c)) throw new TypeError(`${__isPerryClosure(c) ? c.name : String(c)} is not a constructor`);
+    }
+    if (args === null || (typeof args !== 'object' && typeof args !== 'function')) {
+      throw new TypeError('CreateListFromArrayLike called on non-object');
+    }
+    const list = Array.from({ length: __toLength(args.length) }, (_, i) => args[i]);
+    return __isPerryClosure(target)
+      ? __constructClosure(target, list, newTarget)
+      : __constructHostFunction(target, list, newTarget);
   },
   closure_set_capture: (closure, idx, value) => {
     if (closure) closure.captures[idx | 0] = __jsValueToBits(value);
@@ -6694,14 +6731,20 @@ function __callHostFunction(fn, args, receiver = undefined) {
 
 // `new fn(...args)` for a host constructor, with the same argument and exception
 // handling as __callHostFunction.
-function __constructHostFunction(fn, args) {
+function __constructHostFunction(fn, args, newTarget = fn) {
   try {
     if ((fn === Map || fn === WeakMap) && args[0] != null) {
-      const m = new fn();
+      const m = Reflect.construct(fn, [], newTarget);
       __addMapEntries(m, args[0]);
       return m;
     }
-    return Reflect.construct(fn, __perryClassCtors.has(fn) ? args : args.map(__hostCallback));
+    const list = __perryClassCtors.has(fn) ? args : args.map(__hostCallback);
+    if (__isPerryClosure(newTarget)) {
+      const proto = newTarget.prototype;
+      const obj = Reflect.construct(fn, list);
+      return proto !== null && typeof proto === 'object' ? Object.setPrototypeOf(obj, proto) : obj;
+    }
+    return Reflect.construct(fn, list, newTarget);
   } catch (error) {
     if (tryDepth === 0) throw error;
     currentException = error;
@@ -6837,11 +6880,12 @@ function __closureReceiverCheck(fn, method) {
     throw new TypeError(`Function.prototype.${method} called on a value that is not a function`);
   }
 }
-// `new` on a closure (from a bound function): an object on the closure's `prototype`,
-// unless the closure returns an object.
-function __constructClosure(closure, args) {
-  const proto = closure.prototype;
+// `new` on a closure (from a bound function): an object on the `prototype` of the closure
+// or of `newTarget`, unless the closure returns an object.
+function __constructClosure(closure, args, newTarget = closure) {
+  const proto = newTarget.prototype;
   const self = Object.create(proto !== null && typeof proto === 'object' ? proto : Object.prototype);
+  __passNewTarget(newTarget, closure.funcIdx);
   const result = __callClosureMethod(closure, self, args);
   return result !== null && (typeof result === 'object' || typeof result === 'function') ? result : self;
 }
