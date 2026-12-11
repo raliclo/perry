@@ -736,6 +736,10 @@ jobs:
       && needs.preflight.result == 'success'
       && needs.await-tests.result == 'success'
       && needs.build-wasi.result == 'success' }}
+    # The token authenticates mbx's GitHub requests inside build steps that run
+    # third-party build scripts, so it must not carry the workflow's write scopes.
+    permissions:
+      contents: read
     strategy:
       # Don't let one platform's build failure cancel the others (mirrors
       # build-cross). A broken cross-host target should not strand the
@@ -1926,6 +1930,10 @@ jobs:
   build-cross:
     if: needs.preflight.outputs.assets-run == ''
     needs: [preflight, await-tests]
+    # The token authenticates mbx's GitHub requests inside build steps that run
+    # third-party build scripts, so it must not carry the workflow's write scopes.
+    permissions:
+      contents: read
     strategy:
       # Each leg is independent; let one cross-target failure not cancel
       # the other targets so we still ship the bundles that did build.
