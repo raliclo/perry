@@ -1,6 +1,7 @@
 // Perry WASM Runtime Bridge
 // Provides JavaScript runtime functions imported by the WASM module.
 // Handles NaN-boxing, string management, handle store, and browser API access.
+'use strict';
 
 // NaN-boxing constants (matching perry-runtime/src/value.rs)
 const __hostGlobal = globalThis;
@@ -12,12 +13,19 @@ const __Math = Object.fromEntries(Object.getOwnPropertyNames(Math).map((k) => [k
 const __JSON = { parse: JSON.parse, stringify: JSON.stringify };
 
 // The runtime calls functions and checks own keys through these: a program may overwrite
-// `Function.prototype.call` / `apply`, `Object.prototype.hasOwnProperty` or `Reflect.apply`.
+// `Function.prototype.call` / `apply`, `Object.prototype.hasOwnProperty`, `Reflect.*`,
+// `Object`, or `String`.
+const __Object = Object;
+const __String = String;
 const __reflectApply = Reflect.apply;
 // OrdinaryHasInstance, which `instanceof` runs for a constructor with no `[Symbol.hasInstance]`.
 const __ordinaryHasInstance = Function.prototype[Symbol.hasInstance];
+const __reflectOwnKeys = Reflect.ownKeys;
+const __reflectSet = Reflect.set;
+const __reflectDeleteProperty = Reflect.deleteProperty;
 const __hasOwn = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
 
+const CANONICAL_NAN = 0x7FF8_0000_0000_0000n;
 const TAG_UNDEFINED = 0x7FFC_0000_0000_0001n;
 const TAG_NULL      = 0x7FFC_0000_0000_0002n;
 const TAG_FALSE     = 0x7FFC_0000_0000_0003n;
@@ -101,9 +109,14 @@ const objectHandles = new WeakMap();
 const symbolHandles = new Map();
 
 function allocHandle(obj) {
-  const reference = obj !== null && (typeof obj === 'object' || typeof obj === 'function');
-  if (reference && objectHandles.has(obj)) return objectHandles.get(obj);
-  if (typeof obj === 'symbol' && symbolHandles.has(obj)) return symbolHandles.get(obj);
+  const reference = __holdsProperties(obj);
+  if (reference) {
+    const existing = objectHandles.get(obj);
+    if (existing !== undefined) return existing;
+  } else if (typeof obj === 'symbol') {
+    const existing = symbolHandles.get(obj);
+    if (existing !== undefined) return existing;
+  }
   const id = nextHandleId++;
   if (reference) objectHandles.set(obj, id);
   else if (typeof obj === 'symbol') symbolHandles.set(obj, id);
@@ -140,7 +153,7 @@ function fromJsValue(v) {
   if (v === null) return u64ToF64(TAG_NULL);
   if (v === true) return u64ToF64(TAG_TRUE);
   if (v === false) return u64ToF64(TAG_FALSE);
-  if (typeof v === 'number') return v;
+  if (typeof v === 'number') return v !== v ? u64ToF64(CANONICAL_NAN) : v;
   if (typeof v === 'string') {
     const id = stringTable.length;
     stringTable.push(v);
@@ -169,6 +182,103 @@ function getString(val) {
 
 let wasmMemory = null;
 let wasmInstance = null;
+
+// Single source of truth for exception state and mirrored Wasm globals
+// (`__perry_has_exc`, `__perry_arg_sp`). Refreshes lazily when `wasmInstance`
+// changes so direct `WebAssembly.instantiate` callers stay in sync with
+// `bootPerryWasm`.
+let tryDepth = 0;
+const NO_EXCEPTION = Symbol('no exception');
+let currentException = NO_EXCEPTION;
+let __cachedGlobalsInstance = null;
+let __excFlagGlobal = null;
+let __argSpGlobal = null;
+let __wasmDepthGlobal = null;
+
+function __refreshWasmGlobals() {
+  if (__cachedGlobalsInstance !== wasmInstance) {
+    __cachedGlobalsInstance = wasmInstance;
+    const exports = wasmInstance && wasmInstance.exports;
+    __excFlagGlobal = exports && exports.__perry_has_exc ? exports.__perry_has_exc : null;
+    __argSpGlobal = exports && exports.__perry_arg_sp ? exports.__perry_arg_sp : null;
+    __wasmDepthGlobal = exports && exports.__perry_wasm_depth ? exports.__perry_wasm_depth : null;
+  }
+}
+
+function __syncExcFlag() {
+  __refreshWasmGlobals();
+  if (__excFlagGlobal) {
+    __excFlagGlobal.value = currentException !== NO_EXCEPTION ? 1 : 0;
+  }
+}
+
+function __hasException() {
+  return currentException !== NO_EXCEPTION ? 1 : 0;
+}
+
+function __setException(error) {
+  currentException = error;
+  __syncExcFlag();
+}
+
+function __clearException() {
+  currentException = NO_EXCEPTION;
+  __syncExcFlag();
+}
+
+function __takeException(fallback = undefined) {
+  const err = currentException;
+  currentException = NO_EXCEPTION;
+  __syncExcFlag();
+  return err !== NO_EXCEPTION ? err : fallback;
+}
+
+function __captureException(error) {
+  if (tryDepth === 0) throw error;
+  __setException(error);
+}
+
+function __getArgSp() {
+  __refreshWasmGlobals();
+  return __argSpGlobal ? __argSpGlobal.value : 0x10000;
+}
+
+function __setArgSp(sp) {
+  __refreshWasmGlobals();
+  if (__argSpGlobal) __argSpGlobal.value = sp;
+}
+
+function __withZeroWasmDepth(invoke) {
+  __refreshWasmGlobals();
+  const depthGlobal = __wasmDepthGlobal;
+  const savedDepth = depthGlobal ? depthGlobal.value : 0;
+  if (depthGlobal) depthGlobal.value = 0;
+  try {
+    return invoke();
+  } finally {
+    if (depthGlobal) depthGlobal.value = savedDepth;
+  }
+}
+
+function __runWasmBoundary(invoke) {
+  return __withZeroWasmDepth(() => {
+    const savedSp = __getArgSp();
+    const savedExc = currentException;
+    if (savedExc !== NO_EXCEPTION) __clearException();
+    try {
+      const result = invoke();
+      __memDispatch.propagate_exception(true);
+      if (savedExc !== NO_EXCEPTION) __setException(savedExc);
+      return result;
+    } catch (error) {
+      __setArgSp(savedSp);
+      if (savedExc !== NO_EXCEPTION && currentException === NO_EXCEPTION && tryDepth > 0) {
+        __setException(savedExc);
+      }
+      throw error;
+    }
+  });
+}
 
 // Expose NaN-box conversion for FFI bridge (bloom_glue.js etc.)
 // These allow external code to convert between Perry's NaN-boxed i64 values and JS values.
@@ -221,15 +331,7 @@ function buildImports() {
         stringTable.push(`${toJsValue(val)}`);
         return nanboxString(stringTable.length - 1);
       },
-      is_truthy: (val) => {
-        const bits = f64ToU64(val);
-        if (bits === TAG_FALSE || bits === TAG_NULL || bits === TAG_UNDEFINED) return 0;
-        if (bits === TAG_TRUE) return 1;
-        const tag = bits >> 48n;
-        if (tag === STRING_TAG) return stringTable[Number(bits & 0xFFFFFFFFn)].length > 0 ? 1 : 0;
-        if (tag === POINTER_TAG) return 1; // objects are truthy
-        return (val === 0 || Number.isNaN(val)) ? 0 : 1;
-      },
+      is_truthy: (val) => (toJsValue(val) ? 1 : 0),
       js_strict_eq: (a, b) => toJsValue(a) === toJsValue(b) ? 1 : 0,
 
       // Math
@@ -863,7 +965,7 @@ function buildImports() {
           const s = getString(str);
           return fromJsValue(JSON.parse(s));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -992,7 +1094,7 @@ function buildImports() {
           const f = getString(flags);
           return nanboxPointer(allocHandle(new RegExp(p, f)));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -1030,13 +1132,9 @@ function buildImports() {
 
       try_start: () => { tryDepth++; },
       try_end: () => { if (tryDepth > 0) tryDepth--; },
-      throw_value: (val) => { currentException = val; },
-      has_exception: () => currentException !== NO_EXCEPTION ? 1 : 0,
-      get_exception: () => {
-        const e = currentException;
-        currentException = NO_EXCEPTION;
-        return e !== NO_EXCEPTION ? e : u64ToF64(TAG_UNDEFINED);
-      },
+      throw_value: (val) => { __setException(val); },
+      has_exception: () => __hasException(),
+      get_exception: () => __takeException(u64ToF64(TAG_UNDEFINED)),
 
       // ===== Phase 4: URL =====
 
@@ -1044,7 +1142,7 @@ function buildImports() {
         try {
           return nanboxPointer(allocHandle(new URL(getString(urlStr))));
         } catch (e) {
-          if (tryDepth > 0) { currentException = fromJsValue(e); }
+          if (tryDepth > 0) { __setException(fromJsValue(e)); }
           return u64ToF64(TAG_UNDEFINED);
         }
       },
@@ -1435,57 +1533,160 @@ function buildImports() {
         return val;
       },
 
-      // Memory-based bridge: ALL bridge function calls go through here.
-      // Args are written to WASM memory at 0xFF00 as raw f64, preserving NaN payloads
-      // that Firefox would canonicalize if passed as function parameters.
-      // nameId = plain f64 string table index, argCount = number of f64 slots written.
-      // Returns dummy f64 (0.0). Actual result is written to memory at 0xFF00.
-      mem_call: (nameId, argCount, baseAddr) => {
-        const name = stringTable[nameId | 0];
+      // Memory-based bridge: args live at `baseAddr` in WASM linear memory as
+      // little-endian 64-bit NaN-boxed slots, avoiding Firefox NaN canonicalization.
+      // Result is written back to `baseAddr`; return value is dummy f64 0.
+      mem_call: Object.assign((nameId, argCount, baseAddr) => {
+        const id = nameId | 0;
         const argc = argCount | 0;
         const base = baseAddr | 0;
-        const u64View = new BigUint64Array(wasmMemory.buffer, base, __Math.max(argc, 1));
-        const args = [];
-        for (let i = 0; i < argc; i++) args.push(__bitsToJsValue(u64View[i]));
+        const slots = argc > 0 ? argc : 1;
+        __refreshMem();
+        if (argc < 0 || argc !== argCount || baseAddr < 0 || base !== baseAddr || (base & 7) !== 0 || base + slots * 8 > _memLen) {
+          throw new __RangeError('Invalid mem_call address or bounds');
+        }
+        let fn;
+        if ((id >>> 0) < __staticStrCount) {
+          fn = __memFnById[id];
+        } else {
+          const name = stringTable[id];
+          fn = __memDispatch[name] || __perryUiDispatch[name] || null;
+        }
         let result;
-        const coreFn = __memDispatch[name];
+        // Inlined `__withZeroWasmDepth`: this runs for every bridge call, so it takes
+        // no closure. Same semantics: depth is 0 for the call and restored after it.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
         try {
-          if (coreFn) {
-            result = coreFn(...args);
-          } else {
-            const uiFn = __perryUiDispatch[name];
-            if (uiFn) {
-              result = uiFn(...args);
-            } else if (argc > 0) {
-              result = __classDispatch(args[0], name, args.slice(1));
+          if (fn !== null) {
+            switch (argc) {
+              case 0: result = fn(); break;
+              case 1: result = fn(__readSlot(base)); break;
+              case 2: result = fn(__readSlot(base), __readSlot(base + 8)); break;
+              case 3: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)); break;
+              case 4: result = fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)); break;
+              default: {
+                const args = new Array(argc);
+                for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
+                result = __reflectApply(fn, undefined, args);
+                break;
+              }
+            }
+          } else if (argc > 0) {
+            const a0 = __readSlot(base);
+            const tail = new Array(argc - 1);
+            for (let i = 1; i < argc; i++) tail[i - 1] = __readSlot(base + i * 8);
+            result = __classDispatch(a0, stringTable[id], tail);
+          }
+        } catch (error) {
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
+        // Re-check buffer identity and bounds: callbacks may invoke `memory.grow`.
+        __refreshMem();
+        if (base + 8 > _memLen) {
+          throw new __RangeError('Invalid mem_call writeback bounds');
+        }
+        __writeSlot(base, result);
+        return 0;
+      }, { __rawBigint: true }),
+      mem_call_i32: Object.assign((nameId, argCount, baseAddr) => {
+        const id = nameId | 0;
+        const argc = argCount | 0;
+        const base = baseAddr | 0;
+        const slots = argc > 0 ? argc : 1;
+        __refreshMem();
+        if (argc < 0 || argc !== argCount || baseAddr < 0 || base !== baseAddr || (base & 7) !== 0 || base + slots * 8 > _memLen) {
+          throw new __RangeError('Invalid mem_call_i32 address or bounds');
+        }
+        let fn;
+        if ((id >>> 0) < __staticStrCount) {
+          fn = __i32FnById[id];
+        } else {
+          fn = __memDispatch[stringTable[id]] || null;
+        }
+        if (fn === null) return 0;
+        // Inlined `__withZeroWasmDepth`, as in `mem_call`.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          switch (argc) {
+            case 0: return fn() | 0;
+            case 1: return fn(__readSlot(base)) | 0;
+            case 2: return fn(__readSlot(base), __readSlot(base + 8)) | 0;
+            case 3: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16)) | 0;
+            case 4: return fn(__readSlot(base), __readSlot(base + 8), __readSlot(base + 16), __readSlot(base + 24)) | 0;
+            default: {
+              const args = new Array(argc);
+              for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
+              return __reflectApply(fn, undefined, args) | 0;
             }
           }
         } catch (error) {
-          if (tryDepth === 0) throw error;
-          currentException = error;
+          if (stringTable[nameId | 0] === 'propagate_exception' || base < 0x10000) throw error;
+          __setException(error);
+          return 0;
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
         }
-        // Write result back to same base address
-        const outU64 = new BigUint64Array(wasmMemory.buffer, base, 1);
-        outU64[0] = __jsValueToBits(result);
-        return 0;
+      }, { __rawBigint: true }),
+      str_nonempty: (id) => {
+        const s = stringTable[id | 0];
+        return s !== undefined && s.length > 0 ? 1 : 0;
       },
-      mem_call_i32: (nameId, argCount, baseAddr) => {
-        const name = stringTable[nameId | 0];
+      handle_is_truthy: (id) => (handleStore.get(id | 0) ? 1 : 0),
+      str_eq_id: (a, b) => (stringTable[a | 0] === stringTable[b | 0] ? 1 : 0),
+      handle_strict_eq: (a, b) => (handleStore.get(a | 0) === handleStore.get(b | 0) ? 1 : 0),
+      // As mem_call: the depth is 0 while JS runs, and a throw becomes the pending
+      // exception that the caller's guard unwinds (#16005).
+      method_get_ref: Object.assign((baseAddr) => {
+        const base = baseAddr | 0;
+        __refreshMem();
+        const obj = __readSlot(base);
+        const name = __readSlot(base + 8);
+        // Inlined `__withZeroWasmDepth`, as in mem_call: no closure on a hot path.
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          return __jsMethodGet(obj, name);
+        } catch (error) {
+          __setException(error);
+          return null;
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
+      }, { __rawBigint: true }),
+      method_invoke_ref: Object.assign((ref, argCount, baseAddr, isSpread) => {
         const argc = argCount | 0;
         const base = baseAddr | 0;
-        const u64View = new BigUint64Array(wasmMemory.buffer, base, __Math.max(argc, 1));
-        const args = [];
-        for (let i = 0; i < argc; i++) args.push(__bitsToJsValue(u64View[i]));
-        const fn = __memDispatch[name];
-        if (!fn) return 0;
-        try {
-          return fn(...args) | 0;
-        } catch (error) {
-          if (tryDepth === 0) throw error;
-          currentException = error;
-          return 0;
+        const args = new Array(argc);
+        if (argc > 0) {
+          __refreshMem();
+          for (let i = 0; i < argc; i++) args[i] = __readSlot(base + i * 8);
         }
-      },
+        let result;
+        if (__cachedGlobalsInstance !== wasmInstance) __refreshWasmGlobals();
+        const depthGlobal = __wasmDepthGlobal;
+        const savedDepth = depthGlobal !== null ? depthGlobal.value : 0;
+        if (savedDepth !== 0) depthGlobal.value = 0;
+        try {
+          const callArgs = isSpread ? (Array.isArray(args[0]) ? args[0] : []) : args;
+          result = __jsMethodInvoke(ref, callArgs);
+        } catch (error) {
+          __setException(error);
+        } finally {
+          if (depthGlobal !== null) depthGlobal.value = savedDepth;
+        }
+        return __jsValueToBits(result);
+      }, { __rawBigint: true }),
 
       // Async function implementations (merged from generated code)
       ...(typeof __asyncFuncImpls !== 'undefined' ? __asyncFuncImpls : {}),
@@ -1517,6 +1718,7 @@ const __NON_I64_RETURN_IMPORTS = new Set([
   'regexp_test', 'is_nan', 'is_finite', 'has_exception',
   'searchparams_has', 'response_ok', 'buffer_equals', 'buffer_is_buffer',
   'path_is_absolute',
+  'str_nonempty', 'handle_is_truthy', 'str_eq_id', 'handle_strict_eq',
   // f64 return — dummy 0, real result is in WASM memory
   'mem_call',
   // i32-return memory-bridge
@@ -1613,10 +1815,14 @@ function wrapForI64(fn, coerceNumberToBigInt = true) {
 // the f64 round-trip entirely and also gives wasm-bindgen a plain Number for
 // INT32-tagged values (avoiding `Cannot convert BigInt value to a number`).
 function wrapFfiForI64(fn) {
-  if (fn.__rawBigint === true) return fn;
+  if (fn.__rawBigint === true) {
+    return function(...args) {
+      return __withZeroWasmDepth(() => __reflectApply(fn, this, args));
+    };
+  }
   return function(...args) {
     const convertedArgs = args.map(a => (typeof a === 'bigint') ? __bitsToJsValue(a) : a);
-    const result = __reflectApply(fn, this, convertedArgs);
+    const result = __withZeroWasmDepth(() => __reflectApply(fn, this, convertedArgs));
     if (typeof result === 'bigint') return result;
     if (typeof result === 'number') {
       // #1049 instance 1: the WASM import side declares these as `i64`
@@ -1659,7 +1865,13 @@ function wrapRtNamespace(ns) {
       const v = target[prop];
       if (typeof v === 'function') {
         const coerce = !__NON_I64_RETURN_IMPORTS.has(prop);
-        return wrapForI64(v, coerce);
+        const wrapped = wrapForI64(v, coerce);
+        if (typeof prop === 'string' && prop.startsWith('__async_')) {
+          return function(...args) {
+            return __withZeroWasmDepth(() => __reflectApply(wrapped, this, args));
+          };
+        }
+        return wrapped;
       }
       return v;
     },
@@ -1899,8 +2111,7 @@ function __hostAdder(obj, name) {
   const fn = obj[name];
   if (__isPerryClosure(fn)) {
     return (...args) => {
-      __callClosureMethod(fn, obj, args);
-      __memDispatch.propagate_exception(true);
+      __runWasmBoundary(() => __callClosureMethod(fn, obj, args));
     };
   }
   if (typeof fn !== 'function') throw new TypeError(`'${String(fn)}' returned for property '${name}' of object '#<${obj.constructor.name}>' is not a function`);
@@ -1932,10 +2143,13 @@ function __classInstance(className, proto) {
   return Object.create(proto || __classProto(className));
 }
 
-// An object or a function: a class value (see __classRef) is a host function, and
-// its static side (`(K as any).key = 1`) is its own properties.
+// An object, function, or IsHTMLDDA host object (e.g. `document.all`, where
+// `typeof v === 'undefined' && v !== undefined`): a class value (see __classRef) is a
+// host function, and its static side (`(K as any).key = 1`) is its own properties.
 function __holdsProperties(v) {
-  return v !== null && (typeof v === 'object' || typeof v === 'function');
+  return (typeof v === 'object' && v !== null)
+    || typeof v === 'function'
+    || (typeof v === 'undefined' && v !== undefined);
 }
 
 // The Set/Map `for...of` cursors (see `collection_cursor_next`), by collection and
@@ -2315,7 +2529,7 @@ function __classDefineComputed(className, owner, ctorIdx, key, kind, isStatic, a
     __defineAccessor(target, key, a, b, evaluation);
     return;
   }
-  const methods = (classMethodTable[className] ||= {});
+  const methods = (classMethodTable[className] ||= Object.create(null));
   if (kind === 0) {
     methods[key] = info;
     if (evaluation) __defineHidden(evaluation.prototype, key, __classMethodValue(className, key, evaluation));
@@ -2669,21 +2883,10 @@ const __memDispatch = {
   string_concat: (a, b) => String(a) + String(b),
   js_add: (a, b) => __hostKey(a) + __hostKey(b),
   string_eq: (a, b) => a === b ? 1 : 0,
-  string_len: (val) => {
-    if (typeof val === 'string') return val.length;
-    // A typed array's own `length` (a DataView has none, so it reads undefined).
-    if (ArrayBuffer.isView(val)) return val.length;
-    if (Array.isArray(val)) return val.length;
-    if (typeof val === 'function' || __isPerryClosure(val)) return val.length;
-    return 0;
-  },
+  string_len: (val) => val.length,
   jsvalue_to_string: (val) => String(__hostKey(val)),
   jsvalue_to_template_string: (val) => `${__hostKey(val)}`,
-  is_truthy: (val) => {
-    if (val === false || val === null || val === undefined || val === 0 || val === '') return 0;
-    if (Number.isNaN(val)) return 0;
-    return 1;
-  },
+  is_truthy: (val) => (val ? 1 : 0),
   js_strict_eq: (a, b) => a === b ? 1 : 0,
   // `==` / `!=`: the emitter calls this for CompareOp::LooseEq / LooseNe.
   js_loose_eq: (a, b) => a == b ? 1 : 0,
@@ -2797,15 +3000,13 @@ const __memDispatch = {
   object_super_get: (home, receiver, key) => __superGet(home, key, receiver),
   object_get_dynamic: (obj, key) => {
     if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
-    if (typeof obj === 'symbol') return obj[__hostKey(key)];
-    if (!__holdsProperties(obj)) return undefined;
     return obj[__hostKey(key)];
   },
-  object_set_dynamic: (obj, key, value) => {
-    if (__holdsProperties(obj)) obj[__hostKey(key)] = value;
-  },
-  object_delete: (obj, key) => { if (__holdsProperties(obj)) delete obj[String(key)]; },
-  object_delete_dynamic: (obj, key) => { if (__holdsProperties(obj)) delete obj[__hostKey(key)]; },
+  object_set_dynamic: (obj, key, value, strict = 1) => __setProp(obj, key, value, strict, true),
+  object_delete: (obj, key, strict = 1) => __deleteProp(obj, key, strict, false),
+  object_delete_dynamic: (obj, key, strict = 1) => __deleteProp(obj, key, strict, true),
+  object_update_prop: (obj, key, delta, prefix, strict = 1, dynamic = false) =>
+    __updateProp(obj, key, delta, prefix, strict, dynamic),
   // `for (k in o)`: the enumerable string keys of o and its prototype chain, in the
   // order a `for...in` visits them. A primitive is boxed, so a string yields its indices.
   for_in_keys: (obj) => {
@@ -2973,7 +3174,7 @@ const __memDispatch = {
     if (!Array.isArray(arr)) return undefined;
     return arr[typeof index === 'number' ? index : index];
   },
-  array_set: (arr, index, value) => { if (Array.isArray(arr)) arr[typeof index === 'number' ? index : index] = value; },
+  array_set: (arr, index, value, strict = 1) => { if (Array.isArray(arr)) __setProp(arr, index, value, strict, true); },
   array_length: (arr) => Array.isArray(arr) ? arr.length : 0,
   array_slice: (arr, start, end) => (__arrayOrTyped(arr) ? arr.slice(start, end) : []),
   array_splice: (arr, start, deleteCount, ...items) => {
@@ -3014,9 +3215,7 @@ const __memDispatch = {
       throw new TypeError(`${what} is not a function`);
     }
     return Array.from(val, (v, i) => {
-      const mapped = __memDispatch.reflect_apply(fn, thisArg, [v, i]);
-      __memDispatch.propagate_exception(true);
-      return mapped;
+      return __runWasmBoundary(() => __memDispatch.reflect_apply(fn, thisArg, [v, i]));
     });
   },
   // `[...source]`: any iterable source (a Set, a Map, an iterator) spreads its values.
@@ -3035,12 +3234,12 @@ const __memDispatch = {
   // String methods — args are plain JS strings
   string_charAt: (str, idx) => String(str).charAt(idx),
   string_substring: (str, start, end) => String(str).substring(start, end),
-  // Codegen picks these five bridges by method name alone and passes every argument.
+  // Codegen picks these bridges by method name alone and passes every argument.
   string_indexOf: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'indexOf'), args),
   string_slice: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'slice'), args),
-  string_toLowerCase: (str) => String(str).toLowerCase(),
-  string_toUpperCase: (str) => String(str).toUpperCase(),
-  string_trim: (str) => String(str).trim(),
+  string_toLowerCase: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'toLowerCase'), args),
+  string_toUpperCase: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'toUpperCase'), args),
+  string_trim: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'trim'), args),
   string_includes: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'includes'), args),
   string_startsWith: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'startsWith'), args),
   string_endsWith: (str, ...args) => __jsMethodInvoke(__jsMethodGet(str, 'endsWith'), args),
@@ -3187,9 +3386,6 @@ const __memDispatch = {
   },
   // The invocation step of a method call whose callee was already resolved before args.
   method_ref_call: (ref, args) => __jsMethodInvoke(ref, args),
-  // `obj.name(...xs)` / `obj[key](...xs)`: the member is read and invoked as the async
-  // path does, so an own property wins and a non-callable one throws.
-  method_call_spread: (obj, name, args) => __jsMethodInvoke(__jsMethodGet(obj, name), args),
 
   // Array higher-order methods — WASM callbacks use i64 (BigInt) params/returns.
   array_map: (arr, cb) => {
@@ -3370,7 +3566,7 @@ const __memDispatch = {
     Object.defineProperty(instance, key, { value, writable: true, configurable: true, enumerable: true });
   },
   // ToPropertyKey, object-to-primitive conversion included (`Object(Symbol.iterator)`).
-  to_property_key: (v) => Reflect.ownKeys({ [__hostKey(v)]: 0 })[0],
+  to_property_key: __toPropertyKey,
   // A refresh of a path that never evaluated the class gets `undefined`: a no-op.
   class_env_refresh: (ctor, caps) => {
     const evaluation = __evaluationOf(ctor);
@@ -3443,8 +3639,10 @@ const __memDispatch = {
   class_set_method: (classId, methodName, funcIdx, protoKind, length) => {
     const cls = String(classId);
     const name = String(methodName);
-    if (!classMethodTable[cls]) classMethodTable[cls] = {};
+    if (!classMethodTable[cls]) classMethodTable[cls] = Object.create(null);
     classMethodTable[cls][name] = new __FnInfo(__privateSourceName(name, cls), length, protoKind, funcIdx);
+    const proto = __classTemplate(cls).proto;
+    if (proto) __defineHidden(proto, name, __classMethodValue(cls, name, undefined));
   },
   // A class value made before registration gets the method too.
   class_set_static_method: (classId, methodName, funcIdx, protoKind, length) => {
@@ -3463,6 +3661,8 @@ const __memDispatch = {
       : [classAccessorTable, classStaticAccessorTable];
     const pair = __classAccessorPair(tables[code & 2 ? 1 : 0], String(classId), key, false);
     pair[code & 1 ? 'set' : 'get'] = funcIdx | 0;
+    const proto = !(code & 2) && tables[0] === classAccessorTable && __classTemplate(String(classId)).proto;
+    if (proto) __defineAccessor(proto, key, pair.get, pair.set, undefined);
   },
   class_call_method: (obj, methodName, argsArr) => {
     const mname = String(methodName);
@@ -3550,9 +3750,7 @@ const __memDispatch = {
     if (!__holdsProperties(obj) && typeof obj !== 'symbol') return undefined;
     return obj[String(name)];
   },
-  class_set_field: (obj, name, value) => {
-    if (__holdsProperties(obj)) obj[String(name)] = value;
-  },
+  class_set_field: (obj, name, value, strict = 1) => __setProp(obj, name, value, strict, false),
   // A named field is defined: an inherited accessor or read-only property does not see it.
   class_init_field: (obj, name, value) => {
     if (!__holdsProperties(obj)) return;
@@ -3620,7 +3818,7 @@ const __memDispatch = {
     }
     const ref = __classRef(cls, ctorIdx | 0);
     const { fields } = __classTemplate(cls);
-    if (fields.has(key)) ref[key] = value;
+    if (fields.has(key)) Reflect.set(ref, key, value);
     else Object.defineProperty(ref, key, { value, writable: true, configurable: true, enumerable: true });
     fields.add(key);
     return value;
@@ -3667,7 +3865,7 @@ const __memDispatch = {
   },
 
   // JSON — args are plain JS values
-  json_parse: (str) => { try { return JSON.parse(String(str)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  json_parse: (str) => { try { return JSON.parse(String(str)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   // A closure value is omitted as a function is, through a `toJSON` its prototype has
   // only meanwhile; a replacer function gets the closure itself.
   json_stringify: (val, replacer, space) => {
@@ -3862,7 +4060,7 @@ const __memDispatch = {
   global_property: (name) => __hostGlobal[name],
 
   // RegExp — args are plain JS values
-  regexp_new: (pattern, flags) => { try { return new RegExp(String(pattern), String(flags)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  regexp_new: (pattern, flags) => { try { return new RegExp(String(pattern), String(flags)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   regexp_test: (re, str) => { if (!(re instanceof RegExp)) return 0; return re.test(String(str)) ? 1 : 0; },
 
   // Globals — args are plain JS values
@@ -3882,19 +4080,17 @@ const __memDispatch = {
   // Try/Catch — args are plain JS values
   try_start: () => { tryDepth++; },
   try_end: () => { if (tryDepth > 0) tryDepth--; },
-  throw_value: (val) => { currentException = val; },
+  throw_value: (val) => { __setException(val); },
   propagate_exception: (callbackBoundary = false) => {
-    if ((callbackBoundary || tryDepth === 0) && currentException !== NO_EXCEPTION) {
-      const error = currentException;
-      currentException = NO_EXCEPTION;
-      throw error;
+    if (__hasException()) {
+      throw __takeException();
     }
   },
-  has_exception: () => currentException !== NO_EXCEPTION ? 1 : 0,
-  get_exception: () => { const e = currentException; currentException = NO_EXCEPTION; return e !== NO_EXCEPTION ? e : undefined; },
+  has_exception: () => __hasException(),
+  get_exception: () => __takeException(),
 
   // URL — args are plain JS values (u is the URL object itself)
-  url_parse: (urlStr) => { try { return new URL(String(urlStr)); } catch (e) { if (tryDepth > 0) currentException = e; return undefined; } },
+  url_parse: (urlStr) => { try { return new URL(String(urlStr)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
   url_get_href: (u) => (u instanceof URL) ? u.href : undefined,
   url_get_pathname: (u) => (u instanceof URL) ? u.pathname : undefined,
   url_get_hostname: (u) => (u instanceof URL) ? u.hostname : undefined,
@@ -3966,9 +4162,12 @@ const __memDispatch = {
   },
   uint8array_new: (size) => new Uint8Array(size),
   uint8array_from: (val) => Uint8Array.from(val),
-  uint8array_length: (buf) => (buf instanceof Uint8Array) ? buf.length : 0,
-  uint8array_get: (buf, idx) => (buf instanceof Uint8Array) ? buf[idx] : 0,
-  uint8array_set: (buf, idx, val) => { if (buf instanceof Uint8Array) buf[idx] = val; },
+  uint8array_length: (buf) => buf.length,
+  uint8array_get: (buf, idx) => {
+    if (buf === null || buf === undefined) __throwNullReceiver(buf, idx);
+    return buf[__hostKey(idx)];
+  },
+  uint8array_set: (buf, idx, val, strict = 1) => __setProp(buf, idx, val, strict, true),
 
   // Timers — closure arg is the closure object itself (decoded from POINTER_TAG)
   // Captures are already BigInt from closure_set_capture.
@@ -3976,12 +4175,12 @@ const __memDispatch = {
   set_timeout: (closure, delay) => {
     if (typeof closure === 'function') return setTimeout(closure, delay);
     if (!closure || typeof closure.funcIdx === 'undefined' || !wasmInstance) return 0;
-    return setTimeout(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) fn(...__padBigintArgs(fn, 0, [...closure.captures], 0, slot)); }, delay);
+    return setTimeout(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) __invokeWasmCallback(fn, slot, ...closure.captures); }, delay);
   },
   set_interval: (closure, delay) => {
     if (typeof closure === 'function') return setInterval(closure, delay);
     if (!closure || typeof closure.funcIdx === 'undefined' || !wasmInstance) return 0;
-    return setInterval(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) fn(...__padBigintArgs(fn, 0, [...closure.captures], 0, slot)); }, delay);
+    return setInterval(() => { const slot = closure.funcIdx | 0; const fn = wasmInstance.exports.__indirect_function_table?.get(slot); if (fn) __invokeWasmCallback(fn, slot, ...closure.captures); }, delay);
   },
   clear_timeout: (id) => { clearTimeout(id); },
   clear_interval: (id) => { clearInterval(id); },
@@ -4037,7 +4236,7 @@ const __memDispatch = {
       if (closure && typeof closure.funcIdx !== 'undefined' && wasmInstance) {
         const slot = closure.funcIdx | 0;
         const fn = wasmInstance.exports.__indirect_function_table?.get(slot);
-        if (fn) return __bitsToJsValue(fn(...__padBigintArgs(fn, 0, [...closure.captures, __jsValueToBits(val)], 0, slot)));
+        if (fn) return __bitsToJsValue(__invokeWasmCallback(fn, slot, ...closure.captures, __jsValueToBits(val)));
       }
       return val;
     });
@@ -4077,6 +4276,7 @@ const __threadPool = (() => {
   // Minimal runtime bridge for workers — they need NaN-boxing, string table, handle store
   const WORKER_BOOTSTRAP = `
 "use strict";
+const CANONICAL_NAN = 0x7FF8_0000_0000_0000n;
 const TAG_UNDEFINED = 0x7FFC0000_00000001n;
 const TAG_NULL      = 0x7FFC0000_00000002n;
 const TAG_FALSE     = 0x7FFC0000_00000003n;
@@ -4095,8 +4295,13 @@ const handleStore = new Map();
 let nextHandleId = 1;
 const objectHandles = new WeakMap();
 function allocHandle(obj) {
-  const reference = obj !== null && (typeof obj === 'object' || typeof obj === 'function');
-  if (reference && objectHandles.has(obj)) return objectHandles.get(obj);
+  const reference = (typeof obj === 'object' && obj !== null)
+    || typeof obj === 'function'
+    || (typeof obj === 'undefined' && obj !== undefined);
+  if (reference) {
+    const existing = objectHandles.get(obj);
+    if (existing !== undefined) return existing;
+  }
   const id = nextHandleId++;
   if (reference) objectHandles.set(obj, id);
   handleStore.set(id, obj);
@@ -4119,7 +4324,7 @@ function __jsValueToBits(v) {
   if (v === null) return TAG_NULL;
   if (v === true) return TAG_TRUE;
   if (v === false) return TAG_FALSE;
-  if (typeof v === "number") { _f64[0] = v; return _u64[0]; }
+  if (typeof v === "number") { if (v !== v) return CANONICAL_NAN; _f64[0] = v; return _u64[0]; }
   if (typeof v === "string") {
     const id = stringTable.length; stringTable.push(v);
     return (STRING_TAG << 48n) | BigInt(id);
@@ -4132,7 +4337,9 @@ function __jsValueToBits(v) {
     const id = allocHandle(v);
     return (POINTER_TAG << 48n) | BigInt(id);
   }
-  _f64[0] = Number(v); return _u64[0];
+  const n = Number(v);
+  if (n !== n) return CANONICAL_NAN;
+  _f64[0] = n; return _u64[0];
 }
 
 let wasmInst = null;
@@ -4203,8 +4410,7 @@ self.onmessage = async function(e) {
         const argBits = __jsValueToBits(msg.chunk[i]);
         const resultBits = call(...captures, argBits);
         const jsResult = __bitsToJsValue(resultBits);
-        // Truthy check matching Perry semantics
-        if (jsResult !== undefined && jsResult !== null && jsResult !== false && jsResult !== 0 && jsResult !== "") {
+        if (jsResult) {
           filtered.push(msg.chunk[i]);
         }
       }
@@ -4311,7 +4517,7 @@ self.onmessage = async function(e) {
     for (let i = 0; i < array.length; i++) {
       const resultBits = fn(...captures, ...__padBigintArgs(fn, captures.length, [__jsValueToBits(array[i])], 0, slot));
       const jsResult = __bitsToJsValue(resultBits);
-      if (jsResult !== undefined && jsResult !== null && jsResult !== false && jsResult !== 0 && jsResult !== "") {
+      if (jsResult) {
         results.push(array[i]);
       }
     }
@@ -4403,11 +4609,6 @@ self.onmessage = async function(e) {
   };
 })();
 
-// Exception state for try/catch bridge
-let tryDepth = 0;
-const NO_EXCEPTION = Symbol('no exception');
-let currentException = NO_EXCEPTION;
-
 // ===== Perry UI Runtime (DOM-based, for --target wasm) =====
 // Ported from perry-codegen-js/web_runtime.js — maps perry/ui widgets to DOM elements.
 
@@ -4434,9 +4635,7 @@ function __invokeConstructor(fn, caps, tableSlot, ...bigintArgs) {
   if (typeof tableSlot !== 'number') {
     throw new TypeError('__invokeWasmCallback/__invokeConstructor: the argument after fn (and caps) is the table slot');
   }
-  const result = fn(...__padBigintArgs(fn, 0, bigintArgs, caps, tableSlot));
-  __memDispatch.propagate_exception(true);
-  return result;
+  return __runWasmBoundary(() => fn(...__padBigintArgs(fn, 0, bigintArgs, caps, tableSlot)));
 }
 
 // Accept a boxed handle or decoded closure; extra arguments are plain JS values.
@@ -4461,7 +4660,7 @@ function callWasmClosure(closureVal, ...extraArgs) {
     const wasmArgs = extraArgs.map(v => __jsValueToBits(v));
     if (fn) {
       const captures = closure.captures || [];
-      const result = fn(...captures, ...__padBigintArgs(fn, captures.length, wasmArgs, 0, slot));
+      const result = __invokeWasmCallback(fn, slot, ...captures, ...wasmArgs);
       return (typeof result === 'bigint') ? __bitsToJsValue(result) : undefined;
     }
   }
@@ -7086,8 +7285,7 @@ function __callHostFunction(fn, args, receiver = undefined) {
   try {
     return __reflectApply(fn, receiver, __classMethodFns.has(fn) ? args : __hostArgs(fn, args, receiver));
   } catch (error) {
-    if (tryDepth === 0) throw error;
-    currentException = error;
+    __captureException(error);
     return undefined;
   }
 }
@@ -7103,8 +7301,7 @@ function __constructHostFunction(fn, args) {
     }
     return Reflect.construct(fn, __perryClassCtors.has(fn) ? args : args.map(__hostCallback));
   } catch (error) {
-    if (tryDepth === 0) throw error;
-    currentException = error;
+    __captureException(error);
     return undefined;
   }
 }
@@ -7144,9 +7341,7 @@ function __hostAccessor(v) {
   let fn = hostAccessors.get(v);
   if (!fn) {
     fn = function (...args) {
-      const result = __callClosureMethod(v, this, args);
-      __memDispatch.propagate_exception(true);
-      return result;
+      return __runWasmBoundary(() => __callClosureMethod(v, this, args));
     };
     hostAccessors.set(v, fn);
     hostAccessorClosures.set(fn, v);
@@ -7247,9 +7442,7 @@ function __hostCallback(value) {
     // Strict, so a host call without a receiver has an undefined `this`.
     hostCallbacks.set(value, __withKindProto(function () {
       'use strict';
-      const result = __callClosureMethod(value, this, [...arguments]);
-      __memDispatch.propagate_exception(true);
-      return result;
+      return __runWasmBoundary(() => __callClosureMethod(value, this, [...arguments]));
     }, __PerryClosure.protoKindOf(value)));
   }
   return hostCallbacks.get(value);
@@ -7424,6 +7617,45 @@ function __throwNullReceiver(obj, name) {
   throw new TypeError(`Cannot read properties of ${obj}${reading}`);
 }
 
+function __toPropertyKey(v) {
+  if (typeof v === 'string' || typeof v === 'symbol') return v;
+  if (!__holdsProperties(v)) return __String(v);
+  return __reflectOwnKeys({ [__hostKey(v)]: 0 })[0];
+}
+
+function __setProp(obj, key, value, strict = 1, dynamic = false) {
+  if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
+  const k = dynamic ? __toPropertyKey(key) : __String(key);
+  if (!__reflectSet(__Object(obj), k, value, obj) && strict) {
+    throw new TypeError(`Cannot assign to read only property '${__String(k)}' of object`);
+  }
+}
+
+function __deleteProp(obj, key, strict = 1, dynamic = false) {
+  if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
+  const k = dynamic ? __toPropertyKey(key) : __String(key);
+  const ok = __reflectDeleteProperty(__Object(obj), k);
+  if (!ok && strict) {
+    throw new TypeError(`Cannot delete property '${__String(k)}' of object`);
+  }
+  return ok;
+}
+
+// `obj[key]++`: a dynamic key is converted for the read and again for the write, as
+// Node 26 (V8) does: key, get, key, set. ES2024+ converts it once (GetValue stores the
+// key in the reference); Perry follows Node here.
+function __updateProp(obj, key, delta, prefix, strict = 1, dynamic = false) {
+  if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
+  let k = dynamic ? __toPropertyKey(key) : __String(key);
+  let current = __hostKey(obj[k]);
+  const old = delta < 0 ? current-- : current++;
+  if (dynamic) k = __toPropertyKey(key);
+  if (!__reflectSet(__Object(obj), k, current, obj) && strict) {
+    throw new TypeError(`Cannot assign to read only property '${__String(k)}' of object`);
+  }
+  return prefix ? current : old;
+}
+
 // A zero-argument native member in an async (JS) body: a method is called, a member
 // the object has (a getter such as a Response's `status` or `headers`) is the read, and
 // an absent member throws as calling it would.
@@ -7434,28 +7666,39 @@ function __jsNativeMember(obj, name) {
   throw new TypeError(String(name) + ' is not a function');
 }
 
-// A method call emitted in an async (JS) body, in two steps so that, as in `o.m(args)`,
-// the method is looked up before the arguments are evaluated. A user-class instance (see
-// __classInstance) keeps its methods in the WASM function table: a name its class
-// chain defines wins over what the object inherits from Object.prototype (`toString`),
-// and loses only to an own property. Otherwise the property is read exactly once (an
-// inherited getter runs once), and a non-callable result throws in `__jsMethodInvoke`;
-// only names in `__uiMethodMap`, on an instance or a primitive UI handle, keep the bridge
-// route, which `__classDispatch` ends with.
+function __isUiHandle(v) {
+  return typeof v === 'number' && (uiHandles.has(v) || uiStates.has(v));
+}
+
+const __uiMethodAdapters = Object.create(null);
+const __uiMethodFns = new WeakMap();
+function __uiMethodAdapter(name) {
+  let adapter = __uiMethodAdapters[name];
+  if (adapter) return adapter;
+  const uiFn = __perryUiDispatch[__uiMethodMap[name]];
+  if (!uiFn) return undefined;
+  adapter = function () {};
+  __uiMethodAdapters[name] = adapter;
+  __uiMethodFns.set(adapter, uiFn);
+  return adapter;
+}
+
+// Two-step method lookup shared by WASM (`method_get_ref` / `method_invoke_ref`) and async JS
+// bodies so the receiver is checked and the property is read once before arguments are
+// evaluated. User-class methods live on the class prototype (`__classProto`), so one
+// lookup handles own overrides, getters, Proxy traps and inherited class/host methods
+// without probing internal symbols. Only registered UI handles fall back to cached
+// `__uiMethodMap` adapters tracked in `__uiMethodFns`.
 function __jsMethodGet(obj, mname) {
   if (__holdsProperties(mname)) {
     if (obj === null || obj === undefined) __throwNullReceiver(obj, mname);
     mname = __memDispatch.to_property_key(mname);
   }
-  const tagged = obj && typeof obj === 'object' && __classOf(obj)
-    && !__hasOwn(obj, mname);
-  if (tagged && __classHasMethod(__classOf(obj), mname)) {
-    return { r: obj, m: mname, user: true };
-  }
   const f = obj[mname];
-  if ((tagged || typeof obj !== 'object') && typeof f !== 'function'
+  if (typeof f !== 'function' && !__isPerryClosure(f) && __isUiHandle(obj)
     && __hasOwn(__uiMethodMap, mname)) {
-    return { r: obj, m: mname, user: true };
+    const uiAdapter = __uiMethodAdapter(mname);
+    if (uiAdapter) return { r: obj, m: mname, f: uiAdapter };
   }
   return { r: obj, m: mname, f };
 }
@@ -7469,32 +7712,27 @@ const __arrayMethodCallbacks = new Map(Object.getOwnPropertyNames(Array.prototyp
   .map((name) => [Array.prototype[name], __arrayCallbackMethods.includes(name) ? 1 : 0]));
 
 function __jsMethodInvoke(ref, args) {
-  if (ref.user) {
+  const receiver = ref.r;
+  const name = ref.m;
+  const callee = ref.f;
+  const uiFn = __uiMethodFns.get(callee);
+  if (uiFn) {
     // As __invokeWasmCallback: a compiled method that threw under an enclosing WASM
-    // `try` leaves the exception pending; rethrow it here so the async body rejects.
-    const result = __classDispatch(ref.r, ref.m, args);
-    __memDispatch.propagate_exception(true);
-    return result;
+    // `try` leaves the exception pending; rethrow so mem_call or an async body catches it.
+    return __runWasmBoundary(() => uiFn(receiver, ...args));
   }
-  if (__isPerryClosure(ref.f)) {
-    const result = __callClosureMethod(ref.f, ref.r, args);
-    __memDispatch.propagate_exception(true);
-    return result;
+  if (__isPerryClosure(callee)) {
+    return __runWasmBoundary(() => __callClosureMethod(callee, receiver, args));
   }
-  if (typeof ref.f !== 'function') throw new TypeError(String(ref.m) + ' is not a function');
+  if (typeof callee !== 'function') {
+    throw new TypeError(String(name) + ' is not a function');
+  }
   // A compiled class method takes Perry values, as `reflect_apply` passes them.
-  if (__classMethodFns.has(ref.f)) return __reflectApply(ref.f, ref.r, args);
-  const callbacks = __arrayMethodCallbacks.get(ref.f) ?? args.length;
-  return __reflectApply(ref.f, ref.r, __hostArgs(ref.f, args, ref.r, callbacks));
-}
-
-// Own keys only: `mname in methods` would also find Object.prototype's names.
-function __classHasMethod(cls, mname) {
-  for (let c = cls; c; c = classParentTable[c] || null) {
-    const methods = classMethodTable[c];
-    if (methods && __hasOwn(methods, mname)) return true;
+  if (__classMethodFns.has(callee)) {
+    return __runWasmBoundary(() => __reflectApply(callee, receiver, args));
   }
-  return false;
+  const callbacks = __arrayMethodCallbacks.get(callee) ?? args.length;
+  return __reflectApply(callee, receiver, __hostArgs(callee, args, receiver, callbacks));
 }
 
 function __classDispatch(objVal, mname, rawArgs) {
@@ -7502,7 +7740,7 @@ function __classDispatch(objVal, mname, rawArgs) {
   // for bridge names it does not know, where an absent method still yields undefined.
   if (objVal === null || objVal === undefined) __throwNullReceiver(objVal, mname);
   if (typeof objVal !== 'object' && typeof objVal !== 'function') {
-    const fn = Reflect.get(Object.getPrototypeOf(objVal), mname, objVal);
+    const fn = objVal[mname];
     if (typeof fn === 'function') return __callHostFunction(fn, rawArgs, objVal);
   } else if (Array.isArray(objVal) && !__classOf(objVal)) {
     // Array methods whose JS-native impls need a plain-JS callback (not a Perry closure
@@ -7518,8 +7756,8 @@ function __classDispatch(objVal, mname, rawArgs) {
     let cls = __classOf(objVal);
     while (cls) {
       const methods = classMethodTable[cls];
-      // Own keys only (see __classHasMethod): `in` finds Object.prototype's `toString`
-      // in a subclass's table and hands a host function to Table.get.
+      // Own keys only: `in` finds Object.prototype's `toString` in a subclass's
+      // table and hands a host function to Table.get.
       if (methods && __hasOwn(methods, mname)) {
         const slot = methods[mname].funcIdx | 0;
         const fn = wasmInstance?.exports.__indirect_function_table?.get(slot);
@@ -7538,8 +7776,7 @@ function __classDispatch(objVal, mname, rawArgs) {
       if (typeof method === 'function') return __callHostFunction(method, rawArgs, objVal);
       if (__isPerryClosure(method)) return __callClosureMethod(method, objVal, rawArgs);
     } catch (error) {
-      if (tryDepth === 0) throw error;
-      currentException = error;
+      __captureException(error);
       return undefined;
     }
   }
@@ -7584,7 +7821,11 @@ function __jsValueToBits(v) {
   if (v === null) return TAG_NULL;
   if (v === true) return TAG_TRUE;
   if (v === false) return TAG_FALSE;
-  if (typeof v === 'number') { _f64[0] = v; return _u64[0]; }
+  if (typeof v === 'number') {
+    if (v !== v) return CANONICAL_NAN;
+    _f64[0] = v;
+    return _u64[0];
+  }
   if (typeof v === 'string') {
     const id = stringTable.length;
     stringTable.push(v);
@@ -7593,6 +7834,131 @@ function __jsValueToBits(v) {
   // Object/Array/Function → store as handle
   const id = allocHandle(v);
   return (POINTER_TAG << 48n) | BigInt(id);
+}
+
+// Cached linear-memory views and BigInt-free slot codec for mem_call / mem_call_i32.
+// Views are refreshed whenever `wasmMemory.buffer` detaches or resizes (e.g. memory.grow).
+const __Uint32Array = Uint32Array;
+const __Float64Array = Float64Array;
+const __DataView = DataView;
+const __RangeError = RangeError;
+let _isLittleEndian = new Uint8Array(new Uint16Array([0x00FF]).buffer)[0] === 0xFF;
+let _memBuf = null;
+let _memU32 = null;
+let _memF64 = null;
+let _memDV = null;
+let _memLen = 0;
+
+function __refreshMem() {
+  const buf = wasmMemory && wasmMemory.buffer;
+  if (!buf) {
+    _memBuf = null;
+    _memU32 = null;
+    _memF64 = null;
+    _memDV = null;
+    _memLen = 0;
+    return;
+  }
+  if (buf !== _memBuf || buf.byteLength !== _memLen) {
+    _memBuf = buf;
+    _memLen = buf.byteLength;
+    if ((_memLen & 7) === 0) {
+      _memU32 = new __Uint32Array(buf);
+      _memF64 = new __Float64Array(buf);
+    } else {
+      _memU32 = new __Uint32Array(buf, 0, __Math.floor(_memLen / 4));
+      _memF64 = new __Float64Array(buf, 0, __Math.floor(_memLen / 8));
+    }
+    _memDV = new __DataView(buf);
+  }
+}
+
+function __readSlot(byteOffset) {
+  let lo, hi;
+  if (_isLittleEndian) {
+    const idx32 = byteOffset >>> 2;
+    lo = _memU32[idx32];
+    hi = _memU32[idx32 + 1];
+  } else {
+    lo = _memDV.getUint32(byteOffset, true);
+    hi = _memDV.getUint32(byteOffset + 4, true);
+  }
+  if ((hi >>> 18) === 0x1FFF) {
+    if (hi === 0x7FFC0000) {
+      if (lo === 1) return undefined;
+      if (lo === 2) return null;
+      if (lo === 3) return false;
+      if (lo === 4) return true;
+    } else {
+      const tag = hi >>> 16;
+      if (tag === 0x7FFF) return stringTable[lo];
+      if (tag === 0x7FFD) return handleStore.get(lo);
+      if (tag === 0x7FFE) return lo | 0;
+    }
+  }
+  return _isLittleEndian ? _memF64[byteOffset >>> 3] : _memDV.getFloat64(byteOffset, true);
+}
+
+function __writeSlot(byteOffset, v) {
+  let hi, lo;
+  if (v === undefined) {
+    hi = 0x7FFC0000; lo = 1;
+  } else if (v === null) {
+    hi = 0x7FFC0000; lo = 2;
+  } else if (v === false) {
+    hi = 0x7FFC0000; lo = 3;
+  } else if (v === true) {
+    hi = 0x7FFC0000; lo = 4;
+  } else if (typeof v === 'number') {
+    if (v !== v) {
+      // Canonicalize all NaNs so arbitrary payloads cannot forge a NaN-box tag.
+      hi = 0x7FF80000; lo = 0;
+    } else {
+      if (_isLittleEndian) {
+        _memF64[byteOffset >>> 3] = v;
+      } else {
+        _memDV.setFloat64(byteOffset, v, true);
+      }
+      return;
+    }
+  } else if (typeof v === 'string') {
+    const id = stringTable.length;
+    stringTable.push(v);
+    hi = 0x7FFF0000; lo = id >>> 0;
+  } else {
+    const id = allocHandle(v);
+    hi = 0x7FFD0000; lo = id >>> 0;
+  }
+  if (_isLittleEndian) {
+    const idx32 = byteOffset >>> 2;
+    _memU32[idx32] = lo;
+    _memU32[idx32 + 1] = hi;
+  } else {
+    _memDV.setUint32(byteOffset, lo, true);
+    _memDV.setUint32(byteOffset + 4, hi, true);
+  }
+}
+
+// Dense dispatch caches indexed by static string-table ID, built once `_start()` finishes.
+// During `_start()`, or for runtime-allocated string IDs >= `__staticStrCount`, callers
+// fall back to `stringTable[id]` lookup.
+let __staticStrCount = 0;
+let __memFnById = null;
+let __i32FnById = null;
+
+function __buildMemDispatchCache() {
+  const count = stringTable.length;
+  const memFns = new Array(count);
+  const i32Fns = new Array(count);
+  for (let i = 0; i < count; i++) {
+    const name = stringTable[i];
+    const coreFn = __memDispatch[name];
+    memFns[i] = coreFn || __perryUiDispatch[name] || null;
+    i32Fns[i] = coreFn || null;
+  }
+  __memFnById = memFns;
+  __i32FnById = i32Fns;
+  __staticStrCount = count;
 }
 
 // Boot the WASM module
@@ -7611,10 +7977,25 @@ async function bootPerryWasm(wasmBase64, ffiImports) {
   const { instance } = await WebAssembly.instantiate(wasmBytes, imports);
   wasmInstance = instance;
   wasmMemory = instance.exports.memory;
-  // Call the entry point
-  if (instance.exports._start) {
-    instance.exports._start();
-  } else if (instance.exports.main) {
-    instance.exports.main();
-  }
+  __staticStrCount = 0;
+  __memFnById = null;
+  __i32FnById = null;
+  __refreshMem();
+  __syncExcFlag();
+  __withZeroWasmDepth(() => {
+    const savedSp = __getArgSp();
+    try {
+      // Call the entry point
+      if (instance.exports._start) {
+        instance.exports._start();
+        __buildMemDispatchCache();
+      } else if (instance.exports.main) {
+        instance.exports.main();
+        __buildMemDispatchCache();
+      }
+    } catch (error) {
+      __setArgSp(savedSp);
+      throw error;
+    }
+  });
 }

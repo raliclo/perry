@@ -26,6 +26,13 @@ impl WasmModuleEmitter {
         let t_void = self.get_type_idx(vec![], vec![]);
         let t_i32_i32_void = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![]);
         let t_void_i32 = self.get_type_idx(vec![], vec![ValType::I32]);
+        let t_i32_i32 = self.get_type_idx(vec![ValType::I32], vec![ValType::I32]);
+        let t_i32_i32_i32 = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
+        let t_i32_externref = self.get_type_idx(vec![ValType::I32], vec![ValType::EXTERNREF]);
+        let t_method_invoke_ref = self.get_type_idx(
+            vec![ValType::EXTERNREF, ValType::I32, ValType::I32, ValType::I32],
+            vec![ValType::I64],
+        );
         let t_mem_call = self.get_type_idx(
             vec![ValType::F64, ValType::F64, ValType::I32],
             vec![ValType::F64],
@@ -48,6 +55,14 @@ impl WasmModuleEmitter {
             has_exception: add_import("has_exception", t_void_i32),
             mem_call: add_import("mem_call", t_mem_call),
             mem_call_i32: add_import("mem_call_i32", t_mem_call_i32),
+            str_nonempty: add_import("str_nonempty", t_i32_i32),
+            handle_is_truthy: add_import("handle_is_truthy", t_i32_i32),
+            str_eq_id: add_import("str_eq_id", t_i32_i32_i32),
+            handle_strict_eq: add_import("handle_strict_eq", t_i32_i32_i32),
+            // (base_addr) -> externref transient method reference
+            method_get_ref: add_import("method_get_ref", t_i32_externref),
+            // (ref, arg_count, base_addr, is_spread) -> i64 result
+            method_invoke_ref: add_import("method_invoke_ref", t_method_invoke_ref),
         };
         self.num_imports = import_entries.len() as u32;
         self.rt = Some(rt);
@@ -67,6 +82,8 @@ impl WasmModuleEmitter {
         // holds an arrow: `super` inside it resolves from that class. Any other closure
         // (an object literal's method) has its own home object.
         let mut closure_class: std::collections::HashMap<(usize, FuncId), String> =
+            Default::default();
+        let mut closure_strict: std::collections::HashMap<(usize, FuncId), bool> =
             Default::default();
         let mut proto_kinds = Vec::new();
         // (mod_idx, FuncId, name, length, constructible) of every closure.
@@ -157,8 +174,16 @@ impl WasmModuleEmitter {
             // One function per FuncId: a closure the HIR reaches by two paths (a static
             // field initializer is also in `init`) is emitted once.
             let mut seen = std::collections::HashSet::new();
-            for (fid, params, body, caps, mut_caps, this, is_arrow, (is_async, is_generator)) in
-                module_closures
+            for (
+                fid,
+                params,
+                body,
+                caps,
+                mut_caps,
+                this,
+                is_arrow,
+                (is_async, is_generator, is_strict),
+            ) in module_closures
             {
                 if seen.insert(fid) {
                     let kind = FnProtoKind::of_closure(module, fid, is_async, is_generator, &body);
@@ -171,6 +196,7 @@ impl WasmModuleEmitter {
                         fn_length(&params),
                         !is_arrow && kind == FnProtoKind::Function,
                     ));
+                    closure_strict.insert((mod_idx, fid), is_strict);
                     closure_funcs.push((fid, params, body, caps, mut_caps, this, mod_idx));
                 }
             }
@@ -254,6 +280,8 @@ impl WasmModuleEmitter {
         let init_strings_idx = user_func_idx;
         let init_strings_type = t_void;
         user_func_idx += 1;
+        self.inline_ops = InlineOps::reserve(&mut user_func_idx);
+        let inline_op_types = self.inline_op_types();
 
         // Register user functions from all modules (skip async ones).
         // FuncId is only unique within a module, so we build per-module func_maps
@@ -587,6 +615,10 @@ impl WasmModuleEmitter {
         // reads the counter.
         let start_idx = user_func_idx;
         let start_type = t_void;
+        let exc_prop_void_type = self.get_type_idx(vec![ValType::I32], vec![]);
+        let exc_prop_i64_type = self.get_type_idx(vec![ValType::I32], vec![ValType::I64]);
+        self.exc_propagate_void_fn = start_idx + 1;
+        self.exc_propagate_i64_fn = start_idx + 2;
 
         // Issue #1071: build cross-module imported-variable → WASM global map.
         // The HIR lowers `import { FOO } from './m'` value reads (where FOO is
@@ -758,6 +790,10 @@ impl WasmModuleEmitter {
         // Add a NaN-safe temp global for mem_store_slot (Firefox canonicalizes locals)
         self.nan_temp_global = self.num_globals;
         self.num_globals += 1;
+        self.has_exc_global = self.num_globals;
+        self.num_globals += 1;
+        self.wasm_depth_global = self.num_globals;
+        self.num_globals += 1;
 
         // Build the WASM module
         let mut wasm_module = Module::new();
@@ -810,6 +846,9 @@ impl WasmModuleEmitter {
         let mut func_section = FunctionSection::new();
         // __init_strings
         func_section.function(init_strings_type);
+        for type_idx in inline_op_types {
+            func_section.function(type_idx);
+        }
         // User functions (skip async — they are imports)
         for (_, module) in modules {
             for func in &module.functions {
@@ -885,6 +924,8 @@ impl WasmModuleEmitter {
         }
         // _start
         func_section.function(start_type);
+        func_section.function(exc_prop_void_type);
+        func_section.function(exc_prop_i64_type);
         wasm_module.section(&func_section);
 
         // --- Table section (for indirect calls / closures) ---
@@ -1024,12 +1065,16 @@ impl WasmModuleEmitter {
                 self.func_map = self.module_func_maps[*mod_idx].clone();
                 self.current_mod_idx = *mod_idx;
                 let home_class = closure_class.get(&(*mod_idx, *func_id)).map(String::as_str);
+                let is_strict = closure_strict
+                    .get(&(*mod_idx, *func_id))
+                    .copied()
+                    .unwrap_or(false);
                 compiled_bodies.push(self.compile_closure(
                     params,
                     body,
                     captures,
                     mutable_captures,
-                    *this,
+                    (*this, is_strict),
                     home_class,
                 ));
             }
@@ -1069,7 +1114,8 @@ impl WasmModuleEmitter {
                 let no_locals = BTreeMap::new();
                 let infos: Vec<(u32, u32)> =
                     self.fn_info_globals.iter().map(|(&f, &g)| (f, g)).collect();
-                let mut ctx = FuncEmitCtx::new(self, &no_locals, start_temp_local, start_temp_i32);
+                let mut ctx =
+                    FuncEmitCtx::new(self, &no_locals, start_temp_local, start_temp_i32, false);
                 for (func_idx, gidx) in infos {
                     let name = ctx.emitter.fn_names.get(&func_idx).copied().unwrap_or(0);
                     let length = ctx.emitter.fn_lengths.get(&func_idx).copied().unwrap_or(0);
@@ -1106,6 +1152,7 @@ impl WasmModuleEmitter {
                             &per_module_init_locals[mod_idx],
                             start_temp_local,
                             start_temp_i32,
+                            module.init_is_strict,
                         );
                         ctx.returns_value = false;
                         ctx.emit_expr(&mut func, init);
@@ -1311,7 +1358,13 @@ impl WasmModuleEmitter {
                 self.func_map = self.module_func_maps[mod_idx].clone();
                 self.current_mod_idx = mod_idx;
                 let mod_locals = &per_module_init_locals[mod_idx];
-                let mut ctx = FuncEmitCtx::new(self, mod_locals, start_temp_local, start_temp_i32);
+                let mut ctx = FuncEmitCtx::new(
+                    self,
+                    mod_locals,
+                    start_temp_local,
+                    start_temp_i32,
+                    module.init_is_strict,
+                );
                 ctx.returns_value = false;
                 for stmt in &module.init {
                     ctx.emit_stmt(&mut func, stmt, false);
@@ -1321,6 +1374,8 @@ impl WasmModuleEmitter {
             func.instruction(&Instruction::End);
             compiled_bodies.push(func);
         }
+        compiled_bodies.extend(self.exc_propagate_helpers());
+        let inline_op_bodies = self.inline_op_functions();
 
         // --- Memory section ---
         // Every body is compiled, so every string is interned: the table is final.
@@ -1349,15 +1404,22 @@ impl WasmModuleEmitter {
         if self.num_globals > 0 || !rest_param_exports.is_empty() {
             let mut global_section = GlobalSection::new();
             for g in 0..self.num_globals {
-                if g == self.nan_temp_global {
-                    // Stack pointer for arg buffer (i32, initialized to 0x10000)
+                if g == self.nan_temp_global
+                    || g == self.has_exc_global
+                    || g == self.wasm_depth_global
+                {
+                    let init = if g == self.nan_temp_global {
+                        0x10000
+                    } else {
+                        0
+                    };
                     global_section.global(
                         GlobalType {
                             val_type: ValType::I32,
                             mutable: true,
                             shared: false,
                         },
-                        &wasm_encoder::ConstExpr::i32_const(0x10000),
+                        &wasm_encoder::ConstExpr::i32_const(init),
                     );
                 } else {
                     // Regular i64 global for module-level variables (NaN-boxed)
@@ -1390,6 +1452,13 @@ impl WasmModuleEmitter {
         export_section.export("_start", ExportKind::Func, start_idx);
         export_section.export("memory", ExportKind::Memory, 0);
         export_section.export("__indirect_function_table", ExportKind::Table, 0);
+        export_section.export("__perry_arg_sp", ExportKind::Global, self.nan_temp_global);
+        export_section.export("__perry_has_exc", ExportKind::Global, self.has_exc_global);
+        export_section.export(
+            "__perry_wasm_depth",
+            ExportKind::Global,
+            self.wasm_depth_global,
+        );
         // Export all user functions so async JS code can call them by index.
         for idx in self.num_imports..start_idx {
             export_section.export(&format!("__wasm_func_{}", idx), ExportKind::Func, idx);
@@ -1461,6 +1530,9 @@ impl WasmModuleEmitter {
             }
             func.instruction(&Instruction::End);
             code_section.function(&func);
+        }
+        for func in &inline_op_bodies {
+            code_section.function(func);
         }
 
         for func in compiled_bodies {
