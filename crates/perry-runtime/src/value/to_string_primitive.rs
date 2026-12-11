@@ -29,9 +29,8 @@ crate::perry_thread_local! {
 ///
 /// Returns `Some(primitive_f64)` when a callable `toString`/`valueOf` was
 /// found on the object (own property or anywhere on its prototype chain,
-/// reusing the same `js_object_get_field_by_name` resolution +
-/// `clone_closure_rebind_this` receiver-binding the method-dispatch tower
-/// uses — see #1969/#1982) and produced a primitive. Returns `None` when
+/// reusing the same `js_object_get_field_by_name` resolution the
+/// method-dispatch tower uses — see #1969/#1982) and produced a primitive. Returns `None` when
 /// neither method exists / is callable / yields a primitive, so the caller
 /// falls back to `"[object Object]"`.
 ///
@@ -488,15 +487,9 @@ pub(crate) unsafe fn call_own_method(method: f64, receiver: f64) -> Option<f64> 
     {
         return None;
     }
-    // Rebind `this` to the receiver — an assigned closure may have baked a
-    // different value into its reserved `this` slot (an inherited or bound
-    // method), exactly as the method-dispatch tower does (#1982).
-    let this_scope = crate::gc::RuntimeHandleScope::new(); // #9445
-    let receiver = this_scope.root_nanbox_f64(receiver);
-    let bound = crate::closure::clone_closure_rebind_this(bits, receiver.get_nanbox_f64());
     let ret = crate::closure::native_call_value_this(
-        f64::from_bits(bound),
-        crate::closure::JsThis::from_f64(receiver.get_nanbox_f64()),
+        method,
+        crate::closure::JsThis::from_f64(receiver),
         std::ptr::null(),
         0,
     );
@@ -676,15 +669,8 @@ unsafe fn call_method_for_primitive(
             MethodOutcome::Absent
         };
     }
-    // Rebind `this` to the receiver: an INHERITED object-literal method
-    // (`Object.create(proto)`) bakes its reserved `this` slot to the
-    // prototype at construction time, and a bound-method closure carries the
-    // wrong `this` until rebound. For OWN methods the slot already is the
-    // receiver, so rebinding is a correct no-op. Mirrors #1982.
-    let recv = value_handle.get_nanbox_f64();
-    let bound = crate::closure::clone_closure_rebind_this(method_bits, recv);
     let ret = crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(method_bits),
         crate::closure::JsThis::from_f64(value_handle.get_nanbox_f64()),
         std::ptr::null(),
         0,
@@ -737,13 +723,8 @@ unsafe fn call_function_method(
         return FunctionMethodOutcome::NonCallable;
     }
 
-    let method_handle = scope.root_nanbox_f64(method);
-    let bound = crate::closure::clone_closure_rebind_this(
-        method_handle.get_nanbox_u64(),
-        value_handle.get_nanbox_f64(),
-    );
     let ret = crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        method,
         crate::closure::JsThis::from_f64(value_handle.get_nanbox_f64()),
         std::ptr::null(),
         0,

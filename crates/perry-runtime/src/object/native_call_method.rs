@@ -325,13 +325,8 @@ unsafe fn call_primitive_closure_value(
         crate::object::js_object_coerce(receiver_h.get_nanbox_f64())
     };
     let this_h = scope.root_nanbox_f64(this_receiver);
-    let bound = crate::closure::clone_closure_rebind_this(
-        value_h.get_nanbox_u64(),
-        this_h.get_nanbox_f64(),
-    );
-    let bound_h = scope.root_nanbox_u64(bound);
     let result = crate::closure::native_call_value_this(
-        bound_h.get_nanbox_f64(),
+        value_h.get_nanbox_f64(),
         crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
         args_ptr,
         args_len,
@@ -900,30 +895,6 @@ unsafe fn native_call_method_value_inner(
         }
         return f64::from_bits(crate::value::TAG_UNDEFINED);
     }
-
-    // #321 (effect Context/Layer): a symbol-keyed method INHERITED via
-    // `Object.create(proto)` is stored under the *prototype's* identity, and
-    // object-literal computed-key methods bake their receiver into a reserved
-    // `this` capture slot at construction time (see
-    // `symbol.rs::js_object_set_symbol_method` /
-    // `dynamic_props.rs::clone_closure_rebind_this`). So when `o = Object.create(P)`
-    // resolves `o[SYM]()`, the closure we get back carries `this === P`, not
-    // `this === o`, and the receiver argument alone can't override the baked-in slot.
-    // When the symbol method is NOT an OWN property of the receiver (i.e. it was
-    // inherited through the prototype chain), rebind its `this` slot to the
-    // receiver before invoking. `clone_closure_rebind_this` is a no-op for
-    // non-`captures_this` closures and for non-closure values, so own methods
-    // (whose slot is already the receiver), effect's Tag-class symbol *statics*
-    // (plain data values), and any closure that doesn't read `this` are all left
-    // untouched — keeping the #1758/#36/#321 closure-proto-chain paths intact.
-    let field = if is_symbol_key && !crate::symbol::has_own_symbol_property(object, key) {
-        f64::from_bits(crate::closure::clone_closure_rebind_this(
-            field.to_bits(),
-            object,
-        ))
-    } else {
-        field
-    };
 
     call_field_this(field, object, args_ptr, args_len, callee_text)
 }
@@ -1658,24 +1629,16 @@ unsafe fn native_call_method_tower_keyed(
                     ) as usize);
                 if resolved {
                     let method_handle = root_scope.root_nanbox_f64(f64::from_bits(method.bits()));
-                    let bound = crate::closure::clone_closure_rebind_this(
-                        method_handle.get_nanbox_f64().to_bits(),
-                        object(),
-                    );
                     let args = refreshed_args();
-                    // `clone_closure_rebind_this` only rewrites a closure that
-                    // carries CAPTURES_THIS_FLAG; it returns a native builtin
-                    // (and an arrow, and a generator step) UNCHANGED. Native
-                    // method bodies take their receiver as the `this`
+                    // Native method bodies take their receiver as the `this`
                     // parameter — the same #7576 property that made the
                     // `%IteratorPrototype%.next` THUNK throw — so without
                     // passing it here `Object.prototype.isPrototypeOf` saw no
                     // `this` ("called on null or undefined") and
                     // `Object(true).valueOf()` saw the wrong one ("called on
-                    // incompatible receiver"). #9244. The receiver is re-read
-                    // from its root here, after the clone above allocated.
+                    // incompatible receiver"). #9244.
                     return crate::closure::native_call_value_this(
-                        f64::from_bits(bound),
+                        method_handle.get_nanbox_f64(),
                         crate::closure::JsThis::from_f64(object()),
                         args.as_ptr(),
                         args.len(),
@@ -1972,21 +1935,14 @@ unsafe fn native_call_method_tower_keyed(
                 {
                     throw_member_not_a_function(&key, "", method_name);
                 }
-                // #6438: same rebind as the GC_TYPE_CLOSURE arm below —
-                // `closure_get_dynamic_prop` may return a method read off the
-                // closure's `Object.setPrototypeOf` proto, whose bound `this`
-                // (an object-literal method binds the literal) would otherwise
-                // win over the receiver argument and leave `this` as the PROTO.
-                let bound = crate::closure::clone_closure_rebind_this(
-                    dyn_val.get_nanbox_u64(),
-                    f64::from_bits(object().to_bits()),
-                );
-                // #7803: `clone_closure_rebind_this` above ALLOCATES, so the
-                // caller's raw `args_ptr` buffer holds pre-move addresses from
-                // here on. `arg_handles` is what the collector rewrites; the
-                // buffer is not. Same reasoning as #7528's receiver fix, which
-                // introduced `refreshed_args` and reached ten sites but not
-                // this one.
+                // #6438: `closure_get_dynamic_prop` may return a method read
+                // off the closure's `Object.setPrototypeOf` proto; it runs on
+                // the receiver.
+                let bound = dyn_val.get_nanbox_u64();
+                // #7803: the probes above can collect, so the caller's raw
+                // `args_ptr` buffer holds pre-move addresses from here on.
+                // `arg_handles` is what the collector rewrites; the buffer is
+                // not (#7528's `refreshed_args`).
                 let call_args = refreshed_args();
                 let result = if crate::proxy_hooks::proxy_is_proxy(f64::from_bits(bound)) == 1 {
                     crate::proxy_hooks::call_proxy_value_with_this(
@@ -2055,17 +2011,12 @@ unsafe fn native_call_method_tower_keyed(
                             getter,
                             crate::closure::JsThis::from_f64(object()),
                         );
-                        let bound = crate::closure::clone_closure_rebind_this(
-                            method_fn.to_bits(),
-                            object(),
-                        );
-                        // #7803: two collection points above this line — the
-                        // getter is USER CODE and the rebind allocates — so
-                        // the caller's raw buffer is stale. Re-read the rooted
+                        // #7803: the getter above is USER CODE, so the
+                        // caller's raw buffer is stale. Re-read the rooted
                         // arguments.
                         let call_args = refreshed_args();
                         return crate::closure::native_call_value_this(
-                            f64::from_bits(bound),
+                            method_fn,
                             crate::closure::JsThis::from_f64(object()),
                             call_args.as_ptr(),
                             call_args.len(),
@@ -2326,17 +2277,10 @@ unsafe fn native_call_method_tower_keyed(
                 method_name = name;
             }
             if dyn_val.to_bits() != crate::value::TAG_UNDEFINED {
-                let recv_bits = jsval().bits();
                 // #6438: `closure_get_dynamic_prop` also walks the closure's
                 // `Object.setPrototypeOf` chain, so `dyn_val` may be a method
-                // read off the PROTO object — and an object-literal method
-                // carries a bound `this` (the literal). A bound `this` wins over
-                // the receiver argument, so passing the receiver alone left
-                // `this` as the PROTO. Rebind to the receiver, exactly as the
-                // ObjectHeader arm does for its inherited-field dispatch
-                // (`clone_closure_rebind_this` + the receiver argument) — that
-                // asymmetry is why a plain-object receiver worked and a FUNCTION
-                // receiver did not.
+                // read off the PROTO object. It runs on the receiver, exactly
+                // as the ObjectHeader arm runs an inherited field.
                 //
                 // @effect/platform's HttpApiGroup is built this way:
                 //
@@ -2351,15 +2295,11 @@ unsafe fn native_call_method_tower_keyed(
                 // `this.endpoints` as undefined, and threw
                 // "Cannot convert undefined or null to object" out of
                 // `Object.keys` — killing `HttpApi` construction at module init.
-                let bound = crate::closure::clone_closure_rebind_this(
-                    dyn_val.to_bits(),
-                    f64::from_bits(recv_bits),
-                );
-                // The read and the clone above allocate: the receiver and the
-                // arguments come from their roots.
+                // The read above allocates: the receiver and the arguments
+                // come from their roots.
                 let call_args = refreshed_args();
                 return crate::closure::native_call_value_this(
-                    f64::from_bits(bound),
+                    dyn_val,
                     crate::closure::JsThis::from_f64(object()),
                     call_args.as_ptr(),
                     call_args.len(),
@@ -2486,13 +2426,8 @@ unsafe fn native_call_method_tower_keyed(
                 // method must be looked up on the prototype, as for [[Get]].
                 let field_val = crate::object::key_attrs::object_slot_data(obj as *const _, slot);
                 if field_val.bits() != crate::value::TAG_HOLE {
-                    // Keep the existing boxed and legacy raw-closure bridge.
-                    let bound = crate::closure::clone_closure_rebind_this(
-                        field_val.bits(),
-                        f64::from_bits(jsval().bits()),
-                    );
                     return crate::closure::native_call_value_this(
-                        f64::from_bits(bound),
+                        f64::from_bits(field_val.bits()),
                         crate::closure::JsThis::from_f64(object()),
                         args_ptr,
                         args_len,
@@ -2546,12 +2481,8 @@ unsafe fn native_call_method_tower_keyed(
                         method_name,
                     )
                 {
-                    let bound = crate::closure::clone_closure_rebind_this(
-                        field_val.bits(),
-                        f64::from_bits(jsval().bits()),
-                    );
                     let result = crate::closure::native_call_value_this(
-                        f64::from_bits(bound),
+                        f64::from_bits(field_val.bits()),
                         crate::closure::JsThis::from_f64(object()),
                         args_ptr,
                         args_len,
@@ -2823,17 +2754,12 @@ unsafe fn call_invalid_utf8_method_exact(
         key_value.get_nanbox_f64(),
     );
     let value = scope.root_nanbox_u64(value.to_bits());
-    let rebound = crate::closure::clone_closure_rebind_this(
-        value.get_nanbox_u64(),
-        receiver.get_nanbox_f64(),
-    );
-    let rebound = scope.root_nanbox_u64(rebound);
-    // Rebinding can allocate. Refresh both the receiver and arguments only
-    // after the callee has been rooted, immediately before entering user code.
+    // The read above can allocate: the receiver and arguments are re-read
+    // from their roots immediately before entering user code.
     let this_value = receiver.get_nanbox_f64();
     let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(&args);
     Some(crate::closure::native_call_value_this(
-        f64::from_bits(rebound.get_nanbox_u64()),
+        f64::from_bits(value.get_nanbox_u64()),
         crate::closure::JsThis::from_f64(this_value),
         args.as_ptr(),
         args.len(),

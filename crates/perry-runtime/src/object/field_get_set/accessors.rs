@@ -722,9 +722,8 @@ pub(crate) unsafe fn invoke_accessor_getter(get_bits: u64, receiver: f64) -> JSV
     // sloppy getter; a strict getter observes the raw primitive.
     //
     // #9417: every value below is GC-managed and lives across an allocation.
-    // `coerce_call_this` boxes a primitive receiver, `clone_closure_rebind_this`
-    // allocates a fresh `ClosureHeader`, and the getter call runs USER CODE —
-    // any of the three can drive an evacuating young-gen minor. A bare Rust
+    // `coerce_call_this` boxes a primitive receiver and the getter call runs
+    // USER CODE — either can drive an evacuating young-gen minor. A bare Rust
     // local is exactly the slot the collector cannot see or rewrite (#7249,
     // #7498), and the receiver here is not merely read afterwards: it is
     // passed to the getter as its `this`. A stale copy would install a
@@ -735,7 +734,7 @@ pub(crate) unsafe fn invoke_accessor_getter(get_bits: u64, receiver: f64) -> JSV
     // claude-code reported as `Cannot read properties of undefined (reading
     // 'def')` on its unauthenticated path.
     //
-    // Root all four and re-read each at its point of use.
+    // Root them and re-read each at its point of use.
     let scope = crate::gc::RuntimeHandleScope::new();
     let get_h = scope.root_nanbox_u64(get_bits);
     let recv_h = scope.root_nanbox_f64(eff_receiver);
@@ -757,9 +756,7 @@ pub(crate) unsafe fn invoke_accessor_getter(get_bits: u64, receiver: f64) -> JSV
         recv_h.get_nanbox_f64(),
     );
     let recv_h = scope.root_nanbox_f64(coerced);
-    let call_bits =
-        crate::closure::clone_closure_rebind_this(get_h.get_nanbox_u64(), recv_h.get_nanbox_f64());
-    let call_h = scope.root_nanbox_u64(call_bits);
+    let call_h = get_h;
     if (call_h.get_nanbox_u64() & crate::value::POINTER_MASK) == 0 {
         return JSValue::undefined();
     }
@@ -806,9 +803,7 @@ pub(crate) unsafe fn invoke_accessor_setter(set_bits: u64, receiver: f64, value:
         recv_h.get_nanbox_f64(),
     );
     let recv_h = scope.root_nanbox_f64(coerced);
-    let call_bits =
-        crate::closure::clone_closure_rebind_this(set_h.get_nanbox_u64(), recv_h.get_nanbox_f64());
-    let call_h = scope.root_nanbox_u64(call_bits);
+    let call_h = set_h;
     if (call_h.get_nanbox_u64() & crate::value::POINTER_MASK) == 0 {
         return;
     }
@@ -915,18 +910,6 @@ pub(crate) unsafe fn primitive_object_prototype_accessor(
     Some(invoke_accessor_getter(acc.get, receiver))
 }
 
-unsafe fn bind_closure_value_to_receiver(value: JSValue, receiver: f64) -> JSValue {
-    let bits = value.bits();
-    if (bits & crate::value::TAG_MASK) != crate::value::POINTER_TAG {
-        return value;
-    }
-    let ptr = (bits & crate::value::POINTER_MASK) as usize;
-    if !crate::closure::is_closure_ptr(ptr) {
-        return value;
-    }
-    JSValue::from_bits(crate::closure::clone_closure_rebind_this(bits, receiver))
-}
-
 pub(crate) unsafe fn primitive_builtin_prototype_property(
     mut key: *const crate::StringHeader,
     mut receiver: f64,
@@ -987,7 +970,7 @@ pub(crate) unsafe fn primitive_builtin_prototype_property(
     if value.is_undefined() {
         return None;
     }
-    Some(bind_closure_value_to_receiver(value, receiver))
+    Some(value)
 }
 
 /// The Boolean/BigInt property-read lane carries a NaN-boxed primitive rather
@@ -1037,11 +1020,7 @@ pub(crate) unsafe fn primitive_tagged_prototype_property(
     if value.is_undefined() {
         return None;
     }
-    let value_h = scope.root_nanbox_u64(value.bits());
-    Some(bind_closure_value_to_receiver(
-        JSValue::from_bits(value_h.get_nanbox_u64()),
-        receiver_h.get_nanbox_f64(),
-    ))
+    Some(value)
 }
 
 pub(crate) unsafe fn string_index_value(

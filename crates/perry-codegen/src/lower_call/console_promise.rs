@@ -1718,13 +1718,10 @@ pub fn try_lower_closure_call_fallthrough(
     //   callee   | every argument
     //   argument | the arguments after it + the rebind unbox
     //
-    // The rebind unbox is a collection point that only exists on the
-    // member-shaped path: `js_closure_unbox_callee_checked_rebind` calls
-    // `clone_closure_rebind_this`, which allocates a fresh closure
-    // (`closure/dynamic_props.rs:1040`) when the callee captures `this`. It
-    // sits BELOW the last argument and ABOVE `js_closure_callN`, so the
-    // arguments are re-read after it, not before — see
-    // `RootedOperands::reread_one`. The receiverless path takes
+    // The member-shaped path's unbox, `js_closure_unbox_callee_checked_rebind`,
+    // is rooted as a collection point. It sits BELOW the last argument and
+    // ABOVE `js_closure_callN`, so the arguments are re-read after it, not
+    // before — see `RootedOperands::reread_one`. The receiverless path takes
     // `js_closure_unbox_callee_checked`, which is a tag check and a mask and
     // allocates nothing, so `f(x, y)` on inert operands emits exactly the IR it
     // emitted before this change.
@@ -1886,23 +1883,14 @@ fn lower_closure_call_rooted<'a>(
     // `js_closure_callN` as a wild `*const ClosureHeader` and SIGSEGV on
     // the header read. The checked unbox throws `TypeError: value is not
     // a function` for any non-`POINTER_TAG` value.
-    // #6475: a member-shaped call (`o.m(args)`) must rebind an
-    // object-literal method's baked `this` capture slot to the receiver —
-    // the slot wins over the `this` parameter passed below, so a method
-    // inherited via `Object.setPrototypeOf(obj, proto)` otherwise runs
-    // with `this` bound to the proto literal (effect's Pipeable
-    // `TagClass.pipe(...)` composed against the wrong `this` and
-    // HttpApiBuilder.group returned a curried function instead of a
-    // Layer). The rebind variant is a no-op for closures that don't
-    // capture `this`, so plain functions and arrows are untouched;
-    // receiverless calls keep the plain checked unbox.
+    // #6475: a member-shaped call (`o.m(args)`) unboxes through the
+    // receiver-taking variant; the receiver reaches the callee as the `this`
+    // parameter below. Receiverless calls keep the plain checked unbox.
     //
-    // #7154: this is also the collection point that sits between the arguments
-    // and the dispatch. `clone_closure_rebind_this` ALLOCATES a replacement
-    // closure when the callee captures `this`, so the arguments are re-read
-    // below it — hoisting the unbox above the argument list instead is not an
-    // option, because its throw is observable and the spec evaluates arguments
-    // before it.
+    // #7154: the arguments are re-read below the unbox, which the rooting
+    // treats as a collection point — hoisting the unbox above the argument
+    // list instead is not an option, because its throw is observable and the
+    // spec evaluates arguments before it.
     let closure_handle = match method_recv {
         Some(ref this_val) => {
             let text = ctx.strings.pending_callee_text_operand();

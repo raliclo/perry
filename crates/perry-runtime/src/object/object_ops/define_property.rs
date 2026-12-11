@@ -83,7 +83,7 @@ unsafe fn define_property_on_handle(
         } else if get_field.is_undefined() {
             0
         } else {
-            crate::closure::clone_closure_rebind_this(get_field.bits(), obj_value)
+            get_field.bits()
         });
         let set_field = descriptor.read_named(b"set");
         let set_bits = if !has_set {
@@ -91,7 +91,7 @@ unsafe fn define_property_on_handle(
         } else if set_field.is_undefined() {
             0
         } else {
-            crate::closure::clone_closure_rebind_this(set_field.bits(), obj_value)
+            set_field.bits()
         };
         set_accessor_descriptor(
             hid as usize,
@@ -481,10 +481,7 @@ pub(crate) unsafe fn apply_property_descriptor(
                     let set_field = scope.root_nanbox_u64(descriptor.read_named(b"set").bits());
                     let get_bits = scope.root_nanbox_u64(
                         if has_get && get_field.get_nanbox_u64() != crate::value::TAG_UNDEFINED {
-                            crate::closure::clone_closure_rebind_this(
-                                get_field.get_nanbox_u64(),
-                                f64::from_bits(obj_value_handle.get_nanbox_u64()),
-                            )
+                            get_field.get_nanbox_u64()
                         } else if !has_get {
                             existing_get.get_nanbox_u64()
                         } else {
@@ -493,10 +490,7 @@ pub(crate) unsafe fn apply_property_descriptor(
                     );
                     let set_bits =
                         if has_set && set_field.get_nanbox_u64() != crate::value::TAG_UNDEFINED {
-                            crate::closure::clone_closure_rebind_this(
-                                set_field.get_nanbox_u64(),
-                                f64::from_bits(obj_value_handle.get_nanbox_u64()),
-                            )
+                            set_field.get_nanbox_u64()
                         } else if !has_set {
                             existing_set.get_nanbox_u64()
                         } else {
@@ -904,17 +898,16 @@ pub(crate) unsafe fn apply_property_descriptor(
                 } else if get_field.is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(get_field.bits(), obj_value)
+                    get_field.bits()
                 };
                 let get_bits = scope.root_nanbox_u64(get_bits);
                 let set_field = descriptor.read_named(b"set");
-                let obj_value = f64::from_bits(obj_handle.get_nanbox_u64());
                 let set_bits = if !has_set {
                     prior_set.get_nanbox_u64()
                 } else if set_field.is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(set_field.bits(), obj_value)
+                    set_field.bits()
                 };
                 closure_handle.with_mut_ptr::<u8, _>(|closure_handle_ptr| {
                     set_accessor_descriptor(
@@ -1143,8 +1136,8 @@ pub(crate) unsafe fn apply_property_descriptor(
         // not by `is_undefined`: `{ get: undefined }` is an explicit (present)
         // accessor field, and an *inherited* `value`/`get` counts as present.
         //
-        // The two field VALUES are rooted: `ensure_key_in_keys_array` and the
-        // first `clone_closure_rebind_this` both run before the second is read.
+        // The two field VALUES are rooted: `ensure_key_in_keys_array` runs
+        // before they are read.
         let get_field_slot = scope.root_nanbox_u64(crate::value::TAG_UNDEFINED);
         let set_field_slot = scope.root_nanbox_u64(crate::value::TAG_UNDEFINED);
         get_field_slot.set_nanbox_u64(descriptor.read(DESC_GET).bits());
@@ -1170,16 +1163,9 @@ pub(crate) unsafe fn apply_property_descriptor(
             // keys) can see it.
             across!(ensure_key_in_keys_array(obj, key_str));
             if let Some(k) = key_rust.clone() {
-                // Issue #450: spec says the getter/setter runs with `this === obj`
-                // (the property access target). The user's descriptor literal
-                // `{ get() {...}, set() {...} }` was lowered with `captures_this: true`
-                // and had its reserved `this` slot patched to point to the *descriptor*
-                // object at construction time — that's what every other object-literal
-                // method does. Clone the closure once at defineProperty time and
-                // rebind `this` to `obj`, so every subsequent get/set call sees the
-                // correct receiver. Closures without CAPTURES_THIS_FLAG (e.g. arrow-form
-                // `get: () => this._backing` written as a field rather than a method
-                // shorthand) pass through unchanged.
+                // Issue #450: the getter/setter runs with `this === obj` (the
+                // property access target), which each accessor call passes; the
+                // descriptor's functions are stored as given.
                 //
                 // Spec retention (ValidateAndApplyPropertyDescriptor): redefining
                 // an existing accessor with a descriptor that omits `get` (or
@@ -1192,13 +1178,7 @@ pub(crate) unsafe fn apply_property_descriptor(
                     if crate::value::JSValue::from_bits(get_field).is_undefined() {
                         get_out_slot.set_nanbox_u64(0);
                     } else {
-                        // `recv_box` is derived from the CURRENT receiver, one
-                        // statement before the clone that can move it.
-                        let recv_box = crate::value::js_nanbox_pointer(obj as i64);
-                        let cloned = across!(crate::closure::clone_closure_rebind_this(
-                            get_field, recv_box
-                        ));
-                        get_out_slot.set_nanbox_u64(cloned);
+                        get_out_slot.set_nanbox_u64(get_field);
                     }
                 } else {
                     get_out_slot.set_nanbox_u64(prior_get_slot.get_nanbox_u64());
@@ -1209,11 +1189,7 @@ pub(crate) unsafe fn apply_property_descriptor(
                     if crate::value::JSValue::from_bits(set_field).is_undefined() {
                         set_out_slot.set_nanbox_u64(0);
                     } else {
-                        let recv_box = crate::value::js_nanbox_pointer(obj as i64);
-                        let cloned = across!(crate::closure::clone_closure_rebind_this(
-                            set_field, recv_box
-                        ));
-                        set_out_slot.set_nanbox_u64(cloned);
+                        set_out_slot.set_nanbox_u64(set_field);
                     }
                 } else {
                     set_out_slot.set_nanbox_u64(prior_set_slot.get_nanbox_u64());

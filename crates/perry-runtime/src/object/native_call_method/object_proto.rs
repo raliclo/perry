@@ -97,11 +97,9 @@ pub(super) unsafe fn call_ordinary_receiver_inherited_method_unless(
         if crate::collection_iter::is_callable(method)
             && !is_self_redispatching_proto_method(method, method_name)
         {
-            let receiver = object_handle.get_nanbox_f64();
-            let bound = crate::closure::clone_closure_rebind_this(method.to_bits(), receiver);
             let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(arg_handles);
             return Some(Some(crate::closure::native_call_value_this(
-                f64::from_bits(bound),
+                method,
                 crate::closure::JsThis::from_f64(object_handle.get_nanbox_f64()),
                 args.as_ptr(),
                 args.len(),
@@ -145,11 +143,10 @@ pub(super) unsafe fn call_object_to_string_method(object: f64) -> Option<f64> {
     if !crate::closure::is_closure_ptr(method_ptr) {
         throw_object_to_string_not_function();
     }
-    // Re-read: the key allocation and the method read can move the receiver.
-    let receiver = object_handle.get_nanbox_f64();
-    let bound = crate::closure::clone_closure_rebind_this(method_bits, receiver);
+    // The receiver is re-read: the key allocation and the method read can
+    // move it.
     Some(crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(method_bits),
         crate::closure::JsThis::from_f64(object_handle.get_nanbox_f64()),
         std::ptr::null(),
         0,

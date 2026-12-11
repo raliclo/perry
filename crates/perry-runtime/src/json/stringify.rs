@@ -263,9 +263,8 @@ pub(crate) unsafe fn is_symbol_value(bits: u64) -> bool {
 /// {…} }` define `toJSON` on the prototype, so an own-key-only walk (the
 /// pre-#321 behaviour) silently dropped it. We mirror the object→string
 /// coercion fix (#2102, `value/to_string.rs`) and the inherited-method dispatch
-/// (#1969/#1982): resolve via `js_object_get_field_by_name` (own + prototype),
-/// rebind `this` to the receiver with `clone_closure_rebind_this`, and call
-/// through the canonical `js_native_call_value` dispatcher.
+/// (#1969/#1982): resolve via `js_object_get_field_by_name` (own + prototype)
+/// and call it with the receiver as `this` through the canonical dispatcher.
 #[inline]
 pub(crate) unsafe fn object_get_to_json(ptr: *const u8) -> Option<f64> {
     // One-shot suppression: this object is itself the result of a `toJSON`
@@ -324,17 +323,6 @@ pub(crate) unsafe fn object_get_to_json(ptr: *const u8) -> Option<f64> {
         return None;
     }
 
-    // Rebind `this` to the receiver. For an OWN method or a class-instance
-    // bound-method closure this is a correct no-op; for an inherited
-    // `Object.create(proto)` method whose reserved `this` slot was baked to the
-    // prototype at construction, this restores the proper receiver (#1982).
-    let recv = recv_handle.get_nanbox_f64();
-    let bound = if is_closure_value(method_bits) {
-        crate::closure::clone_closure_rebind_this(method_bits, recv)
-    } else {
-        method_bits
-    };
-
     // Per spec (§25.5.2.2 step 2.b.i), `toJSON(key)` receives the property key
     // of the value being serialized — the empty String at the root, the own key
     // for an object member, the stringified index for an array element (#5909,
@@ -343,7 +331,7 @@ pub(crate) unsafe fn object_get_to_json(ptr: *const u8) -> Option<f64> {
     let key_f64_arg = current_to_json_key_arg();
 
     let result = crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(method_bits),
         crate::closure::JsThis::from_f64(recv_handle.get_nanbox_f64()),
         &key_f64_arg,
         1,

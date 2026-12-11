@@ -384,19 +384,14 @@ fn revoked_return_with_message(msg: &str) -> f64 {
 
 /// Invoke a present (already-confirmed-callable) handler trap with the handler
 /// bound as the trap's `this` (ECMA-262: traps are called as
-/// `Call(trap, handler, args)`). Object-literal/method traps read `this` from a
-/// reserved closure slot, while free-function traps read the `this`
-/// parameter; we supply both so either style observes the handler. Mirrors
-/// the apply/construct/getOwnPropertyDescriptor trap-call dance, which the
-/// per-trap paths (get/set/has/deleteProperty/defineProperty/…) previously
+/// `Call(trap, handler, args)`). Mirrors the apply/construct/
+/// getOwnPropertyDescriptor trap-call dance, which the per-trap paths (get/set/has/deleteProperty/defineProperty/…) previously
 /// skipped — they called the trap with the wrong `this` and, for get/set,
 /// dropped the trailing `receiver` argument.
 fn call_trap(handler: f64, trap: f64, args: &[f64]) -> f64 {
     let this_scope = crate::gc::RuntimeHandleScope::new(); // #9445
     let handler = this_scope.root_nanbox_f64(handler);
-    let rebound =
-        crate::closure::clone_closure_rebind_this(trap.to_bits(), handler.get_nanbox_f64());
-    let closure = closure_from(f64::from_bits(rebound));
+    let closure = closure_from(trap);
     if closure.is_null() {
         return throw_type_error("proxy trap is not a function");
     }

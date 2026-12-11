@@ -159,11 +159,8 @@ pub extern "C" fn js_proxy_apply(proxy_boxed: f64, this_arg: f64, args_array: f6
         );
     }
     // Invoke the trap with the handler bound as `this` and the spec argument
-    // list (target, thisArgument, argArray). Object-literal/free-function traps
-    // read `this` from a closure slot and/or the `this` parameter, so we
-    // supply both — mirroring the `Reflect.get` accessor path.
-    let rebound = crate::closure::clone_closure_rebind_this(trap_bits, handler.get_nanbox_f64());
-    let closure = closure_from(f64::from_bits(rebound));
+    // list (target, thisArgument, argArray).
+    let closure = closure_from(f64::from_bits(trap_bits));
     if closure.is_null() {
         return throw_type_error("proxy apply trap is not a function");
     }
@@ -273,11 +270,7 @@ pub extern "C" fn js_proxy_construct(proxy_boxed: f64, args_array: f64, new_targ
             ],
         )
     } else {
-        let rebound = crate::closure::clone_closure_rebind_this(
-            trap.get_nanbox_f64().to_bits(),
-            handler.get_nanbox_f64(),
-        );
-        let closure = closure_from(f64::from_bits(rebound));
+        let closure = closure_from(trap.get_nanbox_f64());
         if closure.is_null() {
             return throw_type_error("proxy construct trap is not a function");
         }

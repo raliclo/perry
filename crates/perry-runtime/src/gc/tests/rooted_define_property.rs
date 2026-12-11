@@ -8,9 +8,8 @@
 //! coerces the key to a `StringHeader` once, near the top, and then keeps both
 //! as bare Rust locals for the rest of the function — past
 //! `enforce_define_property_invariants`, `obj_value_has_own_key`,
-//! `ensure_key_in_keys_array`, `clone_closure_rebind_this`,
-//! `define_property_force_store_value` and every `desc_has_field` /
-//! `desc_read_field`. Those last two allocate a field-name string per probe
+//! `ensure_key_in_keys_array`, `define_property_force_store_value` and every
+//! `desc_has_field` / `desc_read_field`. Those last two allocate a field-name string per probe
 //! and, on a descriptor whose fields are accessors, run USER JS. A raw Rust
 //! local is neither a shadow slot nor a temp root nor reachable from any
 //! registered scanner, so an evacuating minor could neither keep it alive nor
@@ -864,6 +863,3 @@ fn descriptor_snapshot_typed_array_legacy_receivers_keep_bags_through_moving_key
         }
     }
 }
-
-#[path = "rooted_array_accessors.rs"]
-mod array_rebind;

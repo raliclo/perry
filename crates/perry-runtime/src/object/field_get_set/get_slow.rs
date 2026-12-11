@@ -42,13 +42,10 @@ pub(crate) unsafe fn call_getter(
             &[],
         ));
     }
-    // A getter that takes `this` from the call (not a capture) is called with
-    // the receiver directly, as a site accessor entry calls it
-    // (`accessor_pair::holder_closure_getter`).
+    // A closure getter is called with the receiver directly, as a site
+    // accessor entry calls it (`accessor_pair::holder_closure_getter`).
     let closure = (acc.get & crate::value::POINTER_MASK) as *const crate::closure::ClosureHeader;
-    if crate::closure::is_closure_bits(acc.get)
-        && !crate::closure::closure_reads_this_from_capture(closure)
-    {
+    if crate::closure::is_closure_bits(acc.get) {
         return Some(crate::closure::js_closure_call0(
             closure,
             crate::closure::JsThis::from_f64(this),

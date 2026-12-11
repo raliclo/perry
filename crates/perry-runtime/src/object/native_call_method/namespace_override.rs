@@ -84,11 +84,6 @@ pub(super) unsafe fn call_native_namespace_override(
         return None;
     }
     let method_handle = root_scope.root_nanbox_f64(own);
-    let bound = crate::closure::clone_closure_rebind_this(
-        method_handle.get_nanbox_f64().to_bits(),
-        namespace_handle.get_nanbox_f64(),
-    );
-    let bound_handle = root_scope.root_nanbox_f64(f64::from_bits(bound));
 
     struct Running;
     impl Drop for Running {
@@ -103,7 +98,7 @@ pub(super) unsafe fn call_native_namespace_override(
     let _running = Running;
     let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(&args_handles);
     Some(crate::closure::native_call_value_this(
-        bound_handle.get_nanbox_f64(),
+        method_handle.get_nanbox_f64(),
         crate::closure::JsThis::from_f64(namespace_handle.get_nanbox_f64()),
         args.as_ptr(),
         args.len(),
