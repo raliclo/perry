@@ -274,7 +274,10 @@ unsafe fn seal_family_prototype(family: BuiltinProto, proto: usize) {
         crate::gc_object_type_pat!() => {
             trace_seal(family, (*(proto as *const ObjectHeader)).parent_class_id);
             seal_object(proto as *mut ObjectHeader, family);
-            crate::agent_ptrs::publish_intrinsic_proto(family as usize, proto as *const ObjectHeader);
+            crate::agent_ptrs::publish_intrinsic_proto(
+                family as usize,
+                proto as *const ObjectHeader,
+            );
         }
         // `Array.prototype` is an Array exotic: its named members live
         // in its property bag, an ordinary object. Materialise the bag

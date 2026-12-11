@@ -769,8 +769,8 @@ pub(crate) fn published_attribute_free_lists() -> Vec<Vec<String>> {
                 })
             })
             .map(|n| unsafe {
-                let slots = crate::array::array_elements_ptr(n.addr as *const ArrayHeader)
-                    as *const u64;
+                let slots =
+                    crate::array::array_elements_ptr(n.addr as *const ArrayHeader) as *const u64;
                 (0..n.len as usize)
                     .map(|i| {
                         let bits = *slots.add(i);

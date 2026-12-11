@@ -304,7 +304,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
         let name = b"globalThis";
         let key = super::global_name_key(name);
         let value = crate::value::js_nanbox_pointer(singleton() as i64);
-        bind_global(singleton(), on_layout, key, value, b"globalThis", super::super::PropertyAttrs::new(true, false, true));
+        bind_global(
+            singleton(),
+            on_layout,
+            key,
+            value,
+            b"globalThis",
+            super::super::PropertyAttrs::new(true, false, true),
+        );
     }
     if phases.core() {
         // #4511: Node exposes the global object as `global` too
@@ -314,7 +321,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
         let name = b"global";
         let key = super::global_name_key(name);
         let value = crate::value::js_nanbox_pointer(singleton() as i64);
-        bind_global(singleton(), on_layout, key, value, b"global", super::super::PropertyAttrs::new(true, true, true));
+        bind_global(
+            singleton(),
+            on_layout,
+            key,
+            value,
+            b"global",
+            super::super::PropertyAttrs::new(true, true, true),
+        );
     }
     // #2145: the shared `%TypedArray%` intrinsic is built by the first
     // typed-array birth (`birth_family`), not here: the typed arrays are
@@ -359,7 +373,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
             // `node:buffer` import) links both edges; this row only binds the
             // name. It still runs only with phase B: a realm whose phase B
             // never runs never mints Buffer and never births Uint8Array for it.
-            bind_global(singleton(), on_layout, name_key, ctor_value, name.as_bytes(), super::super::PropertyAttrs::new(true, false, true));
+            bind_global(
+                singleton(),
+                on_layout,
+                name_key,
+                ctor_value,
+                name.as_bytes(),
+                super::super::PropertyAttrs::new(true, false, true),
+            );
             continue;
         }
         if name == "Object" {
@@ -369,7 +390,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
             let (object_ctor, _) = object_intrinsics_for_realm(singleton());
             if !object_ctor.is_null() {
                 let name_key = super::global_name_key(b"Object");
-                bind_global(singleton(), on_layout, name_key, crate::value::js_nanbox_pointer(object_ctor as i64), name.as_bytes(), super::super::PropertyAttrs::new(true, false, true));
+                bind_global(
+                    singleton(),
+                    on_layout,
+                    name_key,
+                    crate::value::js_nanbox_pointer(object_ctor as i64),
+                    name.as_bytes(),
+                    super::super::PropertyAttrs::new(true, false, true),
+                );
             }
             continue;
         }
@@ -423,7 +451,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
         }
         let name_bytes = name.as_bytes();
         let name_key = super::global_name_key(name_bytes);
-        bind_global(singleton(), on_layout, name_key, ctor_value, name.as_bytes(), super::super::PropertyAttrs::new(true, false, true));
+        bind_global(
+            singleton(),
+            on_layout,
+            name_key,
+            ctor_value,
+            name.as_bytes(),
+            super::super::PropertyAttrs::new(true, false, true),
+        );
         super::super::native_module::publish_worker_messaging_constructor(
             singleton(),
             name,
@@ -635,7 +670,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
         let name_bytes = name.as_bytes();
         let name_key = super::global_name_key(name_bytes);
         let fn_value = crate::value::js_nanbox_pointer(closure_ptr as i64);
-        bind_global(singleton(), on_layout, name_key, fn_value, name.as_bytes(), super::super::PropertyAttrs::new(true, enumerable, true));
+        bind_global(
+            singleton(),
+            on_layout,
+            name_key,
+            fn_value,
+            name.as_bytes(),
+            super::super::PropertyAttrs::new(true, enumerable, true),
+        );
         if owns_thread_entries {
             crate::array::note_realm_function(name, closure_ptr as usize);
         }
@@ -723,7 +765,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
             // slot can name it.
             super::super::builtin_namespace::seal_namespace_value(name, ns_value.to_bits());
         }
-        bind_global(singleton(), on_layout, name_key, ns_value, name.as_bytes(), super::super::PropertyAttrs::new(true, false, true));
+        bind_global(
+            singleton(),
+            on_layout,
+            name_key,
+            ns_value,
+            name.as_bytes(),
+            super::super::PropertyAttrs::new(true, false, true),
+        );
     }
     // node:perf_hooks `performance` global — bind it to the same singleton the
     // named import resolves to, so `globalThis.performance ===
@@ -752,7 +801,14 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
         let key = super::global_name_key(name);
         let value =
             super::super::native_module::bound_native_callable_export_value("perf_hooks", name);
-        bind_global(singleton(), on_layout, key, value, name.as_bytes(), ALL_ATTRS);
+        bind_global(
+            singleton(),
+            on_layout,
+            key,
+            value,
+            name.as_bytes(),
+            ALL_ATTRS,
+        );
     }
     // node: `class Performance extends EventTarget`. The singleton's chain is
     // Performance.prototype -> EventTarget.prototype -> Object.prototype, and
@@ -853,11 +909,25 @@ fn populate_rows(singleton_at_entry: *mut ObjectHeader, phases: RealmPhases) {
             let non_writable = super::super::PropertyAttrs::new(false, false, false);
             for (name, value) in [("NaN", f64::NAN), ("Infinity", f64::INFINITY)] {
                 let key = super::global_name_key(name);
-                bind_global(singleton(), on_layout, key, value, name.as_bytes(), non_writable);
+                bind_global(
+                    singleton(),
+                    on_layout,
+                    key,
+                    value,
+                    name.as_bytes(),
+                    non_writable,
+                );
             }
             let undef_key = super::global_name_key(b"undefined");
             let undef_val = f64::from_bits(crate::value::TAG_UNDEFINED);
-            bind_global(singleton(), on_layout, undef_key, undef_val, b"undefined", super::super::PropertyAttrs::new(false, false, false));
+            bind_global(
+                singleton(),
+                on_layout,
+                undef_key,
+                undef_val,
+                b"undefined",
+                super::super::PropertyAttrs::new(false, false, false),
+            );
         }
         // ECMA-262 §23.2.3.33: `%TypedArray%.prototype.toString` must be the
         // same function object as `Array.prototype.toString`. Alias it now that
