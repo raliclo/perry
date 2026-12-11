@@ -12,8 +12,11 @@ use compare::collator_compare_order;
 pub(crate) use compare::CollatorCompareOptions;
 mod icu;
 use icu::{
-    icu_component_parts, icu_components, icu_numeric_time_parts, icu_style, icu_style_parts,
+    dtf_locale, icu_component_parts, icu_components, icu_numeric_time_parts, icu_style,
+    icu_style_parts,
 };
+#[cfg(all(test, feature = "intl-datetime"))]
+mod calendar_option_tests;
 #[cfg(all(test, feature = "intl-datetime"))]
 mod combined_date_time_tests;
 mod icu_full;
@@ -168,7 +171,7 @@ fn fallback_parts_with_dtf_obj(
     let secs = dtf_zone_local_secs(obj, (ms as i64).div_euclid(1000), temporal_kind);
     let (year, month, day, hour, minute, second) = crate::date::timestamp_to_components(secs);
     let mi = month.saturating_sub(1).min(11) as usize;
-    let locale = get_string_field(obj, KEY_LOCALE).unwrap_or_else(|| "en-US".to_string());
+    let locale = dtf_locale(obj);
 
     let date_style = get_string_field(obj, KEY_DATE_STYLE);
     let time_style = get_string_field(obj, KEY_TIME_STYLE);
@@ -1288,7 +1291,7 @@ fn fallback_format_with_dtf_obj(
         }
     };
     let hour_cycle = get_string_field(obj, KEY_HOUR_CYCLE);
-    let locale = get_string_field(obj, KEY_LOCALE).unwrap_or_else(|| "en-US".to_string());
+    let locale = dtf_locale(obj);
     let hour_cycle_eff = dtf_hour_cycle(
         &locale,
         hour12_v,
