@@ -662,7 +662,9 @@ pub fn fix_class_field_expr(
                 fix_class_field_expr(arg, class_field_natives, user_classes, current_class);
             }
         }
-        _ => {}
+        _ => crate::walker::walk_expr_children_mut(expr, &mut |child| {
+            fix_class_field_expr(child, class_field_natives, user_classes, current_class)
+        }),
     }
 }
 
