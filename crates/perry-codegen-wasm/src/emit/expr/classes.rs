@@ -777,9 +777,10 @@ impl<'a> FuncEmitCtx<'a> {
                     &[&Expr::Bool(*is_static)],
                 );
             }
-            // A literal `extends null` is recorded; any other dynamic heritage keeps the
-            // class table's static parent, and a function parent also lends its
-            // `prototype` to the class's (`class_extends_value`).
+            // A literal `extends null` is recorded; a declared class's value becomes the
+            // class table parent, any other dynamic heritage keeps the static one, and a
+            // function parent also lends its `prototype` to the class's
+            // (`class_extends_value`).
             Expr::RegisterClassParentDynamic {
                 class_name,
                 parent_expr,
