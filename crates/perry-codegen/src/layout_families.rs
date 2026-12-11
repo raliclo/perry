@@ -290,6 +290,9 @@ pub struct ProgramLayouts {
     /// Creation-split layouts over all families, and their slots.
     pub variant_total: u32,
     pub variant_slot_total: u32,
+    /// Functions some module constructs through an import binding, by
+    /// `user_function_symbol`: their bodies arm a constructor run.
+    pub imported_constructed: BTreeSet<String>,
 }
 
 impl ProgramLayouts {
@@ -2370,8 +2373,11 @@ pub fn compute<'a>(
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     layouts.digest.hash(&mut hash);
+    layouts.imported_constructed =
+        crate::layout_desc::function_families::imported_constructed(&program, reexports);
     layouts.run_once_evaluated.hash(&mut hash);
     layouts.family_owner.hash(&mut hash);
+    layouts.imported_constructed.hash(&mut hash);
     for f in layouts.families.values() {
         (f.class_id, f.born_with_keys).hash(&mut hash);
     }
