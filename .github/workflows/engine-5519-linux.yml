@@ -22,7 +22,7 @@ env:
     libxi-dev libxcursor-dev libasound2-dev libpulse-dev
     xvfb x11-apps imagemagick xdotool weston sway grim wtype
     mesa-vulkan-drivers libvulkan1 vulkan-tools libegl1 libegl-mesa0 libgl1-mesa-dri libgles2
-    mesa-utils ugrep dbus-x11
+    mesa-utils ugrep dbus-x11 x11-utils
 
 jobs:
   patched:
