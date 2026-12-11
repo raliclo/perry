@@ -131,43 +131,39 @@ fn buffer_prototype_method_reads_return_canonical_prototype_closure() {
     crate::typedarray_hook_slots::install();
     let _guard = GcTestIsolationGuard::new();
 
-    unsafe {
-        let b1 = crate::buffer::buffer_alloc(8);
-        let b2 = crate::buffer::buffer_alloc(8);
-        let key = crate::string::js_string_from_bytes(b"readUInt8".as_ptr(), 9);
-        let key_value = f64::from_bits(crate::value::js_nanbox_string(key as i64).to_bits());
+    let b1 = crate::buffer::buffer_alloc(8);
+    let b2 = crate::buffer::buffer_alloc(8);
+    let key = crate::string::js_string_from_bytes(b"readUInt8".as_ptr(), 9);
+    let key_value = f64::from_bits(crate::value::js_nanbox_string(key as i64).to_bits());
 
-        let proto = crate::value::JSValue::from_bits(
-            crate::object::native_module::buffer_original_prototype_value().to_bits(),
+    let proto = crate::value::JSValue::from_bits(
+        crate::object::native_module::buffer_original_prototype_value().to_bits(),
+    )
+    .as_pointer::<crate::ObjectHeader>();
+    let proto_fn = crate::object::js_object_get_field_by_name(proto, key);
+
+    let dot1 = crate::object::js_object_get_field_by_name(b1 as *const crate::ObjectHeader, key);
+    let dot2 = crate::object::js_object_get_field_by_name(b2 as *const crate::ObjectHeader, key);
+    let comp1 = crate::value::JSValue::from_bits(
+        crate::object::js_object_get_index_polymorphic(
+            crate::value::js_nanbox_pointer(b1 as i64).to_bits() as i64,
+            key_value,
         )
-        .as_pointer::<crate::ObjectHeader>();
-        let proto_fn = crate::object::js_object_get_field_by_name(proto, key);
+        .to_bits(),
+    );
+    let comp2 = crate::value::JSValue::from_bits(
+        crate::object::js_object_get_index_polymorphic(
+            crate::value::js_nanbox_pointer(b2 as i64).to_bits() as i64,
+            key_value,
+        )
+        .to_bits(),
+    );
 
-        let dot1 =
-            crate::object::js_object_get_field_by_name(b1 as *const crate::ObjectHeader, key);
-        let dot2 =
-            crate::object::js_object_get_field_by_name(b2 as *const crate::ObjectHeader, key);
-        let comp1 = crate::value::JSValue::from_bits(
-            crate::object::js_object_get_index_polymorphic(
-                crate::value::js_nanbox_pointer(b1 as i64).to_bits() as i64,
-                key_value,
-            )
-            .to_bits(),
-        );
-        let comp2 = crate::value::JSValue::from_bits(
-            crate::object::js_object_get_index_polymorphic(
-                crate::value::js_nanbox_pointer(b2 as i64).to_bits() as i64,
-                key_value,
-            )
-            .to_bits(),
-        );
-
-        assert!(proto_fn.is_pointer());
-        assert_eq!(dot1.bits(), proto_fn.bits());
-        assert_eq!(dot2.bits(), proto_fn.bits());
-        assert_eq!(comp1.bits(), proto_fn.bits());
-        assert_eq!(comp2.bits(), proto_fn.bits());
-    }
+    assert!(proto_fn.is_pointer());
+    assert_eq!(dot1.bits(), proto_fn.bits());
+    assert_eq!(dot2.bits(), proto_fn.bits());
+    assert_eq!(comp1.bits(), proto_fn.bits());
+    assert_eq!(comp2.bits(), proto_fn.bits());
 }
 
 /// LIVENESS for the two above: they only mean something if the captured
