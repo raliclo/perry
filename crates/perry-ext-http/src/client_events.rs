@@ -382,6 +382,7 @@ pub(crate) unsafe fn handle_response_event(
             complete: true,
             read: Default::default(),
         });
+        crate::client_incoming_emitter::install_response_on_end(incoming);
 
         // Hand the IncomingMessage handle to the user's `(res) => { ... }`
         // callback. POINTER_TAG so the closure-arg unboxer extracts the i64.
@@ -575,6 +576,7 @@ pub(crate) unsafe fn handle_response_head_event(
             complete: false,
             read: Default::default(),
         });
+        crate::client_incoming_emitter::install_response_on_end(incoming);
         let (response_callback, response_listeners) =
             with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |request| {
                 request.incoming_handle = incoming;

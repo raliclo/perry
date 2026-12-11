@@ -41,13 +41,23 @@ pub struct ReadState {
     /// `(wrapper, original)` for `once()` listeners so `removeListener(original)`
     /// finds the wrapper that was registered.
     pub once_targets: Vec<(i64, i64)>,
+    /// Event names in the order their listener lists were created
+    /// (`eventNames()`); an entry whose list is empty is skipped.
+    pub event_order: Vec<String>,
+    /// `setMaxListeners(n)`; `None` reads as Node's default of 10.
+    pub max_listeners: Option<f64>,
+    /// Node's client-installed `'end'` listener is still registered
+    /// (`client_incoming_emitter`).
+    pub response_on_end: bool,
+    /// That listener as a function value once something read it; 0 before.
+    pub response_on_end_fn: i64,
 }
 
 fn null_value() -> f64 {
     f64::from_bits(TAG_NULL)
 }
 
-fn bool_value(value: bool) -> f64 {
+pub(crate) fn bool_value(value: bool) -> f64 {
     f64::from_bits(if value { TAG_TRUE } else { TAG_FALSE })
 }
 
@@ -74,7 +84,7 @@ fn flows(im: &IncomingMessageHandle) -> bool {
     !im.read.readable_listening && !im.read.paused && (im.read.resumed || has_consumer(im))
 }
 
-fn queue_drain(incoming: Handle) {
+pub(crate) fn queue_drain(incoming: Handle) {
     let Some((owner, request_handle)) =
         with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
             if im.read.drain_queued {
@@ -102,7 +112,18 @@ fn queue_drain(incoming: Handle) {
 
 /// A listener was registered on a client `IncomingMessage`.
 pub(crate) fn on_listener_added(incoming: Handle, event: &str) {
-    let queue = with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| match event {
+    let queue = with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
+        crate::client_incoming_emitter::note_listener_added(im, event);
+        listener_needs_drain(im, event)
+    })
+    .unwrap_or(false);
+    if queue {
+        queue_drain(incoming);
+    }
+}
+
+fn listener_needs_drain(im: &mut IncomingMessageHandle, event: &str) -> bool {
+    match event {
         "readable" => {
             im.read.readable_listening = true;
             (!im.body.is_empty() && !im.read.signaled) || (im.read.eof_seen && !im.read.ended)
@@ -113,10 +134,6 @@ pub(crate) fn on_listener_added(incoming: Handle, event: &str) {
                 && ((!im.body.is_empty()) || (im.read.eof_seen && !im.read.ended))
         }
         _ => false,
-    })
-    .unwrap_or(false);
-    if queue {
-        queue_drain(incoming);
     }
 }
 
@@ -240,6 +257,9 @@ unsafe fn emit_end(incoming: Handle) {
             return;
         }
         crate::client_events::fire_incoming_event(incoming, "end", None);
+        let destroyed_by_listener =
+            with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| im.read.close_pending)
+                .unwrap_or(false);
         let pipes = get_handle_mut::<IncomingMessageHandle>(incoming)
             .map(|r| r.pipes.clone())
             .unwrap_or_default();
@@ -250,6 +270,10 @@ unsafe fn emit_end(incoming: Handle) {
             .collect::<Vec<_>>();
         for dest in pipes {
             crate::client_events::forward_pipe_end(dest.get().to_bits());
+        }
+        if destroyed_by_listener {
+            // `destroy()` queued its own `'error'`/`'close'`.
+            return;
         }
         with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
             im.read.destroyed = true;
@@ -451,6 +475,15 @@ pub(crate) unsafe fn destroy(handle: Handle, error: Option<f64>) -> f64 {
 /// `res.removeListener(event, cb)` / `res.off(event, cb)`.
 pub(crate) fn remove_listener(handle: Handle, event: &str, callback: i64) -> f64 {
     let removed_readable = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+        if event == "end"
+            && im.read.response_on_end
+            && callback != 0
+            && callback == im.read.response_on_end_fn
+        {
+            im.read.response_on_end = false;
+            im.read.response_on_end_fn = 0;
+            return false;
+        }
         let targets = &im.read.once_targets;
         let Some(listeners) = im.listeners.get_mut(event) else {
             return false;
@@ -547,14 +580,20 @@ fn throw_unhandled_error(args: &[f64]) -> ! {
 /// `'error'` no listener receives is thrown.
 pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
     unsafe {
-        let Some((listeners, pipes)) = get_handle_mut::<IncomingMessageHandle>(handle).map(|im| {
-            let pipes = if event == "data" {
-                im.pipes.clone()
-            } else {
-                Vec::new()
-            };
-            (im.listeners.get(event).cloned().unwrap_or_default(), pipes)
-        }) else {
+        let Some((listeners, pipes, internal)) = get_handle_mut::<IncomingMessageHandle>(handle)
+            .map(|im| {
+                let pipes = if event == "data" {
+                    im.pipes.clone()
+                } else {
+                    Vec::new()
+                };
+                (
+                    im.listeners.get(event).cloned().unwrap_or_default(),
+                    pipes,
+                    event == "end" && im.read.response_on_end,
+                )
+            })
+        else {
             return bool_value(false);
         };
         if event == "error" && listeners.is_empty() {
@@ -571,7 +610,7 @@ pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
             .map(|value| scope.root_nanbox(*value))
             .collect::<Vec<_>>();
         let this = this_value(handle);
-        let mut delivered = false;
+        let mut delivered = internal;
         for callback in listeners {
             if callback.get() == 0 {
                 continue;
@@ -590,6 +629,122 @@ pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
         }
         bool_value(delivered)
     }
+}
+
+/// `res.isPaused()`: Node's paused flag, or `flowing === false`, which a
+/// `'readable'` listener sets.
+pub(crate) fn is_paused(handle: Handle) -> f64 {
+    let paused = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+        im.read.paused || im.read.readable_listening
+    })
+    .unwrap_or(false);
+    bool_value(paused)
+}
+
+/// The bytes `res.unshift(chunk, encoding)` puts back, as Node's
+/// `Buffer.from(chunk, encoding)`; `None` for a value that is neither a string
+/// nor bytes.
+fn unshift_bytes(chunk: f64, encoding: Option<String>) -> Option<Vec<u8>> {
+    let value = perry_ffi::JsValue::from_bits(chunk.to_bits());
+    if let Some(text) = value.to_owned_string() {
+        let encoding = encoding
+            .unwrap_or_else(|| "utf8".to_string())
+            .to_ascii_lowercase()
+            .replace(['-', '_'], "");
+        return Some(match encoding.as_str() {
+            "hex" => text
+                .as_bytes()
+                .chunks_exact(2)
+                .map_while(|pair| {
+                    std::str::from_utf8(pair)
+                        .ok()
+                        .and_then(|digits| u8::from_str_radix(digits, 16).ok())
+                })
+                .collect(),
+            "base64" | "base64url" => {
+                use perry_base64::Engine as _;
+                let cleaned: String = text
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '=')
+                    .map(|c| match c {
+                        '-' => '+',
+                        '_' => '/',
+                        c => c,
+                    })
+                    .collect();
+                perry_base64::engine::general_purpose::STANDARD_NO_PAD
+                    .decode(cleaned)
+                    .unwrap_or_default()
+            }
+            "latin1" | "binary" | "ascii" => text.chars().map(|c| c as u32 as u8).collect(),
+            "utf16le" | "ucs2" => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            _ => text.into_bytes(),
+        });
+    }
+    perry_ffi::bytes::no_gc(|scope| perry_ffi::bytes::borrow(value, scope).map(<[u8]>::to_vec))
+}
+
+/// `res.unshift(chunk[, encoding])`: put `chunk` back in front of the unread
+/// body. A flowing message with nothing buffered hands it to its consumers at
+/// once, as Node's `readableAddChunk`; otherwise it waits in the buffer. After
+/// `'end'` it destroys the message with `ERR_STREAM_UNSHIFT_AFTER_END_EVENT`.
+pub(crate) unsafe fn unshift(handle: Handle, args: &[f64]) -> f64 {
+    let Some(&chunk) = args.first() else {
+        return bool_value(true);
+    };
+    let (ended, destroyed) = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+        (im.read.ended, im.read.destroyed)
+    })
+    .unwrap_or((false, true));
+    if ended {
+        let error = perry_ffi::error_value_with_code(
+            "stream.unshift() after end event",
+            "ERR_STREAM_UNSHIFT_AFTER_END_EVENT",
+            perry_ffi::ErrorKind::Error,
+        );
+        unsafe { destroy(handle, Some(f64::from_bits(error.bits()))) };
+        return bool_value(false);
+    }
+    if destroyed || chunk.to_bits() == TAG_NULL {
+        return bool_value(false);
+    }
+    if chunk.to_bits() == TAG_UNDEFINED {
+        return bool_value(true);
+    }
+    let encoding = args
+        .get(1)
+        .and_then(|value| perry_ffi::JsValue::from_bits(value.to_bits()).to_owned_string());
+    let Some(bytes) = unshift_bytes(chunk, encoding) else {
+        let received = crate::client_incoming_emitter::describe_received(chunk);
+        let error = perry_ffi::error_value_with_code(
+            &format!(
+                "The \"chunk\" argument must be of type string or an instance of Buffer, \
+                 TypedArray, or DataView. Received {received}"
+            ),
+            "ERR_INVALID_ARG_TYPE",
+            perry_ffi::ErrorKind::TypeError,
+        );
+        unsafe { destroy(handle, Some(f64::from_bits(error.bits()))) };
+        return bool_value(false);
+    };
+    if bytes.is_empty() {
+        return bool_value(true);
+    }
+    let deliver_now = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+        if flows(im) && im.body.is_empty() && has_consumer(im) {
+            return true;
+        }
+        im.body.splice(0..0, bytes.iter().copied());
+        im.read.signaled = false;
+        false
+    })
+    .unwrap_or(false);
+    if deliver_now {
+        unsafe { deliver_to_consumers(handle, &bytes, false) };
+    } else {
+        queue_drain(handle);
+    }
+    bool_value(true)
 }
 
 /// `res.readable`, `res.readableEnded`, `res.closed`, `res.destroyed`.
