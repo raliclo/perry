@@ -1249,7 +1249,9 @@ pub fn fix_native_instance_expr_with_locals(
                 fix_native_instance_expr_with_locals(arg, native_instances, local_id_instances);
             }
         }
-        _ => {}
+        _ => crate::walker::walk_expr_children_mut(expr, &mut |child| {
+            fix_native_instance_expr_with_locals(child, native_instances, local_id_instances)
+        }),
     }
 }
 
