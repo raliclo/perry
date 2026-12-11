@@ -8,8 +8,10 @@
 //! owner tests below are not emitted; the bounds test always is.
 //!
 //! Otherwise a receiver whose declared type is a typed array (a class-field
-//! read `o.f` with `f: Int32Array`) selects it. The declaration only selects
-//! it; the value's own header proves it, in O(1), at every access:
+//! read `o.f` with `f: Int32Array`) selects it, and so does a binding whose
+//! one initializer constructs a typed array and which nothing reassigns, for
+//! its stores and compares. The selection only selects; the value's own header
+//! proves it, in O(1), at every access:
 //!
 //! 1. the value is a heap pointer (the shared receiver range test of
 //!    `receiver_range`, as the class-field guard uses);
@@ -110,6 +112,24 @@ pub(crate) fn declared_kind(ctx: &FnCtx<'_>, object: &Expr) -> Option<u8> {
     type_kind(&ty)
 }
 
+/// The element kind of a binding whose one initializer constructs a typed
+/// array and which nothing reassigns (`module_global_proven_types`). Selects
+/// the store and the relational compare only; reads keep `ta_element_read`.
+/// The owner tests stay: a read before the declarator sees `undefined`.
+fn initialized_binding_kind(ctx: &FnCtx<'_>, object: &Expr) -> Option<u8> {
+    let Expr::LocalGet(id) = object else {
+        return None;
+    };
+    if ctx.disable_buffer_fast_path
+        || ctx.reassigned_locals.contains(id)
+        || ctx.receiver_descriptors.contains_buffer_view(id)
+    {
+        return None;
+    }
+    let kind = type_kind(ctx.module_global_proven_types.get(id)?)?;
+    (!is_bigint(kind)).then_some(kind)
+}
+
 /// The kind selecting this lowering and whether the facts prove it (no owner
 /// tests). A fact selects first; a declaration keeps its owner tests unless
 /// the fact agrees.
@@ -194,7 +214,8 @@ pub(crate) fn try_lower_read(
     })
 }
 
-/// `o.f[i] = v` with a declared typed-array `f`. Returns the assignment value.
+/// `o.f[i] = v` with a declared typed-array `f`, or `b[i] = v` with an
+/// initialized typed-array binding `b`. Returns the assignment value.
 pub(crate) fn try_lower_store(
     ctx: &mut FnCtx<'_>,
     object: &Expr,
@@ -202,7 +223,9 @@ pub(crate) fn try_lower_store(
     value: &Expr,
     strict: bool,
 ) -> Result<Option<String>> {
-    let Some((kind, proven)) = selected_kind(ctx, object) else {
+    let Some((kind, proven)) = selected_kind(ctx, object)
+        .or_else(|| initialized_binding_kind(ctx, object).map(|kind| (kind, false)))
+    else {
         return Ok(None);
     };
     if !key_is_element_candidate(ctx, index) {
@@ -560,13 +583,15 @@ fn emit_store(
     ctx.current_block = done;
 }
 
-/// An element read of a declared typed array, or an immutable binding of one.
+/// An element read of a declared typed array or an initialized typed-array
+/// binding, or an immutable binding of one.
 /// A selection hint only: the relational lowering below is exact for every
 /// value, so a wrong hint costs speed, never an answer.
 pub(crate) fn yields_element(ctx: &FnCtx<'_>, expr: &Expr) -> bool {
     match expr {
         Expr::IndexGet { object, .. } | Expr::RegionOut { object, .. } => {
             declared_kind(ctx, object).is_some_and(|kind| !is_bigint(kind))
+                || initialized_binding_kind(ctx, object).is_some()
         }
         Expr::LocalGet(id) => ctx.typed_element_locals.contains(id),
         _ => false,

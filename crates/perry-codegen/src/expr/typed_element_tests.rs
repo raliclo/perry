@@ -464,3 +464,144 @@ fn a_proven_owner_binding_selects_the_inline_element_arm_without_owner_tests() {
     let ir = binding_ir(Type::Any, Default::default());
     assert!(!body(&ir, "get").contains("tael.") && !body(&ir, "put").contains("tael."));
 }
+
+/// #12453: `const L = new Int32Array(4096)` at module level, read, stored and
+/// compared from functions: `get(i) { return L[i] }`, `put(i, v) { L[i] = v }`,
+/// `neg(i) { return L[i] < 0 }`. With `reassigned`, `L` is a `let` that
+/// `reset() { L = new Int32Array(1) }` rebinds.
+fn module_binding_ir(declared: Type, reassigned: bool) -> String {
+    const L: u32 = 50;
+    let mut m = Module::new("typed_element_module_binding.ts");
+    let element = || Expr::IndexGet {
+        element_offset: 0,
+        byte_offset: 0,
+        byte_end: 0,
+        object: Box::new(Expr::LocalGet(L)),
+        index: Box::new(Expr::LocalGet(2)),
+    };
+    m.init = vec![Stmt::Let {
+        lexical: true,
+        byte_offset: 0,
+        id: L,
+        name: "L".into(),
+        ty: declared,
+        mutable: reassigned,
+        init: Some(Expr::TypedArrayNew {
+            kind: perry_hir::TYPED_ARRAY_KIND_INT32,
+            arg: Some(Box::new(Expr::Integer(4096))),
+        }),
+    }];
+    m.functions = vec![
+        function(
+            30,
+            "get",
+            vec![param(2, "i", Type::Number)],
+            vec![Stmt::Return(Some(element()), 0)],
+        ),
+        function(
+            31,
+            "put",
+            vec![param(2, "i", Type::Number), param(3, "v", Type::Number)],
+            vec![Stmt::Expr(Expr::IndexSet {
+                object: Box::new(Expr::LocalGet(L)),
+                index: Box::new(Expr::LocalGet(2)),
+                value: Box::new(Expr::LocalGet(3)),
+                element_offset: 0,
+                byte_offset: 0,
+                byte_end: 0,
+            })],
+        ),
+        function(
+            32,
+            "neg",
+            vec![param(2, "i", Type::Number)],
+            vec![Stmt::Return(
+                Some(Expr::Compare {
+                    byte_offset: 0,
+                    op: CompareOp::Lt,
+                    left: Box::new(element()),
+                    right: Box::new(Expr::Integer(0)),
+                }),
+                0,
+            )],
+        ),
+    ];
+    if reassigned {
+        m.functions.push(function(
+            33,
+            "reset",
+            Vec::new(),
+            vec![Stmt::Expr(Expr::LocalSet(
+                L,
+                Box::new(Expr::TypedArrayNew {
+                    kind: perry_hir::TYPED_ARRAY_KIND_INT32,
+                    arg: Some(Box::new(Expr::Integer(1))),
+                }),
+            ))],
+        ));
+    }
+    m.init_kind = ModuleInitKind::Eager;
+    ir(&m)
+}
+
+/// The label of the block holding each `call ... @callee(` in `f`.
+fn call_blocks<'a>(f: &'a str, callee: &str) -> Vec<&'a str> {
+    let mut label = "entry";
+    let mut out = Vec::new();
+    for line in f.lines() {
+        if !line.starts_with(' ') && line.ends_with(':') {
+            label = line.trim_end_matches(':');
+        } else if line.contains("call ") && line.contains(&format!("@{callee}(")) {
+            out.push(label);
+        }
+    }
+    out
+}
+
+/// #12453: the store and the compare on a module binding initialized by
+/// `new Int32Array(n)` take the owner-brand element sequence: a typed store
+/// with no barrier and no width table, an ordered `fcmp`, and the runtime
+/// only on the exits.
+#[test]
+fn an_initialized_module_binding_stores_and_compares_inline() {
+    for declared in [Type::Any, Type::Named("Int32Array".into())] {
+        let ir = module_binding_ir(declared.clone(), false);
+        let put = body(&ir, "put");
+        assert!(
+            put.contains("tael.set.store"),
+            "{declared:?}: no inline store:\n{put}"
+        );
+        assert_no_generic_element_arms(put, "module binding store");
+        assert!(
+            !put.contains("js_write_barrier") && !put.contains("js_array_note_numeric_write"),
+            "{declared:?}: a numeric element store takes no barrier:\n{put}"
+        );
+        let exits = call_blocks(put, "js_dyn_index_set_strict");
+        assert!(
+            !exits.is_empty() && exits.iter().all(|l| l.starts_with("tael.set.slow")),
+            "{declared:?}: js_dyn_index_set_strict outside the exit: {exits:?}"
+        );
+        let neg = body(&ir, "neg");
+        assert!(
+            neg.contains("tael.rel.unordered") && !neg.contains("relnum."),
+            "{declared:?}: the element compare is not the ordered fcmp:\n{neg}"
+        );
+        let helper = call_blocks(neg, "js_rel_lt");
+        assert!(
+            helper.iter().all(|l| l.starts_with("tael.rel.slow")),
+            "{declared:?}: js_rel_lt outside the unordered exit: {helper:?}"
+        );
+    }
+}
+
+/// A rebound binding proves no kind: it keeps the generic paths.
+#[test]
+fn a_reassigned_module_binding_is_not_selected() {
+    let ir = module_binding_ir(Type::Any, true);
+    for f in ["put", "neg"] {
+        assert!(
+            !body(&ir, f).contains("tael."),
+            "{f}: an unproven receiver was specialised"
+        );
+    }
+}
