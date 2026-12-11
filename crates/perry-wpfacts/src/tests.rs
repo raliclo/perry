@@ -1888,6 +1888,7 @@ mod number_bigint_ns;
 mod proxy_full;
 mod proxy_recv;
 mod proxy_self_target;
+mod replay_work_bound;
 mod realm_object_proto_member;
 mod url_parse_effects;
 
