@@ -158,12 +158,15 @@ pub(crate) fn lower_destructuring_assignment(
             //   expr (result)
 
             let mut exprs = Vec::new();
-            // Computed keys destructured here (`{ [k]: t }`), for the rest
-            // exclusion below. A pure-expression Sequence has no statement slot
-            // to spill a key to, so the key is lowered again for the exclusion.
-            // Only a pattern holding an `await` or `yield` reaches this with a
-            // rest; every other one runs the statement lowering
-            // (`expr_assign::assignment_iife`), which evaluates each key once.
+            // Beside a `...rest`, each computed key (`{ [k]: t }`) is evaluated
+            // once into a ScopedTemp whose body is everything after it in
+            // `exprs`, so the property read and the rest exclusion share the
+            // key (#16312).
+            let has_rest = obj_pat
+                .props
+                .iter()
+                .any(|p| matches!(p, ast::ObjectPatProp::Rest(_)));
+            let mut key_temps: Vec<(usize, LocalId, Expr)> = Vec::new();
             let mut computed_excl_keys: Vec<Expr> = Vec::new();
 
             // Now assign each property
@@ -191,15 +194,20 @@ pub(crate) fn lower_destructuring_assignment(
                                 property: n.value.to_string(),
                             },
                             ast::PropName::Computed(computed) => {
-                                // `{ [k]: target }` → target = obj[k]; also record
-                                // the key so `...rest` can exclude it below.
-                                computed_excl_keys.push(lower_expr(ctx, &computed.expr)?);
+                                let mut index = lower_expr(ctx, &computed.expr)?;
+                                if has_rest {
+                                    let key_id = ctx.fresh_local();
+                                    let key = super::helpers::to_property_key(index);
+                                    key_temps.push((exprs.len(), key_id, key));
+                                    computed_excl_keys.push(Expr::LocalGet(key_id));
+                                    index = Expr::LocalGet(key_id);
+                                }
                                 Expr::IndexGet {
                                     element_offset: 0,
                                     byte_offset: computed.span.lo.0,
                                     byte_end: 0,
                                     object: value.clone(),
-                                    index: Box::new(lower_expr(ctx, &computed.expr)?),
+                                    index: Box::new(index),
                                 }
                             }
                             _ => continue, // BigInt property names, etc.
@@ -275,10 +283,7 @@ pub(crate) fn lower_destructuring_assignment(
                         let rest_expr = Expr::ObjectRest {
                             object: value.clone(),
                             exclude_keys,
-                            computed_keys: computed_excl_keys
-                                .drain(..)
-                                .map(super::helpers::to_property_key)
-                                .collect(),
+                            computed_keys: std::mem::take(&mut computed_excl_keys),
                         };
                         match &*rest.arg {
                             ast::Pat::Ident(ident) => {
@@ -309,8 +314,37 @@ pub(crate) fn lower_destructuring_assignment(
             // The result of the assignment is the original RHS value
             exprs.push(*value);
 
+            for (start, id, key) in key_temps.into_iter().rev() {
+                let body = exprs.split_off(start);
+                exprs.push(Expr::ScopedTemp {
+                    id,
+                    value: Box::new(key),
+                    body: Box::new(Expr::Sequence(body)),
+                });
+            }
             Ok(Expr::Sequence(exprs))
         }
         ast::AssignTargetPat::Invalid(_) => Err(anyhow!("Invalid assignment target pattern")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    fn lowered(src: &str) -> String {
+        let parsed = perry_parser::parse_typescript(src, "rest.ts").unwrap();
+        format!(
+            "{:?}",
+            crate::lower_module(&parsed, "test", "rest.ts").unwrap()
+        )
+    }
+
+    #[test]
+    fn suspending_rest_pattern_evaluates_each_computed_key_once() {
+        let hir = lowered(
+            "async function f(o: any, k: any) { let a: any, r: any; \
+             return ({ [await k()]: a, ...r } = o); }",
+        );
+        assert_eq!(hir.matches("Await(").count(), 1, "{hir}");
+        assert_eq!(hir.matches("ScopedTemp").count(), 1, "{hir}");
     }
 }
