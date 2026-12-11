@@ -1988,19 +1988,34 @@ function __privateAccessorCall(obj, name, className, isStatic, half, args) {
   const evaluation = isStatic ? (__evaluationOf(obj) ? obj : undefined) : __instanceEvaluationOf(obj);
   return __classMemberCall(funcIdx, evaluation, obj, args);
 }
+// The objects a class's constructor initialized (`class_init_brand`), which hold its
+// private instance elements: by class name, and by evaluation for a class expression,
+// whose every evaluation has its own private names.
+const __privateBrandsByClass = new Map();
+const __privateBrandsByEvaluation = new WeakMap();
+function __privateBrands(className, evaluation) {
+  const [table, key] = evaluation ? [__privateBrandsByEvaluation, evaluation] : [__privateBrandsByClass, className];
+  let brands = table.get(key);
+  if (!brands) table.set(key, (brands = new WeakSet()));
+  return brands;
+}
 // Whether `obj` holds private element `name` of class `className`: a static one is held
 // by that class's value, an instance field by an instance that defined it, and an
-// instance method or accessor by an instance of the class.
-function __hasPrivate(obj, name, className, kind, isStatic) {
+// instance method or accessor by an instance its constructor initialized. `env` is
+// `[receiver]`, the `this` the access runs with, which names the evaluation of
+// `className` whose private name it is; empty when unknown, any evaluation's counts.
+function __hasPrivate(obj, name, className, kind, isStatic, env) {
   if (!__holdsProperties(obj)) return false;
+  const evaluation = env.length ? __classEvaluationOf(env[0], className) : undefined;
   if (isStatic) {
     // A static field is installed when its initializer finishes; a static method or
     // accessor is held from the start of the class's static initialization.
-    const isClass = obj === __classRefs.get(className) || __evaluationOf(obj)?.template === className;
+    const isClass = evaluation ? obj === evaluation
+      : obj === __classRefs.get(className) || (!env.length && __evaluationOf(obj)?.template === className);
     return isClass && (kind !== 0 || __hasOwn(obj, name));
   }
-  if (kind === 0) return __hasOwn(obj, `${name}@${className}`);
-  return __memDispatch.class_instanceof(obj, className) === 1;
+  if (kind === 0 && !__hasOwn(obj, `${name}@${className}`)) return false;
+  return __privateBrands(className, evaluation).has(obj);
 }
 // A private instance method of `className` is stored as `#x@className`
 // (`private_instance_key`); its `name` is `#x`. Any other key, a public computed one
@@ -3565,12 +3580,23 @@ const __memDispatch = {
   class_init_private: (obj, name, value) => {
     if (__holdsProperties(obj)) Object.defineProperty(obj, String(name), { value, writable: true, configurable: true });
   },
+  // A constructor's first step, before its private fields: `instance` holds `className`'s
+  // private instance elements, as named by the evaluation it is an instance of. It is
+  // recorded under the class name too, which an access whose evaluation is unknown
+  // (`__hasPrivate`) consults.
+  class_init_brand: (className, instance) => {
+    if (!__holdsProperties(instance)) return;
+    const cls = String(className);
+    const evaluation = __classEvaluationOf(instance, cls);
+    __privateBrands(cls, evaluation).add(instance);
+    if (evaluation) __privateBrands(cls, undefined).add(instance);
+  },
   // `obj.#name` (`expr::private_bridge`): the receiver, when it holds that private element
   // and the access is one its kind allows; otherwise Node's TypeError.
-  private_guard: (obj, name, className, code) => {
+  private_guard: (obj, name, className, code, ...env) => {
     const kind = code >> 2, write = (code & 1) === 1;
     if (obj === null || obj === undefined) __throwNullReceiver(obj, name);
-    if (!__hasPrivate(obj, name, className, kind, (code & 2) === 2)) {
+    if (!__hasPrivate(obj, name, className, kind, (code & 2) === 2, env)) {
       if (kind !== 0) throw new TypeError(`Receiver must be ${code & 2 ? '' : 'an instance of '}class ${className}`);
       throw new TypeError(write
         ? `Cannot write private member ${name} to an object whose class did not declare it`
@@ -3599,9 +3625,9 @@ const __memDispatch = {
     return prefix ? value : old;
   },
   // `#name in obj`.
-  private_brand_check: (obj, name, className, code) => {
+  private_brand_check: (obj, name, className, code, ...env) => {
     if (!__holdsProperties(obj)) throw new TypeError(`Cannot use 'in' operator to search for '${name}' in ${String(obj)}`);
-    return __hasPrivate(obj, name, className, code >> 2, (code & 2) === 2);
+    return __hasPrivate(obj, name, className, code >> 2, (code & 2) === 2, env);
   },
   // `obj.#name(args)` on a private getter: run the getter once and keep `obj` as `this`.
   private_method_ref: (obj, name, className, isStatic) => ({
