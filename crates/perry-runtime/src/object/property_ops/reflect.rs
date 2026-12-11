@@ -390,17 +390,13 @@ pub extern "C" fn js_reflect_has(target: f64, key: f64) -> f64 {
             }
         }
     }
-    // #2764: `[[HasProperty]]` must also see inherited properties. Perry's
-    // `js_object_has_property` only checks own keys, but the ordinary field
-    // getter DOES walk the (Object.create / setPrototypeOf-recorded) prototype
-    // chain. So probe via a field read: a non-`undefined` result means the
-    // property resolves somewhere on the chain. (A genuinely
-    // present-but-`undefined` inherited value is indistinguishable here, which
-    // matches the own-undefined behavior of `js_object_has_property` and is
-    // acceptable for the inherited case.)
-    let inherited = target_get_property_key(target, property_key);
-    if inherited.to_bits() != TAG_UNDEFINED {
-        return nanbox_bool(true);
+    // OrdinaryHasProperty continues with the [[Prototype]]'s [[HasProperty]]:
+    // presence only, so a Proxy answers through its `has` trap and an
+    // inherited `undefined` is present (#16409).
+    let target = target_handle.get_nanbox_f64();
+    let proto = crate::object::js_object_get_prototype_of(target);
+    if proto.to_bits() != target.to_bits() && reflect_value_is_object(proto) {
+        return js_reflect_has(proto, property_key_handle.get_nanbox_f64());
     }
     nanbox_bool(false)
 }
@@ -506,3 +502,6 @@ pub extern "C" fn js_reflect_get_own_property_descriptor(target: f64, key: f64) 
     }
     crate::object::js_object_get_own_property_descriptor(target, property_key)
 }
+
+#[cfg(test)]
+mod has_prototype_chain_tests;
