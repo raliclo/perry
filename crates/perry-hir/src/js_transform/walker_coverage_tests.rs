@@ -49,6 +49,30 @@ fn an_imported_native_call_under_an_unlisted_variant_is_rewritten() {
 }
 
 #[test]
+fn a_native_return_in_a_closure_under_an_unlisted_variant_is_tracked() {
+    let module = lower_src(
+        r#"import { makePool } from "./db";
+        (() => { const direct = makePool(); return 0; })();
+        Math.sin((() => { const p = makePool(); return 0; })());"#,
+    );
+    let returns = HashMap::from([("makePool".to_string(), pool())]);
+    let mut by_name = HashMap::new();
+    let mut by_id = HashMap::new();
+    for stmt in &module.init {
+        if let Stmt::Expr(e) = stmt {
+            super::cross_module_natives::scan_expr_for_closure_returns(
+                e,
+                &returns,
+                &mut by_name,
+                &mut by_id,
+            );
+        }
+    }
+    assert!(by_name.contains_key("direct"), "{by_name:?}");
+    assert!(by_name.contains_key("p"), "{by_name:?}");
+}
+
+#[test]
 fn a_class_field_native_call_under_an_unlisted_variant_is_rewritten() {
     let mut module = lower_src(
         r#"import * as net from "net";

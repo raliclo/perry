@@ -650,7 +650,14 @@ pub fn scan_expr_for_closure_returns(
                 local_id_native_instances,
             );
         }
-        _ => {}
+        _ => crate::walker::walk_expr_children(expr, &mut |child| {
+            scan_expr_for_closure_returns(
+                child,
+                func_return_instances,
+                local_native_instances,
+                local_id_native_instances,
+            )
+        }),
     }
 }
 
