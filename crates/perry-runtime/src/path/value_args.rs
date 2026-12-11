@@ -20,8 +20,9 @@
 //! `path.isAbsolute(5)` from Node's `ERR_INVALID_ARG_TYPE` throw into `false`.
 //! This one changes the SSO case and NOTHING else: a heap string and every
 //! non-string reproduce the old mask bit for bit, so each entry point keeps its
-//! own established non-string behaviour (`js_path_join` throws,
-//! `js_path_matches_glob` defaults to `""`) unexamined and unchanged.
+//! own established non-string behaviour (`js_path_join` throws) unexamined and
+//! unchanged. The `matchesGlob` entries validate both operands before they
+//! reach this mask, as Node's `validateString` does.
 //!
 //! # Why the two-operand entries exist
 //!
@@ -137,18 +138,48 @@ two_operand_value_entry!(
     *mut StringHeader,
     KEEP_PATH_WIN32_BASENAME_EXT_VALUE
 );
-two_operand_value_entry!(
-    /// `path.matchesGlob(path, pattern)` over NaN-boxed operands.
-    js_path_matches_glob_value => super::js_path_matches_glob,
-    i32,
-    KEEP_PATH_MATCHES_GLOB_VALUE
-);
-two_operand_value_entry!(
-    /// `path.win32.matchesGlob(path, pattern)` over NaN-boxed operands.
-    js_path_win32_matches_glob_value => super::js_path_win32_matches_glob,
-    i32,
-    KEEP_PATH_WIN32_MATCHES_GLOB_VALUE
-);
+/// `matchesGlob` over NaN-boxed operands: Node validates `path`, then `pattern`,
+/// as strings before matching.
+fn with_matches_glob_headers(
+    path: f64,
+    pattern: f64,
+    f: impl FnOnce(*const StringHeader, *const StringHeader) -> i32,
+) -> i32 {
+    crate::validators::validate_string(path, "path");
+    crate::validators::validate_string(pattern, "pattern");
+    with_two_headers(path, pattern, f)
+}
+
+crate::realm_decl! { "node:path.matchesGlob", effects = { stores(fresh); returns(prim(bool)) } }
+/// `path.matchesGlob(path, pattern)` over NaN-boxed operands.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_path_matches_glob_value(path: f64, pattern: f64) -> i32 {
+    with_matches_glob_headers(path, pattern, |p, q| super::js_path_matches_glob(p, q))
+}
+
+/// Keepalive anchor — see [`KEEP_PATH_ARG_HEADER`].
+#[cfg(feature = "keepalive-anchors")]
+#[used(compiler)]
+static KEEP_PATH_MATCHES_GLOB_VALUE: extern "C" fn(f64, f64) -> i32 = js_path_matches_glob_value;
+
+/// `path.win32.matchesGlob(path, pattern)` over NaN-boxed operands.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_path_win32_matches_glob_value(path: f64, pattern: f64) -> i32 {
+    with_matches_glob_headers(path, pattern, |p, q| {
+        super::js_path_win32_matches_glob(p, q)
+    })
+}
+
+/// Keepalive anchor — see [`KEEP_PATH_ARG_HEADER`].
+#[cfg(feature = "keepalive-anchors")]
+#[used(compiler)]
+static KEEP_PATH_WIN32_MATCHES_GLOB_VALUE: extern "C" fn(f64, f64) -> i32 =
+    js_path_win32_matches_glob_value;
+
+/// Pinned `path.posix.matchesGlob(path, pattern)` over NaN-boxed operands.
+pub(crate) fn js_path_posix_matches_glob_value(path: f64, pattern: f64) -> i32 {
+    with_matches_glob_headers(path, pattern, super::js_path_posix_matches_glob)
+}
 
 #[cfg(test)]
 mod tests {
