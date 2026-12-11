@@ -773,17 +773,11 @@ pub(crate) fn published_attribute_free_lists() -> Vec<Vec<String>> {
                     as *const u64;
                 (0..n.len as usize)
                     .map(|i| {
-                        let v = JSValue::from_bits(*slots.add(i));
-                        if v.is_string() {
-                            let s = v.as_string_ptr();
-                            String::from_utf8_lossy(std::slice::from_raw_parts(
-                                crate::string::string_data(s),
-                                (*s).byte_len as usize,
-                            ))
-                            .into_owned()
-                        } else {
-                            format!("{:#x}", v.bits())
-                        }
+                        let bits = *slots.add(i);
+                        crate::string::with_string_value_bytes(f64::from_bits(bits), |b| {
+                            String::from_utf8_lossy(b).into_owned()
+                        })
+                        .unwrap_or_else(|| format!("{bits:#x}"))
                     })
                     .collect()
             })
