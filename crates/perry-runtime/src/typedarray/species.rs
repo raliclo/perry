@@ -207,10 +207,9 @@ pub(crate) unsafe fn prototype_constructor_patch(kind: u8, owner: usize) -> Opti
             return Some(f64::from_bits(TAG_UNDEFINED));
         }
         let owner_value = f64::from_bits(JSValue::pointer(owner as *const u8).bits());
-        let bound = crate::closure::clone_closure_rebind_this(desc.get, owner_value);
         return Some(crate::closure::js_native_call_value(
-            f64::from_bits(bound),
-            crate::closure::plain_call_receiver(),
+            f64::from_bits(desc.get),
+            crate::closure::JsThis::from_f64(owner_value),
             std::ptr::null(),
             0,
         ));

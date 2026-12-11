@@ -315,8 +315,7 @@ unsafe fn install_i32_lanes_learned(obj: *mut ObjectHeader, id: LayoutWord, mask
 
 /// A closure that can preserve an existing ConstFn body claim. Its address
 /// is deliberately discarded: factory instances must keep their own current
-/// closure and captured values in the slot. A rebindable `this` clone with
-/// the same info is not safe for the method site's direct body call.
+/// closure and captured values in the slot.
 #[inline]
 pub(crate) unsafe fn constfn_store_info(value_bits: u64) -> Option<u64> {
     if value_bits & !crate::value::POINTER_MASK != crate::value::POINTER_TAG {
@@ -327,13 +326,6 @@ pub(crate) unsafe fn constfn_store_info(value_bits: u64) -> Option<u64> {
         return None;
     }
     let closure = addr as *const crate::closure::ClosureHeader;
-    let raw_count = (*closure).capture_count;
-    if raw_count & crate::closure::CAPTURES_THIS_FLAG != 0
-        && raw_count & crate::closure::NO_THIS_REBIND_FLAG == 0
-        && !crate::closure::closure_is_arrow(closure)
-    {
-        return None;
-    }
     let info = (*closure).info;
     let info = info.as_ref()?;
     if info.flags & crate::codegen_abi::FN_PERMANENT_IMAGE == 0 {

@@ -417,8 +417,7 @@ unsafe fn dispatch_bound_function_args(closure: *const ClosureHeader, args: &[f6
 
 /// The bound target is an internal managed edge, already admitted at birth.
 /// Ordinary bodies, nested binds and method values dispatch from that body's
-/// info without re-entering generic value/proxy/native classification. A
-/// captured-this method still uses the shared receiver forwarder.
+/// info without re-entering generic value/proxy/native classification.
 #[inline(never)]
 unsafe fn call_bound_target(target: f64, receiver: f64, args: &[f64]) -> f64 {
     let value = crate::value::JSValue::from_bits(target.to_bits());
@@ -429,24 +428,18 @@ unsafe fn call_bound_target(target: f64, receiver: f64, args: &[f64]) -> f64 {
         // internal edge is traced and rewritten by GC, so it needs neither
         // another address-band check nor a second live-header validation.
         if let Some(info) = (*closure).info.as_ref() {
-            let captures = (*closure).capture_count;
-            if captures & CAPTURES_THIS_FLAG == 0
-                || captures & NO_THIS_REBIND_FLAG != 0
-                || info.flags & FN_ARROW != 0
+            // Class constructors and no-op builtin adapters need their
+            // existing value-call semantics; callable bodies do not.
+            if crate::closure::has_direct_call_body(info)
+                || info.code == BOUND_FUNCTION_FUNC_PTR
+                || info.code == BOUND_METHOD_FUNC_PTR
             {
-                // Class constructors and no-op builtin adapters need their
-                // existing value-call semantics; callable bodies do not.
-                if crate::closure::has_direct_call_body(info)
-                    || info.code == BOUND_FUNCTION_FUNC_PTR
-                    || info.code == BOUND_METHOD_FUNC_PTR
-                {
-                    return super::calln::dispatch_body_slice(
-                        closure,
-                        info,
-                        JsThis::from_f64(receiver),
-                        args,
-                    );
-                }
+                return super::calln::dispatch_body_slice(
+                    closure,
+                    info,
+                    JsThis::from_f64(receiver),
+                    args,
+                );
             }
         }
     }
@@ -570,96 +563,6 @@ pub(crate) fn callee_boxes_primitive_this(target: f64) -> bool {
     // Runtime-created functions and unloadable images retain the owning
     // compatibility registry because their image metadata is not permanent.
     crate::builtins::function_is_non_strict_ordinary_for_info(info)
-}
-
-/// `call`/`apply`/`bind`/`Reflect.apply` supply an EXPLICIT `this`. A concise /
-/// object-literal method (and object-literal accessor / symbol method) is
-/// lowered with `captures_this` and its reserved (last) capture slot baked to
-/// the *defining object* at construction time — so its body reads `this` from
-/// that slot, NOT from its `this` parameter. Passing a receiver therefore can't
-/// redirect such a method to an explicit receiver: the baked slot wins, and the
-/// explicit `this` is silently ignored.
-///
-/// This is exactly the shape schema/validation libraries (zod's `$constructor`)
-/// rely on: `inst[k] = proto[k].bind(inst)` over the prototype's own keys, and
-/// `this.m = this.m.bind(this)` in a base-class constructor. Without rebinding,
-/// every `inst.clone()` / `inst.check()` / `inst.optional()` ran with `this`
-/// pinned to the prototype, dropping the instance — cascading to mis-built
-/// schema values downstream.
-///
-/// Clone the target with its `this` slot rebound to `this_arg` so an explicit
-/// receiver is honored. Returns `target` UNCHANGED for:
-///   - arrow functions (lexical `this` — they must ignore an explicit receiver,
-///     yet still carry `CAPTURES_THIS_FLAG`, so they are excluded explicitly);
-///   - non-`captures_this` functions (they already read the `this` parameter);
-///   - bound functions and non-closure values
-///     (`clone_closure_rebind_this` no-ops on these — it only rewrites a
-///     `CAPTURES_THIS` slot).
-/// Does [`rebind_explicit_this`] ALLOCATE for this target?
-///
-/// Only the clone does, and it happens for one shape: a non-arrow closure that
-/// captures `this` in a reserved slot and may be re-bound. Everything else —
-/// a plain function, an arrow, a bound function, a non-closure value — comes
-/// back unchanged, allocation-free. A caller that has GC values in Rust locals
-/// can therefore skip rooting them entirely for the common callee, and pay for
-/// handles only on the shape that can collect underneath it.
-///
-/// Kept in step with `clone_closure_rebind_this`'s early-outs by
-/// `rebind_predicate_tests` below, which asserts the two agree on every shape.
-#[inline]
-pub(crate) fn rebind_explicit_this_allocates(target: f64, this_arg: f64) -> bool {
-    let bits = target.to_bits();
-    if bits & 0xFFFF_0000_0000_0000 != 0x7FFD_0000_0000_0000 {
-        return false;
-    }
-    let ptr = (bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-    let header = ptr as *const ClosureHeader;
-    // Use the same live-header/info proof as value-call dispatch. The old
-    // shape + page-ownership probe duplicated that dispatch's validation.
-    let info = crate::closure::get_valid_info(header);
-    if info.is_null() {
-        return false;
-    }
-    let raw_count = unsafe { (*header).capture_count };
-    if raw_count & CAPTURES_THIS_FLAG == 0 || raw_count & NO_THIS_REBIND_FLAG != 0 {
-        return false;
-    }
-    // Most explicit-this callees do not capture a receiver. Their capture
-    // word already proves that no clone can be needed; only a capturing
-    // body needs the arrow fact. The header was validated above, so read its
-    // static info directly rather than validating the same closure again.
-    if unsafe { (*info).flags } & crate::codegen_abi::FN_ARROW != 0 {
-        return false;
-    }
-    let count = crate::closure::real_capture_count(raw_count) as usize;
-    count > 0
-        && crate::closure::js_closure_get_capture_bits(header, (count - 1) as u32)
-            != this_arg.to_bits()
-}
-
-#[inline]
-pub(crate) fn rebind_explicit_this(target: f64, this_arg: f64) -> f64 {
-    // The forwarder is the only call-time rebind point. Once a method's
-    // captured receiver matches, dispatch it without allocating another clone.
-    if !rebind_explicit_this_allocates(target, this_arg) {
-        return target;
-    }
-    let bits = target.to_bits();
-    let ptr = (bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-    // Reject the native-handle band BEFORE probing the pointer:
-    // Fetch/http/axios/fastify ids (`0x40000+`) are NaN-boxed with POINTER_TAG
-    // but are not heap pointers — `closure_is_arrow` (and the downstream
-    // `clone_closure_rebind_this`) would dereference one and SIGSEGV (#4740).
-    if crate::value::addr_class::is_handle_band(ptr) {
-        return target;
-    }
-    // Arrows capture lexical `this`; an explicit receiver must not override it.
-    // (They carry CAPTURES_THIS_FLAG, so `clone_closure_rebind_this` alone would
-    // wrongly rewrite their lexical-this slot.)
-    if crate::closure::closure_is_arrow(ptr as *const ClosureHeader) {
-        return target;
-    }
-    f64::from_bits(crate::closure::clone_closure_rebind_this(bits, this_arg))
 }
 
 /// Fallback target name for [`bound_function_lazy_name`]: the target-name
@@ -1201,111 +1104,87 @@ pub(crate) unsafe fn reify_function_method_value(receiver: f64, method: &'static
 }
 
 #[cfg(test)]
-mod rebind_predicate_tests {
+mod captured_this_tests {
     use super::*;
+    use std::cell::Cell;
 
-    // Distinct bodies on purpose: two `extern "C"` bodies with identical
-    // machine code can be folded to one address by the linker, and the test
-    // wants genuinely different bodies.
-    extern "C" fn arrow_probe(
-        _closure: *const ClosureHeader,
-        _this: crate::closure::JsThis,
-    ) -> f64 {
-        1.0
+    crate::perry_thread_local! {
+        static RAN_ON: Cell<usize> = const { Cell::new(0) };
     }
 
-    extern "C" fn method_probe(
-        _closure: *const ClosureHeader,
+    /// Records the closure it ran on and answers its lexical `this` (the
+    /// reserved last capture slot of a `captures_this` closure).
+    extern "C" fn captured_this_probe(
+        closure: *const ClosureHeader,
         _this: crate::closure::JsThis,
     ) -> f64 {
-        2.0
+        RAN_ON.with(|ran| ran.set(closure as usize));
+        f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, 0))
     }
 
-    static ARROW_PROBE: crate::closure::JsFunctionInfo = crate::closure::JsFunctionInfo::of(
-        arrow_probe as crate::codegen_abi::JsBody0<ClosureHeader>,
-    )
-    .with_flags(crate::closure::FN_ARROW);
-    static METHOD_PROBE: crate::closure::JsFunctionInfo = crate::closure::JsFunctionInfo::of(
-        method_probe as crate::codegen_abi::JsBody0<ClosureHeader>,
+    static PROBE: crate::closure::JsFunctionInfo = crate::closure::JsFunctionInfo::of(
+        captured_this_probe as crate::codegen_abi::JsBody0<ClosureHeader>,
     );
 
-    fn closure_value(body: &'static crate::closure::JsFunctionInfo, capture_count: u32) -> f64 {
-        let closure = crate::closure::js_closure_alloc(body, capture_count);
-        f64::from_bits(crate::value::JSValue::pointer(closure as *mut u8).bits())
-    }
-
-    /// The predicate exists to let `Reflect.apply` skip rooting when nothing
-    /// can collect, so it has to answer exactly the question
-    /// `rebind_explicit_this` answers with its clone: saying "no" where the
-    /// rebind allocates is a rooting hole, and saying "yes" everywhere is the
-    /// per-call cost it was written to avoid.
+    /// #12209: a non-arrow closure that captures `this` (a generator or async
+    /// resumption) holds its creator's receiver. `call`/`apply`, `bind` and
+    /// `Reflect.apply` run that closure itself: no clone, and the captured
+    /// `this` survives any explicit receiver.
     #[test]
-    fn the_predicate_agrees_with_what_the_rebind_actually_does() {
-        let receiver = f64::from_bits(crate::value::TAG_UNDEFINED);
-        let method_body = &METHOD_PROBE;
-        let arrow_body = &ARROW_PROBE;
-
-        // The one shape that clones, and the shapes that look like it but
-        // return the target untouched.
-        let method = closure_value(method_body, CAPTURES_THIS_FLAG | 1);
-        let already_bound = closure_value(method_body, CAPTURES_THIS_FLAG | 1);
-        {
-            crate::closure::js_closure_set_capture_f64(
-                crate::value::js_nanbox_get_pointer(method) as *mut ClosureHeader,
-                0,
-                42.0,
-            );
-            crate::closure::js_closure_set_capture_f64(
-                crate::value::js_nanbox_get_pointer(already_bound) as *mut ClosureHeader,
-                0,
-                receiver,
-            );
-        }
-        let cases = [
-            (
-                "method whose captured receiver already matches",
-                already_bound,
-                false,
-            ),
-            ("concise method with a reserved `this`", method, true),
-            (
-                "arrow with a captured this",
-                closure_value(arrow_body, CAPTURES_THIS_FLAG | 1),
-                false,
-            ),
-            (
-                "generator step closure (no rebind)",
-                closure_value(method_body, CAPTURES_THIS_FLAG | NO_THIS_REBIND_FLAG | 1),
-                false,
-            ),
-            (
-                "captures `this` but has no capture slots",
-                closure_value(method_body, CAPTURES_THIS_FLAG),
-                false,
-            ),
-            ("plain closure", closure_value(method_body, 0), false),
-            ("a plain number", 42.0, false),
-            (
-                "undefined",
-                f64::from_bits(crate::value::TAG_UNDEFINED),
-                false,
-            ),
-        ];
-        for (what, value, clones) in cases {
-            let rebound_differs =
-                rebind_explicit_this(value, receiver).to_bits() != value.to_bits();
+    fn an_explicit_receiver_neither_clones_nor_rebinds_a_captured_this() {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        let closure = crate::closure::js_closure_alloc(&PROBE, CAPTURES_THIS_FLAG | 1);
+        let lexical = 42.0;
+        crate::closure::js_closure_set_capture_f64(closure, 0, lexical);
+        let target = f64::from_bits(crate::value::JSValue::pointer(closure as *mut u8).bits());
+        let receiver = f64::from_bits(
+            crate::value::JSValue::pointer(crate::object::js_object_alloc(0, 0) as *mut u8).bits(),
+        );
+        for binding in [
+            super::super::explicit_this::ReceiverBinding::Coerce,
+            super::super::explicit_this::ReceiverBinding::AsGiven,
+        ] {
+            RAN_ON.with(|ran| ran.set(0));
+            let result = unsafe {
+                super::super::explicit_this::call_with_explicit_this(target, receiver, &[], binding)
+            };
             assert_eq!(
-                rebound_differs,
-                clones,
-                "premise: {what} must {} clone",
-                if clones { "" } else { "not" }
+                result, lexical,
+                "the captured `this` wins over the receiver"
             );
             assert_eq!(
-                rebind_explicit_this_allocates(value, receiver),
-                rebound_differs,
-                "{what}: the predicate and the rebind must agree"
+                RAN_ON.with(Cell::get),
+                closure as usize,
+                "the closure itself runs, not a clone"
             );
         }
+        let bound = unsafe {
+            let bind_args = [receiver];
+            crate::closure::js_function_bind(target, bind_args.as_ptr(), bind_args.len())
+        };
+        RAN_ON.with(|ran| ran.set(0));
+        let result = unsafe {
+            crate::closure::native_call_value_this(
+                bound,
+                crate::closure::JsThis::UNDEFINED,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert_eq!(
+            result, lexical,
+            "a bound receiver does not replace it either"
+        );
+        assert_eq!(
+            RAN_ON.with(Cell::get),
+            closure as usize,
+            "bind keeps the target"
+        );
+        assert_eq!(
+            crate::closure::js_closure_get_capture_bits(closure, 0),
+            lexical.to_bits(),
+            "nothing rewrote the capture"
+        );
     }
 }
 

@@ -42,7 +42,7 @@ pub(crate) unsafe fn compiled_target_call(
         }
     };
     let this_arg = arg(0);
-    if !receiver_passes_unchanged(recv, closure, info, this_arg) {
+    if !receiver_passes_unchanged(recv, info, this_arg) {
         return None;
     }
     let this = crate::closure::JsThis::from_f64(this_arg);
@@ -162,29 +162,19 @@ pub(crate) unsafe fn enter_compiled_body(
     }
 }
 
-/// A compiled body, an explicit receiver `coerce_call_this` returns
+/// A compiled body and an explicit receiver `coerce_call_this` returns
 /// unchanged (an object, `undefined`, `null`, or any value for a strict
-/// body), and no `this` capture `rebind_explicit_this` would clone.
+/// body).
 #[inline(always)]
 unsafe fn receiver_passes_unchanged(
     recv: f64,
-    closure: *const crate::closure::ClosureHeader,
     info: &crate::closure::JsFunctionInfo,
     this_arg: f64,
 ) -> bool {
-    use crate::closure::{FN_ARROW, FN_STRICT};
     if !crate::closure::has_direct_call_body(info) {
         return false;
     }
     // The explicit-`this` forwarder's own boxing test, so a Symbol receiver
     // of a sloppy body is boxed here exactly as on every other path.
-    let this_unchanged =
-        info.flags & FN_STRICT != 0 || !crate::closure::receiver_may_box(recv, this_arg);
-    let count = (*closure).capture_count;
-    let rebinds = count
-        & (crate::closure::CAPTURES_THIS_FLAG | crate::closure::NO_THIS_REBIND_FLAG)
-        == crate::closure::CAPTURES_THIS_FLAG
-        && crate::closure::real_capture_count(count) > 0
-        && info.flags & FN_ARROW == 0;
-    this_unchanged && !rebinds
+    info.flags & crate::closure::FN_STRICT != 0 || !crate::closure::receiver_may_box(recv, this_arg)
 }
