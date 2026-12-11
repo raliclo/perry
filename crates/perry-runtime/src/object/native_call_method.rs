@@ -29,6 +29,8 @@ mod proto_dispatch;
 mod string_methods;
 
 #[cfg(test)]
+mod asymmetric_key_equals_tests;
+#[cfg(test)]
 mod closure_override_tests;
 #[cfg(test)]
 mod code_point_at_dispatch_tests;
