@@ -3746,83 +3746,118 @@ function __jsValueToBits(v) {
 
 let wasmInst = null;
 let wasmMem = null;
+let wasmModule = null;
+let wasmImports = null;
+
+// Only string_new has a runtime behind it here. Once initialized, every other import throws
+// RUN_ON_MAIN. A call ended that way has changed nothing outside this instance, so the main
+// thread runs the whole message instead.
+const RUN_ON_MAIN = Symbol("perry/thread: run on the main thread");
+let initialized = false;
+function runOnMain() {
+  if (initialized) throw RUN_ON_MAIN;
+  return 0;
+}
+// Stands for a value the main thread does not copy (any object or function); decoding it
+// throws RUN_ON_MAIN like an import does.
+const onMainValue = {};
+const ON_MAIN_BITS = (POINTER_TAG << 48n) | BigInt(allocHandle(onMainValue));
+function toBits(v) {
+  return v !== null && typeof v === "object" ? ON_MAIN_BITS : __jsValueToBits(v);
+}
+function fromBits(bits) {
+  const v = __bitsToJsValue(bits);
+  if (v === onMainValue) throw RUN_ON_MAIN;
+  return v;
+}
+// An abandoned call leaves the stack pointer advanced, so the instance is replaced.
+function instantiate() {
+  stringTable.length = 0;
+  wasmInst = new WebAssembly.Instance(wasmModule, wasmImports);
+  wasmMem = wasmInst.exports.memory;
+  if (wasmInst.exports.__init_strings) wasmInst.exports.__init_strings();
+}
 
 self.onmessage = async function(e) {
   const msg = e.data;
   try {
     if (msg.type === "init") {
-      // Build minimal imports for the WASM module
-      const nan_temp = { value: 0x10000 };
       const imports = { rt: {} };
       // String init — workers need this for __init_strings
       imports.rt.string_new = (offset, len) => {
         const bytes = new Uint8Array(wasmMem.buffer, offset, len);
         stringTable.push(new TextDecoder().decode(bytes));
       };
-      // Stubs for other imports — workers only call user functions via indirect table
-      const noop = () => 0;
-      const noopVoid = () => {};
-      // Create a Proxy to provide stubs for any import the WASM module needs
       imports.rt = new Proxy(imports.rt, {
         get(target, prop) {
           if (prop in target) return target[prop];
-          return noop;
+          return runOnMain;
         }
       });
-      const module = await WebAssembly.compile(msg.binary);
-      const instance = await WebAssembly.instantiate(module, imports);
-      wasmInst = instance;
-      wasmMem = instance.exports.memory;
-      // Initialize string table
-      if (instance.exports.__init_strings) instance.exports.__init_strings();
+      wasmModule = await WebAssembly.compile(msg.binary);
+      wasmImports = imports;
+      instantiate();
+      initialized = true;
       self.postMessage({ type: "ready" });
       return;
     }
 
-    if (!wasmInst) { self.postMessage({ type: "error", message: "Worker not initialized" }); return; }
+    if (!wasmInst) { self.postMessage({ id: msg.id, type: "error", message: "Worker not initialized" }); return; }
 
     const table = wasmInst.exports.__indirect_function_table;
     const fn = table.get(msg.funcIdx | 0);
-    if (!fn) { self.postMessage({ type: "error", message: "Function not found at index " + msg.funcIdx }); return; }
+    if (!fn) { self.postMessage({ id: msg.id, type: "error", message: "Function not found at index " + msg.funcIdx }); return; }
 
-    const captures = (msg.captures || []).map(c => __jsValueToBits(c));
+    // Module-level bindings hold the main thread's values; a callback that assigns one runs there.
+    const globals = Object.entries(msg.globals || {}).map(([name, v]) => {
+      const cell = wasmInst.exports[name];
+      cell.value = toBits(v);
+      return [cell, cell.value];
+    });
+    const captures = (msg.captures || []).map(toBits);
     // A rest parameter's exported slot counts the captures; the arguments from it on become one array.
     const rest = wasmInst.exports["__wasm_rest_" + fn.name];
     const call = (...args) => {
       if (rest) {
         while (args.length < rest.value) args.push(TAG_UNDEFINED);
-        args.push(__jsValueToBits(args.splice(rest.value).map(__bitsToJsValue)));
+        args.push(__jsValueToBits(args.splice(rest.value).map(fromBits)));
       }
       while (args.length < fn.length) args.push(TAG_UNDEFINED);
       return fn(...args);
     };
+    const assigned = () => globals.some(([cell, bits]) => cell.value !== bits);
 
     if (msg.type === "map") {
       const results = [];
       for (let i = 0; i < msg.chunk.length; i++) {
-        const argBits = __jsValueToBits(msg.chunk[i]);
-        const resultBits = call(...captures, argBits);
-        results.push(__bitsToJsValue(resultBits));
+        results.push(fromBits(call(...captures, toBits(msg.chunk[i]))));
       }
-      self.postMessage({ type: "result", data: results });
+      if (assigned()) throw RUN_ON_MAIN;
+      self.postMessage({ id: msg.id, type: "result", data: results });
     } else if (msg.type === "filter") {
-      const filtered = [];
+      // The indices of the kept items, so the main thread returns its own items.
+      const kept = [];
       for (let i = 0; i < msg.chunk.length; i++) {
-        const argBits = __jsValueToBits(msg.chunk[i]);
-        const resultBits = call(...captures, argBits);
-        const jsResult = __bitsToJsValue(resultBits);
+        const jsResult = fromBits(call(...captures, toBits(msg.chunk[i])));
         // Truthy check matching Perry semantics
         if (jsResult !== undefined && jsResult !== null && jsResult !== false && jsResult !== 0 && jsResult !== "") {
-          filtered.push(msg.chunk[i]);
+          kept.push(i);
         }
       }
-      self.postMessage({ type: "result", data: filtered });
+      if (assigned()) throw RUN_ON_MAIN;
+      self.postMessage({ id: msg.id, type: "result", data: kept });
     } else if (msg.type === "exec") {
-      const resultBits = call(...captures);
-      self.postMessage({ type: "result", data: __bitsToJsValue(resultBits) });
+      const result = fromBits(call(...captures));
+      if (assigned()) throw RUN_ON_MAIN;
+      self.postMessage({ id: msg.id, type: "result", data: result });
     }
   } catch (err) {
-    self.postMessage({ type: "error", message: String(err), stack: err && err.stack });
+    if (err === RUN_ON_MAIN) {
+      instantiate();
+      self.postMessage({ id: msg.id, type: "main" });
+      return;
+    }
+    self.postMessage({ id: msg.id, type: "error", message: String(err), stack: err && err.stack });
   }
 };
 `;
@@ -3870,16 +3905,31 @@ self.onmessage = async function(e) {
     return workers;
   }
 
+  // What a worker answers for a message it cannot run (see WORKER_BOOTSTRAP).
+  const RUN_ON_MAIN = Symbol('perry/thread: run on the main thread');
+
+  // Messages to one worker can overlap, so each reply names the message it answers.
+  let nextMessageId = 0;
+
   function dispatchToWorker(w, msg) {
+    const id = ++nextMessageId;
     return new Promise((resolve, reject) => {
       const handler = (e) => {
+        if (e.data.id !== id) return;
         w.worker.removeEventListener('message', handler);
         if (e.data.type === 'error') reject(new Error(e.data.message));
+        else if (e.data.type === 'main') resolve(RUN_ON_MAIN);
         else resolve(e.data.data);
       };
       w.worker.addEventListener('message', handler);
-      w.worker.postMessage(msg);
+      w.worker.postMessage({ ...msg, id });
     });
+  }
+
+  // A worker gets copies of primitives only. Anything else becomes `{}`, which the worker
+  // cannot operate on, so a callback that uses it runs on the main thread.
+  function toWorker(v) {
+    return v === null || (typeof v !== 'object' && typeof v !== 'function' && typeof v !== 'bigint' && typeof v !== 'symbol') ? v : {};
   }
 
   // Convert a closure object { funcIdx, captures } to plain JS captures for the worker
@@ -3887,9 +3937,18 @@ self.onmessage = async function(e) {
     if (!closure || typeof closure !== 'object') return { funcIdx: 0, captures: [] };
     const captures = (closure.captures || []).map(c => {
       // captures are BigInt (NaN-boxed i64) — convert to plain JS values
-      return __bitsToJsValue(typeof c === 'bigint' ? c : BigInt(c || 0));
+      return toWorker(__bitsToJsValue(typeof c === 'bigint' ? c : BigInt(c || 0)));
     });
     return { funcIdx: closure.funcIdx | 0, captures };
+  }
+
+  // The current value of every module-level binding, keyed by its export.
+  function moduleGlobals() {
+    const globals = {};
+    for (const [name, cell] of Object.entries(wasmInstance.exports)) {
+      if (name.startsWith('__wasm_global_')) globals[name] = toWorker(__bitsToJsValue(cell.value));
+    }
+    return globals;
   }
 
   // Sequential fallback — runs on main thread, no workers
@@ -3945,20 +4004,24 @@ self.onmessage = async function(e) {
       if (!ws) return mapSequential(array, closure);
 
       const { funcIdx, captures } = serializeClosure(closure);
+      const globals = moduleGlobals();
       const chunkSize = __Math.ceil(array.length / numChunks);
       const promises = [];
       for (let i = 0; i < numChunks; i++) {
         const chunk = array.slice(i * chunkSize, (i + 1) * chunkSize);
         if (chunk.length === 0) continue;
         const p = ws[i].ready.then(() =>
-          dispatchToWorker(ws[i], { type: 'map', funcIdx, captures, chunk })
-        );
+          dispatchToWorker(ws[i], { type: 'map', funcIdx, captures, globals, chunk: chunk.map(toWorker) })
+        ).then(r => [chunk, r]);
         promises.push(p);
       }
 
+      // Chunks handed back run here, in array order, once every worker has answered.
       return Promise.all(promises).then(results => {
         const out = [];
-        for (const r of results) for (const item of r) out.push(item);
+        for (const [chunk, r] of results) {
+          for (const item of (r === RUN_ON_MAIN ? mapSequential(chunk, closure) : r)) out.push(item);
+        }
         return out;
       });
     },
@@ -3974,20 +4037,25 @@ self.onmessage = async function(e) {
       if (!ws) return filterSequential(array, closure);
 
       const { funcIdx, captures } = serializeClosure(closure);
+      const globals = moduleGlobals();
       const chunkSize = __Math.ceil(array.length / numChunks);
       const promises = [];
       for (let i = 0; i < numChunks; i++) {
         const chunk = array.slice(i * chunkSize, (i + 1) * chunkSize);
         if (chunk.length === 0) continue;
         const p = ws[i].ready.then(() =>
-          dispatchToWorker(ws[i], { type: 'filter', funcIdx, captures, chunk })
-        );
+          dispatchToWorker(ws[i], { type: 'filter', funcIdx, captures, globals, chunk: chunk.map(toWorker) })
+        ).then(r => [chunk, r]);
         promises.push(p);
       }
 
+      // Chunks handed back run here, in array order, once every worker has answered.
       return Promise.all(promises).then(results => {
         const out = [];
-        for (const r of results) for (const item of r) out.push(item);
+        for (const [chunk, r] of results) {
+          if (r === RUN_ON_MAIN) out.push(...filterSequential(chunk, closure));
+          else for (const i of r) out.push(chunk[i]);
+        }
         return out;
       });
     },
@@ -4001,9 +4069,10 @@ self.onmessage = async function(e) {
       if (!ws) return Promise.resolve(spawnSequential(closure));
 
       const { funcIdx, captures } = serializeClosure(closure);
+      const globals = moduleGlobals();
       return ws[0].ready.then(() =>
-        dispatchToWorker(ws[0], { type: 'exec', funcIdx, captures })
-      );
+        dispatchToWorker(ws[0], { type: 'exec', funcIdx, captures, globals })
+      ).then(r => (r === RUN_ON_MAIN ? spawnSequential(closure) : r));
     },
   };
 })();
