@@ -11,6 +11,7 @@ pub(crate) fn before_stmt(ctx: &mut FnCtx<'_>, stmts: &[Stmt], i: usize) {
     ctx.create_families.pending = None;
     let Stmt::Let {
         id,
+        name,
         mutable: false,
         init: Some(Expr::ObjectCreate(proto, None)),
         ..
@@ -23,7 +24,7 @@ pub(crate) fn before_stmt(ctx: &mut FnCtx<'_>, stmts: &[Stmt], i: usize) {
     };
     let family = MODULE_CREATE_FAMILIES.with(|m| {
         let m = m.borrow();
-        binding_family(&m, *id, p, &stmts[i + 1..])
+        binding_family(&m, *id, name, p, &stmts[i + 1..])
     });
     ctx.create_families.pending = family.map(|f| (*id, f));
 }
