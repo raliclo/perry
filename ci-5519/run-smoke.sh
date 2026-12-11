@@ -154,11 +154,6 @@ fi
 L=$(wait_line '^READY' 1) || { fail "no READY line"; tail -20 "$OUT/host.err"; finish; }
 read -r _ F X Y W H <<<"$L"
 sleep 0.3
-if [ "$SESSION" = x11 ]; then  # window depths/visuals, for presentation issues
-  for w in $(xwininfo -root -tree | ugrep -o -E '0x[0-9a-f]+' | sort -u); do
-    xwininfo -id "$w" | ugrep -E 'Window id|Depth|Visual:|Visual Class|Map State|Width|Height'
-  done > "$OUT/xwininfo.txt" 2>&1
-fi
 shot "$OUT/1.ppm"; topng "$OUT/1.ppm"
 python3 "$HERE/check_pixels.py" "$OUT/1.ppm" "$W" "$H" "$SCALE" > "$OUT/1.txt"; RC=$?
 cat "$OUT/1.txt"; [ $RC = 0 ] || fail "initial frame"

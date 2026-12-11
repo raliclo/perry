@@ -14,6 +14,9 @@
 // window FFIs that must be no-ops while attached, SIGTERM closes the window.
 #include <gtk/gtk.h>
 #include <glib-unix.h>
+#ifdef GDK_WINDOWING_X11
+#include <gdk/x11/gdkx.h>
+#endif
 #include <stdint.h>
 #include <signal.h>
 #include <stdio.h>
@@ -43,6 +46,32 @@ static int attached, frames, ready_at = 30;
 static char last_input[160];
 static int seen_key_a, seen_btn0;
 static double min_wheel;
+
+// X11 only: depth of the toplevel and of its children (the engine's child
+// among them), for diagnosing presentation problems.
+static void report_x11_depths(GtkWidget *w) {
+#ifdef GDK_WINDOWING_X11
+  GdkSurface *surf = gtk_native_get_surface(gtk_widget_get_native(w));
+  if (!GDK_IS_X11_SURFACE(surf)) return;
+  Display *d = gdk_x11_display_get_xdisplay(gdk_surface_get_display(surf));
+  Window top = gdk_x11_surface_get_xid(surf), root, parent, *kids = NULL;
+  unsigned n = 0;
+  XWindowAttributes a;
+  XGetWindowAttributes(d, top, &a);
+  printf("X11 toplevel depth=%d visual=0x%lx\n", a.depth, XVisualIDFromVisual(a.visual));
+  if (XQueryTree(d, top, &root, &parent, &kids, &n)) {
+    for (unsigned i = 0; i < n; i++) {
+      XGetWindowAttributes(d, kids[i], &a);
+      printf("X11 child depth=%d visual=0x%lx %dx%d\n", a.depth,
+             XVisualIDFromVisual(a.visual), a.width, a.height);
+    }
+    if (kids) XFree(kids);
+  }
+  fflush(stdout);
+#else
+  (void)w;
+#endif
+}
 
 static void report_bounds(void) {
   graphene_rect_t b;
@@ -77,6 +106,7 @@ static gboolean tick(GtkWidget *w, GdkFrameClock *clock, gpointer data) {
   bloom_end_drawing();
   frames++;
   if (frames == ready_at) report_bounds();
+  if (frames == 30) report_x11_depths(w);
   char line[160];
   snprintf(line, sizeof line, "INPUT key_a=%d btn0=%d mouse=%.0f,%.0f wheel=%.1f",
            seen_key_a, seen_btn0, mx, my, min_wheel);

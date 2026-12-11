@@ -51,7 +51,7 @@ jobs:
           git diff --stat
       - name: apt
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "apt-get update reported errors (third-party lists); continuing"
           sudo apt-get install -y --no-install-recommends $APT_PKGS
           sudo apt-get install -y --no-install-recommends wlrctl || echo "wlrctl not available"
           pkg-config --modversion gtk4; weston --version; sway --version || true
@@ -132,7 +132,7 @@ jobs:
           path: engine
       - name: apt
         run: |
-          sudo apt-get update
+          sudo apt-get update || echo "apt-get update reported errors (third-party lists); continuing"
           sudo apt-get install -y --no-install-recommends $APT_PKGS
       - uses: dtolnay/rust-toolchain@stable
         with:
