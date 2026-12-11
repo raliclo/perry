@@ -41,6 +41,25 @@ fn body() {
     print("GC macro export regression: inline, multiline and unwind symbols visible; indented assertions excluded")
 
 
+def counted_entries():
+    """`js_name = <count>` entries name their exports (concat_parts_fixed_entry!)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "fixed.rs").write_text('''macro_rules! fixed_entry {
+    ($($name:ident = $n:literal),* $(,)?) => {$(
+        #[unsafe(no_mangle)]
+        pub extern "C" fn $name() {}
+    )*};
+}
+
+fixed_entry! {
+    js_fixed_2 = 2,
+    js_fixed_3 = 3,
+}
+''')
+        assert macro_generated_symbols((tmp,)) == {"js_fixed_2", "js_fixed_3"}
+    print("GC macro export regression: counted macro entries visible")
+
+
 def parameter_published_births():
     """A birth published through a `helper: &str` parameter has a body."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -84,4 +103,5 @@ fn with(ctx: &mut FnCtx<'_>, helper: &str, slots: u64) -> String {
 
 if __name__ == "__main__":
     main()
+    counted_entries()
     parameter_published_births()

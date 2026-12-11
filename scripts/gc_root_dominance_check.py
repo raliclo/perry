@@ -807,7 +807,9 @@ _MACRO_ITEM_INLINE_RE = re.compile(
 # Read the declaration shape rather than listing the seven generated names.
 _MACRO_ITEM_FN_RE = re.compile(
     r'(?m)^(?:\w+::)*\w+!\s*[({]\s*(?:\w+\s*,\s*)?fn\s+(js_\w+)\s*\(')
-_MACRO_ITEM_ARG_RE = re.compile(r'^[ \t]+(js_\w+)\s*(?:=>|[,)])')
+# `js_name => target`, `js_name,` and `js_name = <count>` (a per-export
+# constant, as in `concat_parts_fixed_entry!`) each name one export.
+_MACRO_ITEM_ARG_RE = re.compile(r'^[ \t]+(js_\w+)\s*(?:=>|=|[,)])')
 # A checked/body declaration names two exports, with the shared operation
 # after '='. Recognize its syntax, independent of the macro or method name.
 _MACRO_ITEM_PAIR_RE = re.compile(
