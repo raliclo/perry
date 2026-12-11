@@ -102,11 +102,8 @@ impl ShadowStackState {
 // measured, and every other target keeps the original raw form — which
 // also means this file's `thread_local!` count goes back to what it was
 // before #10619 (see `scripts/thread_local_cold_allowlist.json`).
-#[cfg(all(
-    target_vendor = "apple",
-    target_arch = "aarch64",
-    target_pointer_width = "64"
-))]
+// DOE #10709: the hot-cache arm forced on every target except single-threaded wasm.
+#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
 crate::perry_thread_local! {
     /// See the cfg-split rationale above this declaration.
     pub(crate) static SHADOW: UnsafeCell<ShadowStackState> = const {
@@ -119,14 +116,7 @@ crate::perry_thread_local! {
     };
 }
 
-#[cfg(not(any(
-    all(
-        target_vendor = "apple",
-        target_arch = "aarch64",
-        target_pointer_width = "64"
-    ),
-    all(target_family = "wasm", not(target_feature = "atomics"))
-)))]
+#[cfg(any())] // DOE #10709: raw arm disabled.
 thread_local! {
     /// See the cfg-split rationale above this declaration's sibling arm.
     pub(crate) static SHADOW: UnsafeCell<ShadowStackState> = const {
