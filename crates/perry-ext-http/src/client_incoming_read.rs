@@ -507,10 +507,38 @@ pub(crate) fn unpipe(handle: Handle, dest: Option<f64>) -> f64 {
     self_value(handle)
 }
 
+unsafe extern "C" {
+    fn js_util_types_is_native_error(value: f64) -> f64;
+    fn js_util_inspect(value: f64, options: f64) -> f64;
+}
+
+/// Node's unhandled `'error'` emit: an `Error` is thrown as is; any other
+/// value becomes `ERR_UNHANDLED_ERROR` naming its inspection. Called before
+/// any root scope opens, since the throw does not return.
+fn throw_unhandled_error(args: &[f64]) -> ! {
+    let first = args
+        .first()
+        .copied()
+        .unwrap_or(f64::from_bits(TAG_UNDEFINED));
+    if unsafe { js_util_types_is_native_error(first) }.to_bits() == TAG_TRUE {
+        perry_ffi::throw_program_value(first);
+    }
+    let inspected = unsafe { js_util_inspect(first, f64::from_bits(TAG_UNDEFINED)) };
+    let inspected = perry_ffi::JsValue::from_bits(inspected.to_bits())
+        .to_owned_string()
+        .unwrap_or_default();
+    perry_ffi::throw_with_code(
+        &format!("Unhandled error. ({inspected})"),
+        "ERR_UNHANDLED_ERROR",
+        perry_ffi::ErrorKind::Error,
+    )
+}
+
 /// `res.emit(event, ...args)`: call `event`'s listeners with `args` and
 /// `this` = `res`; a `'data'` emit also writes `args[0]` to every pipe
 /// destination, which Node reaches through the `'data'` listener `pipe`
-/// installs. Returns whether any listener or destination received it.
+/// installs. Returns whether any listener or destination received it; an
+/// `'error'` no listener receives is thrown.
 pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
     unsafe {
         let Some((listeners, pipes)) = get_handle_mut::<IncomingMessageHandle>(handle).map(|im| {
@@ -523,6 +551,9 @@ pub(crate) unsafe fn emit(handle: Handle, event: &str, args: &[f64]) -> f64 {
         }) else {
             return bool_value(false);
         };
+        if event == "error" && listeners.is_empty() {
+            throw_unhandled_error(args);
+        }
         let scope = perry_ffi::TransientRootScope::enter();
         let listeners = scope.root_addrs(&listeners);
         let pipes = pipes

@@ -568,6 +568,53 @@ mod tests {
         perry_ffi::drop_handle(handle);
     }
 
+    fn thrown_by(f: impl FnOnce()) -> Option<f64> {
+        perry_runtime::exception::catch_js_throw(f).err()
+    }
+
+    #[test]
+    fn an_error_emit_without_a_listener_throws_as_node_does() {
+        perry_ffi::initialize_runtime_fixture();
+        let handle = incoming_message();
+        let roots = perry_ffi::TransientRootScope::enter();
+        let event = roots.root_nanbox(string("error"));
+        let error = roots.root_nanbox(f64::from_bits(
+            perry_ffi::error_value_with_code("boom", "E_TEST", perry_ffi::ErrorKind::Error).bits(),
+        ));
+
+        let thrown = thrown_by(|| {
+            call(handle, "emit", &[event.get(), error.get()]);
+        })
+        .expect("emit('error', err) with no listener must throw");
+        assert_eq!(thrown.to_bits(), error.get().to_bits(), "the Error itself");
+
+        let detail = roots.root_nanbox(string("str"));
+        let thrown = thrown_by(|| {
+            call(handle, "emit", &[event.get(), detail.get()]);
+        })
+        .expect("emit('error', 'str') with no listener must throw");
+        let field = |name: &str| {
+            perry_ffi::object_field_by_name(perry_ffi::JsValue::from_bits(thrown.to_bits()), name)
+                .to_owned_string()
+        };
+        assert_eq!(field("code").as_deref(), Some("ERR_UNHANDLED_ERROR"));
+        assert_eq!(
+            field("message").as_deref(),
+            Some("Unhandled error. ('str')")
+        );
+
+        let listener = roots.root_addr(this_recorder());
+        with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
+            im.listeners
+                .insert("error".to_string(), vec![listener.get()]);
+        });
+        assert!(thrown_by(|| {
+            call(handle, "emit", &[event.get(), error.get()]);
+        })
+        .is_none());
+        perry_ffi::drop_handle(handle);
+    }
+
     #[test]
     fn listeners_run_with_this_set_to_the_response() {
         perry_ffi::initialize_runtime_fixture();
