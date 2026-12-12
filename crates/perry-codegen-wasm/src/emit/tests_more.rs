@@ -1619,3 +1619,6 @@ mod array_iterator;
 
 #[path = "web_layout_tests.rs"]
 mod web_layout;
+
+#[path = "web_number_ops_tests.rs"]
+mod web_number_ops;
