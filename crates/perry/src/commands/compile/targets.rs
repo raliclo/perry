@@ -1390,10 +1390,9 @@ fn wasm_init_order(entry: &PathBuf, deps: &HashMap<PathBuf, Vec<PathBuf>>) -> Ve
     sorted
 }
 
-/// Compile for WebAssembly target: emit WASM binary + JS runtime bridge
-#[cfg(feature = "backend-wasm")]
 /// Output directory and file stem for `--web-layout split`. `-o` naming an existing
 /// directory, or ending in a separator, keeps the input's stem.
+#[cfg(any(feature = "backend-wasm", test))]
 fn split_layout_location(output: Option<&Path>, input_stem: &str) -> Result<(PathBuf, String)> {
     let Some(out) = output else {
         return Ok((PathBuf::from("."), input_stem.to_string()));
@@ -1428,6 +1427,7 @@ fn split_layout_location(output: Option<&Path>, input_stem: &str) -> Result<(Pat
 }
 
 /// Writes the split layout and returns the page's path.
+#[cfg(feature = "backend-wasm")]
 fn write_split_layout(
     modules: &[(String, perry_hir::Module)],
     title: &str,
@@ -1448,6 +1448,8 @@ fn write_split_layout(
     Ok(dir.join(format!("{stem}.html")))
 }
 
+/// Compile for WebAssembly target: emit WASM binary + JS runtime bridge
+#[cfg(feature = "backend-wasm")]
 pub(super) fn compile_for_wasm(
     ctx: &CompilationContext,
     args: &CompileArgs,
