@@ -2,7 +2,7 @@
 //! `equals` take node's `isUint8Array` set; `copy` takes every
 //! `ArrayBufferView`. Neither takes an `ArrayBuffer`. The throwing path goes
 //! through `js_throw` and is covered end to end by the equals fixtures.
-use super::is_buffer_target;
+use super::{is_buffer_target, secret_key_equals};
 use crate::typedarray::{
     js_typed_array_new, KIND_FLOAT64, KIND_INT8, KIND_UINT16, KIND_UINT8, KIND_UINT8_CLAMPED,
 };
@@ -92,4 +92,34 @@ fn subclass_instances_built_by_the_base_constructor_are_targets() {
     assert!(!is_buffer_target(f64v, false));
     assert!(is_buffer_target(f64v, true));
     assert!(crate::buffer::bytes::span(f64v, true).is_ok());
+}
+
+fn secret_key(bytes: &[u8]) -> f64 {
+    crate::buffer::bytes::from_slice(crate::buffer::bytes::Brand::SecretKey, bytes)
+}
+
+fn equals(receiver: f64, other: f64) -> bool {
+    let addr = crate::value::addr_class::object_ref_addr(receiver);
+    let result = unsafe { secret_key_equals(addr as *mut crate::buffer::BufferHeader, other) };
+    JSValue::from_bits(result.to_bits()).as_bool()
+}
+
+#[test]
+fn a_secret_key_is_no_buffer_equals_target_but_compares_to_another_secret_key() {
+    // #16342: `KeyObject.equals` on a secret key takes another KeyObject, so
+    // it must not go through `Buffer.prototype.equals`'s target check.
+    let key = secret_key(b"Hello World");
+    assert!(!is_buffer_target(key, false));
+    assert!(equals(key, secret_key(b"Hello World")));
+    assert!(!equals(key, secret_key(b"Hello Worle")));
+    assert!(!equals(key, secret_key(b"Hello")));
+}
+
+#[test]
+fn a_secret_key_is_not_equal_to_an_asymmetric_key() {
+    let bytes = b"-----BEGIN PUBLIC KEY-----";
+    let public = crate::string::js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32);
+    crate::buffer::mark_as_asymmetric_key(public as usize, 1, 3);
+    let public = f64::from_bits(JSValue::string_ptr(public).bits());
+    assert!(!equals(secret_key(b"Hello World"), public));
 }
