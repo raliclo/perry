@@ -1261,7 +1261,9 @@ impl Model {
     /// element and a `shift` reads any (sound: the elements hold all that
     /// the iteration of the source yields).
     pub(crate) fn args_copy_source(&mut self, t: Tok) -> Option<Tok> {
-        let TokKind::Obj(tm, c) = self.toks[t as usize] else { return None };
+        let TokKind::Obj(tm, c) = self.toks[t as usize] else {
+            return None;
+        };
         let &atm = self.args_copies.get(&tm)?;
         if let Some(&src) = self.args_copy_pairs.get(&t) {
             return Some(src);
@@ -1272,7 +1274,11 @@ impl Model {
         // the body's object of every call (each call binds its arguments
         // into its index slots), so slot `i` holds every run's index `i`.
         let own = self.tok_index.get(&TokKind::Obj(atm, c)).copied();
-        match own.or_else(|| self.tok_index.get(&TokKind::Obj(atm, crate::model::NO_CTX)).copied()) {
+        match own.or_else(|| {
+            self.tok_index
+                .get(&TokKind::Obj(atm, crate::model::NO_CTX))
+                .copied()
+        }) {
             Some(src) => {
                 self.args_copy_pairs.insert(t, src);
                 Some(src)

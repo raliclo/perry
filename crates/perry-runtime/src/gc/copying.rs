@@ -844,7 +844,11 @@ impl<const PAR: bool> CopyingNurseryCollector<PAR> {
             let mut below_tams = 0usize;
             for &(start, end) in &coloured {
                 let tams = crate::arena::MarkBits::of(start).tams();
-                below_tams += if tams == 0 { end } else { tams.clamp(start, end) } - start;
+                below_tams += if tams == 0 {
+                    end
+                } else {
+                    tams.clamp(start, end)
+                } - start;
             }
             super::barrier::note_cycle_old_bit_birth_bytes(below_tams);
         }
