@@ -583,13 +583,18 @@ pub fn static_shape_seed_ll_with_plan(
                             (nodes.len() - 1) as u32
                         });
                     }
-                    let plain = names.iter().all(|name| perry_abi::key_spelling_is_plain(name));
+                    let plain = names
+                        .iter()
+                        .all(|name| perry_abi::key_spelling_is_plain(name));
                     seed_node = Some((parent, if plain { perry_abi::SEED_KEYS_PLAIN } else { 0 }));
                 }
             }
         }
         let (node, flags) = seed_node.unwrap_or((perry_abi::SEED_IMAGE_NO_NODE, 0));
-        entries.push(format!("{SEED_ENTRY_TY} {{ i32 {}, i32 {flags} }}", node as i32));
+        entries.push(format!(
+            "{SEED_ENTRY_TY} {{ i32 {}, i32 {flags} }}",
+            node as i32
+        ));
         rows.push(format!(
             "{SEED_TY} {{ i64 {}, ptr @{request}, ptr @perry_static_seed_keys_{i}, {}, {constfn}, i32 {}, i32 {}, i32 {}, i32 {} }}",
             shape.rep as i64,
@@ -1017,7 +1022,10 @@ mod tests {
                 .to_string()
         };
         let image = line("@perry_program_seed_image = ");
-        assert!(image.contains("{ i32 5, i32 5, i32 0, i32 0, ptr"), "{image}");
+        assert!(
+            image.contains("{ i32 5, i32 5, i32 0, i32 0, ptr"),
+            "{image}"
+        );
         let entries = line("@perry_seed_image_entries = ");
         let e = |node: i32, flags: u32| format!("{{ i32, i32 }} {{ i32 {node}, i32 {flags} }}");
         let want = [e(1, 1), e(2, 1), e(3, 1), e(4, 0), e(0, 1)].join(", ");

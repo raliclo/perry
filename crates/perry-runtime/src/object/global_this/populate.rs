@@ -72,12 +72,12 @@ mod declaration_keys_tests;
 #[cfg(test)]
 #[path = "lazy_family_tests.rs"]
 mod lazy_family_tests;
-#[cfg(test)]
-#[path = "two_phase_tests.rs"]
-mod two_phase_tests;
 #[cfg(all(test, feature = "native-host-objects"))]
 #[path = "lazy_host_birth_tests.rs"]
 mod lazy_host_birth_tests;
+#[cfg(test)]
+#[path = "two_phase_tests.rs"]
+mod two_phase_tests;
 
 #[cfg(test)]
 #[path = "global_slot_tests.rs"]
@@ -956,7 +956,10 @@ fn install_performance_accessor(global: *mut ObjectHeader) {
         crate::fn_info!(#[realm("performance.<get>", provider = closure_alloc, capture = [undefined, undefined], effects = { returns(namespace("performance") | islot(callee, value)) })] export crate::object::global_this::ctor_thunks::global_this_performance_getter_thunk, 0; with_name("get performance"), with_declared(0), with_flags(crate::closure::FN_NON_CONSTRUCTOR)),
         2,
     ));
-    if getter.get_raw_mut_ptr::<crate::closure::ClosureHeader>().is_null() {
+    if getter
+        .get_raw_mut_ptr::<crate::closure::ClosureHeader>()
+        .is_null()
+    {
         return;
     }
     getter.with_mut_ptr(|p| {

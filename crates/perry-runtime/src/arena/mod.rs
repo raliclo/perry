@@ -148,6 +148,8 @@ pub(crate) use allocators::{
 pub(crate) use allocators::YOUNG_LARGE_BIRTH_COLOUR_SABOTAGED;
 #[cfg(any(perry_diagnostics, test))]
 pub(crate) use walk::ArenaRegionTelemetry;
+#[cfg(test)]
+pub(crate) use walk::LARGE_EXTENT_HOLES_SABOTAGED;
 pub use walk::{
     arena_block_count, arena_in_use_bytes, arena_total_bytes, arena_walk_objects,
     arena_walk_objects_addr_sorted, arena_walk_objects_filtered,
@@ -160,13 +162,10 @@ pub(crate) use walk::{
     general_block_sizes, nursery_tenured_bytes, old_arena_walk_all_headers_listing_holes,
     old_bytes_above_tams, young_allocation_census, young_into_minor, young_out_of_cycle,
     young_turned_old_live, ArenaBlockSnapshot, ArenaIndexBases, ArenaObjectCursor,
-    ArenaObjectCursorBuilder, ArenaTelemetrySnapshot,
-    ArenaWalkOrder,
+    ArenaObjectCursorBuilder, ArenaTelemetrySnapshot, ArenaWalkOrder,
 };
 #[cfg(test)]
 pub(crate) use walk::{old_arena_block_for_test, old_arena_note_listed_hole_for_test};
-#[cfg(test)]
-pub(crate) use walk::LARGE_EXTENT_HOLES_SABOTAGED;
 #[cfg(test)]
 pub(crate) use walk::{young_judged_for_tests, YOUNG_CLEAN_END_SABOTAGED};
 

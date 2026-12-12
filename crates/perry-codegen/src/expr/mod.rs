@@ -1441,7 +1441,8 @@ pub(crate) struct FnCtx<'a> {
     /// (the prime is a call, cut to the generic copy), so its guards share
     /// the generic copy's: one word per (keys, masks) means the same thing
     /// at every site, and each guard still tests the object's shape id.
-    pub nopoll_region_sites: std::collections::HashMap<(Vec<String>, u32, u32, u32), (String, String)>,
+    pub nopoll_region_sites:
+        std::collections::HashMap<(Vec<String>, u32, u32, u32), (String, String)>,
     /// Loops lowered so far inside a call-free clone TIER (element-shape,
     /// stable-packed, packed-f64, callback-deopt indexed): their poll was
     /// elided by the tier, not by a nopoll fast copy. A loop whose generic
@@ -3433,6 +3434,8 @@ mod hit_path_tests;
 pub(crate) mod index_get;
 pub(crate) use index_get::guarded_array::emit_spread_stack_admission;
 pub(crate) mod booleans;
+#[cfg(test)]
+mod const_read_binding_tests;
 pub(crate) mod heal_holder;
 pub(crate) mod held_len;
 #[cfg(test)]
@@ -3441,7 +3444,6 @@ pub(crate) mod index_key;
 pub(crate) mod int32_key;
 pub(crate) mod int32_operand;
 pub(crate) mod int32_shadow;
-pub(crate) mod number_shadow;
 pub(crate) mod int_product;
 #[cfg(test)]
 mod kind_entry_selection_tests;
@@ -3450,9 +3452,8 @@ pub(crate) mod literal_strings;
 mod map_entry_fusion_tests;
 pub(crate) mod masked_window;
 #[cfg(test)]
-mod const_read_binding_tests;
-#[cfg(test)]
 mod null_default_numeric_add_tests;
+pub(crate) mod number_shadow;
 pub(crate) mod string_length;
 pub(crate) mod string_window;
 pub(crate) mod suffix_cursor;

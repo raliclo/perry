@@ -220,7 +220,10 @@ fn hoist_typed(
             || !ctx.locals.contains_key(&id)
             || ctx.boxed_vars.contains(&id)
             || writes_local(body, id)
-            || condition.into_iter().chain(update).any(|e| expr_writes(e, id))
+            || condition
+                .into_iter()
+                .chain(update)
+                .any(|e| expr_writes(e, id))
         {
             continue;
         }
@@ -257,7 +260,10 @@ fn healed_receivers(
             !lets.contains(&id)
                 && !writes_local(body, id)
                 && !init.is_some_and(|s| writes_local(std::slice::from_ref(s), id))
-                && !condition.into_iter().chain(update).any(|e| expr_writes(e, id))
+                && !condition
+                    .into_iter()
+                    .chain(update)
+                    .any(|e| expr_writes(e, id))
                 && crate::expr::heal_holder::entry_healable(ctx, id)
         })
         .collect()

@@ -1335,9 +1335,15 @@ fn plain_seed_keys_read_as_the_plain_list_facts() {
         let n = names.len() as u32;
         let mut read = ShapeRecord::new(keys.arr() as u64, n, n, 0, ShapeObjectKind::Ordinary, 0);
         let facts = unsafe { ListFacts::of(&read) };
-        let plain = names.iter().all(|name| perry_abi::key_spelling_is_plain(name));
+        let plain = names
+            .iter()
+            .all(|name| perry_abi::key_spelling_is_plain(name));
         assert_eq!(plain, reads_plain, "{names:?}: the plain rule");
-        assert_eq!(facts == ListFacts::PLAIN, reads_plain, "{names:?}: {facts:?}");
+        assert_eq!(
+            facts == ListFacts::PLAIN,
+            reads_plain,
+            "{names:?}: {facts:?}"
+        );
         if plain {
             let mut imaged = read;
             imaged.refresh_key_list_facts(&ListFacts::PLAIN);
