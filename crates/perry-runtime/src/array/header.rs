@@ -627,6 +627,25 @@ pub(crate) fn typed_array_receiver(
         .map(|_| addr as *mut crate::typedarray_hook_slots::TypedArrayHeader)
 }
 
+/// Run the in-place `%TypedArray%.prototype` `method` on a Node `Buffer`
+/// receiver, which [`typed_array_receiver`] does not answer for (#9347).
+/// `None` for any other receiver. Asked before `clean_arr_ptr` for the same
+/// reason.
+pub(crate) fn node_buffer_in_place(
+    arr: *mut ArrayHeader,
+    method: &str,
+    args: &[f64],
+) -> Option<*mut ArrayHeader> {
+    let addr = array_receiver_addr(arr);
+    if addr == 0 || !crate::buffer::is_node_buffer(addr) {
+        return None;
+    }
+    let result = unsafe {
+        crate::object::typed_array_proto_thunks::dispatch_uint8_buffer_method(addr, method, args)
+    }?;
+    Some((result.to_bits() & crate::value::POINTER_MASK) as *mut ArrayHeader)
+}
+
 /// #8096: resolve a receiver that is a registered `Buffer` / `Uint8Array`
 /// into a fresh `KIND_UINT8` %TypedArray% COPY, so an `Array.prototype`
 /// helper can delegate to a `js_typed_array_*` twin that only accepts a
