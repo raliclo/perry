@@ -74,3 +74,40 @@ console.log(copy.f === f, m.get("k").f === f, JSON.stringify({f, n: 1}));
         "true true {\"n\":1}"
     );
 }
+
+/// A host event target that, like the DOM's, takes only a real `Event`.
+const EVENT_TARGET: &str = r#"
+globalThis.target = {
+  listeners: [],
+  addEventListener(type, fn) { this.listeners.push(fn); },
+  dispatchEvent(ev) {
+    if (!(ev instanceof Event)) throw new TypeError("parameter 1 is not of type 'Event'");
+    for (const fn of this.listeners) fn(ev);
+    return true;
+  },
+};
+"#;
+
+// `new Event(...)` and the other built-in constructors the program does not define
+// construct the host's own object, which the host's APIs accept.
+#[test]
+fn bare_builtin_constructors_construct_host_objects() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+declare const target: any;
+target.addEventListener("ping", (e: any) => console.log("got " + e.type + " " + (e.detail ?? "-")));
+console.log(target.dispatchEvent(new Event("ping")));
+target.dispatchEvent(new CustomEvent("ping", {detail: 5}));
+const et = new EventTarget();
+et.addEventListener("x", () => console.log("own target"));
+et.dispatchEvent(new Event("x"));
+const err = new DOMException("stop", "AbortError");
+console.log(err.name, err.message, err instanceof DOMException);
+"#,
+            &format!("{STUB_DOM}{EVENT_TARGET}"),
+            "",
+        ),
+        "got ping -\ntrue\ngot ping 5\nown target\nAbortError stop true"
+    );
+}
