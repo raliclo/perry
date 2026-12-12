@@ -112,8 +112,29 @@ for its CSS). Some libraries add inline styles of their own at run time, which
 `style-src 'self'` refuses; the page's CSP then needs `'unsafe-inline'` in
 `style-src`, or the library's own option to avoid them.
 
+The widget tree and the library meet through the DOM:
+
+| Function | Web | Native targets |
+|----------|-----|----------------|
+| `widgetSetClass(w, name)` | Sets the element's `className` | No-op |
+| `widgetSetId(w, id)` | Sets the element's `id` | No-op |
+| `widgetElement(w)` | The widget's element, e.g. the `<canvas>` of a `Canvas` | `undefined` |
+| `HostView(elementOrTag)` | A widget whose element is the given element, or a new element with that tag name, mounted where the widget is added | `undefined` |
+
+```typescript,no-test
+import { App, Canvas, VStack, widgetElement } from "perry/ui";
+declare const THREE: any;
+
+const view = Canvas(320, 240);
+const renderer = new THREE.WebGLRenderer({ canvas: widgetElement(view) });
+App({ title: "cube", width: 320, height: 240, body: VStack(0, [view]) });
+```
+
 Perry lays widgets out with flexbox inside `#perry-root`, so an element a
-library expects to own the whole page needs a size from its CSS.
+library expects to own the whole page (reveal.js's `.reveal`) needs a size from
+the widget (`widgetSetWidth`/`widgetSetHeight`) or from its CSS. `examples/web-libs/`
+has a three.js, a GSAP and a reveal.js app, each beside the same page written in
+plain JavaScript.
 
 ## How It Works
 

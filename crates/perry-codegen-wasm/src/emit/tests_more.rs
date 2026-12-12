@@ -1647,6 +1647,9 @@ mod web_semantics;
 #[path = "js_interop_tests.rs"]
 mod js_interop;
 
+#[path = "dom_interop_tests.rs"]
+mod dom_interop;
+
 #[path = "parse_int_radix_tests.rs"]
 mod parse_int_radix;
 
