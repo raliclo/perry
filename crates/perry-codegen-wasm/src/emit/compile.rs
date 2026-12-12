@@ -54,7 +54,7 @@ impl WasmModuleEmitter {
             vec![ValType::I64],
         );
 
-        let rt = RuntimeImports {
+        let mut rt = RuntimeImports {
             string_new: next_import(),
             console_log: next_import(),
             console_warn: next_import(),
@@ -296,7 +296,10 @@ impl WasmModuleEmitter {
             // Memory-based bridge (Firefox NaN canonicalization workaround)
             mem_call: next_import(),
             mem_call_i32: next_import(),
+            num_base: 0,
         };
+        rt.num_base = import_idx;
+        import_idx += runtime_imports::NUM_IMPORTS.len() as u32;
         self.num_imports = import_idx;
         self.rt = Some(rt);
 
@@ -560,6 +563,16 @@ impl WasmModuleEmitter {
                 )
             }), // (func_name_id, arg_count, base_addr) -> i32
         ];
+        let t_num1 = self.get_type_idx(vec![ValType::F64], vec![ValType::F64]);
+        let t_num2 = self.get_type_idx(vec![ValType::F64, ValType::F64], vec![ValType::F64]);
+        let import_entries: Vec<(&str, u32)> = import_entries
+            .into_iter()
+            .chain(
+                runtime_imports::NUM_IMPORTS
+                    .iter()
+                    .map(|&(name, arity)| (name, if arity == 1 { t_num1 } else { t_num2 })),
+            )
+            .collect();
 
         // Collect all closures from all modules (they need function indices too).
         // Track the module index so closures can be associated with their parent module's func_map.

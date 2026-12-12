@@ -178,10 +178,42 @@ globalThis.__perryF64ToI64 = function(f64Val) { return f64ToU64(f64Val); };
 globalThis.__perryJsValueToBits = function(v) { return __jsValueToBits(v); };
 globalThis.__perryBitsToJsValue = function(bits) { return __bitsToJsValue(bits); };
 
+// The f64 imports the emitter lists in NUM_IMPORTS (emit/runtime_imports.rs). Only plain
+// numbers cross them, so they reach wasm unwrapped, and V8 calls an imported Math builtin
+// without entering JS.
+const __numImports = {
+  num_mod: (a, b) => a % b,
+  num_pow: Math.pow,
+  num_atan2: Math.atan2,
+  num_hypot: Math.hypot,
+  num_imul: Math.imul,
+  num_log: Math.log,
+  num_log2: Math.log2,
+  num_log10: Math.log10,
+  num_log1p: Math.log1p,
+  num_exp: Math.exp,
+  num_expm1: Math.expm1,
+  num_sin: Math.sin,
+  num_cos: Math.cos,
+  num_tan: Math.tan,
+  num_asin: Math.asin,
+  num_acos: Math.acos,
+  num_atan: Math.atan,
+  num_sinh: Math.sinh,
+  num_cosh: Math.cosh,
+  num_tanh: Math.tanh,
+  num_asinh: Math.asinh,
+  num_acosh: Math.acosh,
+  num_atanh: Math.atanh,
+  num_cbrt: Math.cbrt,
+  num_clz32: Math.clz32,
+};
+
 // Build the import object for WASM instantiation
 function buildImports() {
   return {
     rt: {
+      ...__numImports,
       // ===== Core (Phase 0) =====
 
       string_new: (offset, len) => {
@@ -1632,6 +1664,7 @@ function wrapRtNamespace(ns) {
   return new Proxy(ns, {
     get(target, prop) {
       const v = target[prop];
+      if (Object.hasOwn(__numImports, prop)) return v;
       if (typeof v === 'function') {
         const coerce = !__NON_I64_RETURN_IMPORTS.has(prop);
         return wrapForI64(v, coerce);
@@ -3759,6 +3792,10 @@ self.onmessage = async function(e) {
         const bytes = new Uint8Array(wasmMem.buffer, offset, len);
         stringTable.push(new TextDecoder().decode(bytes));
       };
+      for (const name of ["pow", "atan2", "hypot", "imul", "log", "log2", "log10", "log1p", "exp", "expm1",
+          "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+          "cbrt", "clz32"]) imports.rt["num_" + name] = Math[name];
+      imports.rt.num_mod = (a, b) => a % b;
       // Stubs for other imports — workers only call user functions via indirect table
       const noop = () => 0;
       const noopVoid = () => {};
