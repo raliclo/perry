@@ -93,7 +93,13 @@ const objectHandles = new WeakMap();
 // A Map, not the WeakMap: a registered symbol cannot be a weak key.
 const symbolHandles = new Map();
 
+// The host's views of program objects (see __hostArg), each mapped to its object, which
+// is what the program gets back when the host hands a view in.
+const hostViewTargets = new WeakMap();
+let __madeHostView = false;
+
 function allocHandle(obj) {
+  if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
   const reference = obj !== null && (typeof obj === 'object' || typeof obj === 'function');
   if (reference && objectHandles.has(obj)) return objectHandles.get(obj);
   if (typeof obj === 'symbol' && symbolHandles.has(obj)) return symbolHandles.get(obj);
@@ -6595,7 +6601,7 @@ function __constructHostFunction(fn, args) {
       __addMapEntries(m, args[0]);
       return m;
     }
-    return Reflect.construct(fn, __perryClassCtors.has(fn) ? args : args.map(__hostCallback));
+    return Reflect.construct(fn, __perryClassCtors.has(fn) ? args : args.map(__hostArgFor(fn)));
   } catch (error) {
     if (tryDepth === 0) throw error;
     currentException = error;
@@ -6681,7 +6687,8 @@ const __intrinsicApply = Function.prototype.apply;
 // The arguments of a host function; a property key argument goes through `__hostKey`. Only
 // the first `callbacks` arguments are callbacks the host calls.
 function __hostArgs(fn, args, receiver, callbacks = args.length) {
-  const hostArgs = args.map((a, i) => i < callbacks ? __hostCallback(a) : a);
+  const wrap = __hostArgFor(fn === __intrinsicCall || fn === __intrinsicApply ? receiver : fn);
+  const hostArgs = args.map((a, i) => i < callbacks ? wrap(a) : a);
   if (__hostKeyFns.has(fn)) hostArgs[0] = __hostKey(args[0]);
   else if (__hostKeyFns.has(receiver)) {
     if (fn === __intrinsicCall) hostArgs[1] = __hostKey(args[1]);
@@ -6692,6 +6699,85 @@ function __hostArgs(fn, args, receiver, callbacks = args.length) {
     }
   }
   return hostArgs;
+}
+
+// A program object or array handed to a library: the host calls a closure held in it,
+// at any depth (`gsap.to(el, { onComplete })`), as its `__hostCallback` function. Only an
+// object that holds a closure gets a view, so one the host clones (`postMessage`) or
+// keeps is passed as it is otherwise. The view is one per object; writes reach the object.
+const hostViews = new WeakMap();
+const HOST_VIEW_DEPTH = 8;
+function __hostArg(value) {
+  if (__isPerryClosure(value)) return __hostCallback(value);
+  if (!__isProgramObject(value)) return value;
+  const view = hostViews.get(value);
+  if (view !== undefined) return view;
+  if (!__holdsClosure(value, HOST_VIEW_DEPTH, new Set())) return value;
+  const made = new Proxy(value, __hostViewHandler);
+  hostViews.set(value, made);
+  hostViewTargets.set(made, value);
+  __madeHostView = true;
+  return made;
+}
+const __hostViewHandler = {
+  get(target, key) {
+    const value = Reflect.get(target, key);
+    const out = __hostArg(value);
+    if (out === value) return value;
+    // A frozen property must read as itself.
+    const desc = Reflect.getOwnPropertyDescriptor(target, key);
+    return desc && !desc.configurable && desc.writable === false ? value : out;
+  },
+};
+// A literal, an array or a class instance the program made, not a host object.
+function __isProgramObject(v) {
+  if (v === null || typeof v !== 'object' || hostViewTargets.has(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null || proto === Array.prototype) return true;
+  return __classOf(v) !== undefined;
+}
+// Own data values only: a getter is not run to look.
+function __holdsClosure(v, depth, seen) {
+  if (__isPerryClosure(v)) return true;
+  if (depth === 0 || !__isProgramObject(v) || seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const d = Reflect.getOwnPropertyDescriptor(v, i);
+      if (d && __holdsClosure(d.value, depth - 1, seen)) return true;
+    }
+    return false;
+  }
+  for (const key of Reflect.ownKeys(v)) {
+    const d = Reflect.getOwnPropertyDescriptor(v, key);
+    if (d && d.enumerable && __holdsClosure(d.value, depth - 1, seen)) return true;
+  }
+  return false;
+}
+// The language's own functions take the program's objects as they are: `Object.assign`,
+// `map.set` and `JSON.stringify` see the closures, not host functions.
+const __intrinsicFns = new WeakSet();
+for (const name of ['Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'BigInt',
+  'Math', 'JSON', 'Reflect', 'Atomics', 'Intl', 'Promise', 'Proxy', 'Map', 'Set', 'WeakMap', 'WeakSet',
+  'WeakRef', 'FinalizationRegistry', 'Date', 'RegExp', 'Error', 'ArrayBuffer', 'SharedArrayBuffer',
+  'DataView', 'Iterator', 'console', 'structuredClone', 'Uint8Array', 'Int8Array', 'Uint8ClampedArray',
+  'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array',
+  'Float64Array', 'BigInt64Array', 'BigUint64Array']) {
+  const value = __hostGlobal[name];
+  if (value === undefined || value === null) continue;
+  // A typed array's methods are on %TypedArray%, its constructor's prototype.
+  const parent = Object.getPrototypeOf(value);
+  for (const holder of [value, value.prototype, parent, parent && parent.prototype]) {
+    if (!holder) continue;
+    if (typeof holder === 'function') __intrinsicFns.add(holder);
+    for (const key of Reflect.ownKeys(holder)) {
+      const d = Reflect.getOwnPropertyDescriptor(holder, key);
+      if (d && typeof d.value === 'function') __intrinsicFns.add(d.value);
+    }
+  }
+}
+function __hostArgFor(fn) {
+  return __intrinsicFns.has(fn) ? __hostCallback : __hostArg;
 }
 
 // Host APIs require a stable function identity for Perry closure objects.
