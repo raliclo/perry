@@ -15,6 +15,7 @@ perry-dispatch.workspace = true
 anyhow.workspace = true
 wasm-encoder = "0.258"
 perry-base64.workspace = true
+sha2 = "0.11"
 
 [dev-dependencies]
 perry-parser.workspace = true
