@@ -1,0 +1,1 @@
+- wpfacts: a unit test builds a rule whose every replay attaches the next rule to its own node, and checks that the work bound stops the cycle inside one `Model::cons` call instead of hanging (#15705).

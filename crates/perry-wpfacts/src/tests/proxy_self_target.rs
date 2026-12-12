@@ -6,9 +6,9 @@
 use super::*;
 
 /// The solve of `src` reaches its fixpoint within the work bound: no
-/// widening, no abort. This proves convergence only: a solve that keeps
-/// minting forwards stays inside the nested replays of one constraint, which
-/// charge no work, so a regression hangs rather than failing here.
+/// widening, no abort. A solve that keeps minting forwards inside the nested
+/// replays of one constraint is charged for each replay, so a regression
+/// fails here as aborted rather than hanging (`replay_work_bound`).
 fn converges(src: &str) {
     let module = perry_parser::parse_typescript(src, "t.ts").expect("parses");
     let hir = perry_hir::lower_module(&module, "t", "t.ts").expect("lowers");
