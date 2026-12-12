@@ -1,0 +1,1 @@
+- Runtime: a class expression with `extends` inside `new Function` code builds a subclass instead of throwing, when it has no written `constructor`; `new Function('return class MyUint8Array extends Uint8Array {}')()` gives a constructor whose instances are real typed arrays and which inherits `BYTES_PER_ELEMENT`, as test262's `resizableArrayBufferUtils.js` expects (#15045).
