@@ -1619,3 +1619,6 @@ mod array_iterator;
 
 #[path = "web_layout_tests.rs"]
 mod web_layout;
+
+#[path = "handle_gc_tests.rs"]
+mod handle_gc;
