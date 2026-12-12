@@ -49,11 +49,130 @@ pub struct WebFile {
     pub bytes: Vec<u8>,
 }
 
+/// Third-party files the page loads before the Perry program starts
+/// (`--web-css`, `--web-script`, `--web-module`), each URL as written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageLibraries {
+    pub styles: Vec<String>,
+    pub scripts: Vec<String>,
+    pub modules: Vec<ModuleLibrary>,
+}
+
+/// An ES module the boot imports; `global` names the `globalThis` property that
+/// receives its namespace, or `None` to import it only for its side effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleLibrary {
+    pub global: Option<String>,
+    pub url: String,
+}
+
+impl ModuleLibrary {
+    /// Parses `--web-module [NAME=]URL`. The text before the first `=` is a global name
+    /// only when it is a JavaScript identifier, so a URL holding `=` needs no prefix.
+    pub fn parse(spec: &str) -> Self {
+        if let Some((name, url)) = spec.split_once('=') {
+            if is_js_identifier(name) && !url.is_empty() {
+                return Self {
+                    global: Some(name.to_string()),
+                    url: url.to_string(),
+                };
+            }
+        }
+        Self {
+            global: None,
+            url: spec.to_string(),
+        }
+    }
+}
+
+fn is_js_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+impl PageLibraries {
+    pub fn is_empty(&self) -> bool {
+        self.styles.is_empty() && self.scripts.is_empty() && self.modules.is_empty()
+    }
+
+    /// `<link>` and classic `<script src>` tags. Classic scripts without `async`/`defer`
+    /// run in document order, so these globals exist before Perry's scripts below them run.
+    fn head_tags(&self) -> String {
+        let mut tags = String::new();
+        for url in &self.styles {
+            tags.push_str(&format!(
+                "\n  <link rel=\"stylesheet\" href=\"{}\">",
+                html_escape(url)
+            ));
+        }
+        for url in &self.scripts {
+            tags.push_str(&format!(
+                "\n  <script src=\"{}\"></script>",
+                html_escape(url)
+            ));
+        }
+        tags
+    }
+
+    /// A promise expression that settles once every module has been imported, in order,
+    /// and its namespace stored, or `None` without modules. Module scripts are deferred
+    /// past every classic script, so the boot awaits a dynamic `import()` instead; that
+    /// form is also an external fetch under `script-src 'self'`, never inline code.
+    fn modules_ready(&self) -> Option<String> {
+        if self.modules.is_empty() {
+            return None;
+        }
+        let list: Vec<String> = self
+            .modules
+            .iter()
+            .map(|m| {
+                let name = m.global.as_deref().map_or("null".to_string(), js_string);
+                format!("[{name}, {}]", js_string(&m.url))
+            })
+            .collect();
+        Some(format!(
+            "(async () => {{\n  for (const [name, url] of [{}]) {{\n    const ns = await import(new URL(url, document.baseURI).href);\n    if (name !== null) globalThis[name] = ns;\n  }}\n}})()",
+            list.join(", ")
+        ))
+    }
+}
+
+/// A double-quoted JavaScript string literal that is also safe inside an inline `<script>`.
+fn js_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '<' => out.push_str("\\u003c"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// Compile multiple HIR modules into a self-contained HTML file with embedded WASM.
 pub fn compile_modules_to_wasm_html(
     modules: &[(String, Module)],
     title: &str,
     minify: bool,
+) -> Result<String> {
+    compile_modules_to_wasm_html_with(modules, title, minify, &PageLibraries::default())
+}
+
+/// `compile_modules_to_wasm_html`, loading `libs` before the program starts.
+pub fn compile_modules_to_wasm_html_with(
+    modules: &[(String, Module)],
+    title: &str,
+    minify: bool,
+    libs: &PageLibraries,
 ) -> Result<String> {
     let output = emit::compile_to_wasm_with_async(modules);
     let wasm_b64 = BASE64.encode(&output.wasm_bytes);
@@ -73,17 +192,21 @@ pub fn compile_modules_to_wasm_html(
   </script>
   <script>
 window.__perryWasmB64 = "{wasm_b64}";
-bootPerryWasm("{wasm_b64}").catch(e => {{
+{boot}.catch(e => {{
   document.getElementById("perry-root").textContent = "WASM Error: " + e.message;
   console.error("Boot error:", e);
 }});
   </script>
 </body>
 </html>"#,
-        head = page_head(title, &inline_styles()),
+        head = page_head(title, &format!("{}{}", inline_styles(), libs.head_tags())),
         runtime_js = runtime_js,
         async_inject = async_inject,
         ffi_comment = ffi_comment,
+        boot = match libs.modules_ready() {
+            None => format!("bootPerryWasm(\"{wasm_b64}\")"),
+            Some(ready) => format!("{ready}.then(() => bootPerryWasm(window.__perryWasmB64))"),
+        },
         wasm_b64 = wasm_b64,
     );
 
@@ -93,11 +216,13 @@ bootPerryWasm("{wasm_b64}").catch(e => {{
 /// Compile HIR modules into the split web layout: the shared stylesheet and runtime
 /// script, the app script, the raw module and the page, each hashed file named for its
 /// content. `stem` names the app's files; the files come back in that order, page last.
+/// `libs` load before the program starts; the page references them and never inlines them.
 pub fn compile_modules_to_wasm_split(
     modules: &[(String, Module)],
     title: &str,
     minify: bool,
     stem: &str,
+    libs: &PageLibraries,
 ) -> Result<Vec<WebFile>> {
     let mut output = emit::compile_to_wasm_with_async(modules);
     let css = hashed_file(SPLIT_RUNTIME_STEM, "css", PAGE_CSS.as_bytes().to_vec());
@@ -108,9 +233,21 @@ pub fn compile_modules_to_wasm_split(
     );
     let wasm = hashed_file(stem, "wasm", std::mem::take(&mut output.wasm_bytes));
 
+    let wasm_url = format!(
+        "new URL(\"{}\", document.currentScript.src)",
+        url_path_segment(&wasm.name)
+    );
+    // `document.currentScript` is null once the script yields, so the module's URL is
+    // resolved before the libraries are awaited.
+    let boot = match libs.modules_ready() {
+        None => format!("bootPerryWasmFrom({wasm_url})"),
+        Some(ready) => {
+            format!("((wasm) => {ready}.then(() => bootPerryWasmFrom(wasm)))({wasm_url})")
+        }
+    };
     let app_js = format!(
         r#"{async_inject}{ffi_comment}
-bootPerryWasmFrom(new URL("{wasm_url}", document.currentScript.src)).catch(e => {{
+{boot}.catch(e => {{
   document.getElementById("perry-root").textContent = "WASM Error: " + e.message;
   console.error("Boot error:", e);
 }});
@@ -120,7 +257,6 @@ bootPerryWasmFrom(new URL("{wasm_url}", document.currentScript.src)).catch(e => 
             &output,
             "a globalThis.__ffiImports set by a script that runs before this one"
         ),
-        wasm_url = url_path_segment(&wasm.name),
     );
     let app = hashed_file(stem, "js", app_js.into_bytes());
 
@@ -128,7 +264,11 @@ bootPerryWasmFrom(new URL("{wasm_url}", document.currentScript.src)).catch(e => 
         "{head}  <script src=\"{runtime}\"></script>\n  <script src=\"{app}\"></script>\n</body>\n</html>",
         head = page_head(
             title,
-            &format!("<link rel=\"stylesheet\" href=\"{}\">", html_escape(&url_path_segment(&css.name)))
+            &format!(
+                "<link rel=\"stylesheet\" href=\"{}\">{}",
+                html_escape(&url_path_segment(&css.name)),
+                libs.head_tags()
+            )
         ),
         runtime = html_escape(&url_path_segment(&runtime.name)),
         app = html_escape(&url_path_segment(&app.name)),
