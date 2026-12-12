@@ -1,0 +1,4 @@
+body { display: flex; flex-direction: column; gap: 16px; margin: 0; }
+#box { width: 60px; height: 60px; background: rgb(51, 128, 255); }
+.row { display: flex; gap: 8px; }
+.dot { width: 20px; height: 20px; background: rgb(255, 102, 51); }
