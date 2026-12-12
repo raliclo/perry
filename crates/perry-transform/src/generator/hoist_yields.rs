@@ -166,6 +166,10 @@ fn hoist_yields_in_stmt(mut stmt: Stmt, next_id: &mut LocalId, hoisted: &mut Vec
 /// positions that are not handled by a dedicated linearizer arm (if/while/for
 /// conditions, switch discriminant, call args once we recurse, etc.).
 fn hoist_yields_in_expr_full(expr: &mut Expr, next_id: &mut LocalId, hoisted: &mut Vec<Stmt>) {
+    if lift_scoped_temp_with_yield(expr, next_id, hoisted) {
+        hoist_yields_in_expr_full(expr, next_id, hoisted);
+        return;
+    }
     if matches!(expr, Expr::Closure { .. }) {
         // Yields inside a nested closure belong to that (generator) closure.
         return;
@@ -231,6 +235,10 @@ fn hoist_yields_avoiding_top_level(
     next_id: &mut LocalId,
     hoisted: &mut Vec<Stmt>,
 ) {
+    if lift_scoped_temp_with_yield(expr, next_id, hoisted) {
+        hoist_yields_avoiding_top_level(expr, next_id, hoisted);
+        return;
+    }
     if let Expr::Yield { value, .. } = expr {
         // Outer is a yield the linearizer handles — keep it, but fully hoist
         // any yields nested inside its operand (`yield (yield x)`).
@@ -274,6 +282,35 @@ fn hoist_yields_avoiding_top_level(
     perry_hir::walker::walk_expr_children_mut(expr, &mut |child| {
         hoist_yields_in_expr_full(child, next_id, hoisted);
     });
+}
+
+/// A `ScopedTemp` whose initializer or body yields becomes a real generator
+/// local declared before the statement: its body's operands are lifted above
+/// the statement too, and they read the temp, so it must be bound first.
+fn lift_scoped_temp_with_yield(
+    expr: &mut Expr,
+    next_id: &mut LocalId,
+    hoisted: &mut Vec<Stmt>,
+) -> bool {
+    if !matches!(expr, Expr::ScopedTemp { .. }) || !expr_contains_yield(expr) {
+        return false;
+    }
+    let Expr::ScopedTemp { id, value, body } = std::mem::replace(expr, Expr::Undefined) else {
+        unreachable!()
+    };
+    let declaration = Stmt::Let {
+        lexical: false,
+        byte_offset: 0, /*HPOS*/
+        id,
+        name: format!("__scoped_temp_{id}"),
+        ty: Type::Any,
+        mutable: false,
+        init: Some(*value),
+    };
+    let declaration = hoist_yields_in_stmt(declaration, next_id, hoisted);
+    hoisted.push(declaration);
+    *expr = *body;
+    true
 }
 
 /// True if either branch of a `Conditional` contains a yield (outside nested
@@ -558,5 +595,35 @@ mod tests {
             matches!(&stmts[0], Stmt::Expr(Expr::Sequence(items)) if items.len() == 3),
             "sequence should be preserved verbatim: {stmts:?}"
         );
+    }
+
+    /// An operand lifted out of a yielding `ScopedTemp` body reads the temp,
+    /// so the temp is declared before it.
+    #[test]
+    fn scoped_temp_is_bound_before_its_lifted_body() {
+        let read = Expr::LocalSet(5, Box::new(Expr::LocalGet(7)));
+        let yld = Expr::Yield {
+            byte_offset: 0,
+            value: Some(Box::new(Expr::Null)),
+            delegate: false,
+        };
+        let scoped = Expr::ScopedTemp {
+            id: 7,
+            value: Box::new(Expr::Integer(1)),
+            body: Box::new(Expr::Sequence(vec![read, yld])),
+        };
+        let mut stmts = vec![Stmt::Expr(scoped)];
+        let mut next_id: LocalId = 100;
+        hoist_yields_in_stmts(&mut stmts, &mut next_id);
+
+        let temp_idx = stmts
+            .iter()
+            .position(|s| matches!(s, Stmt::Let { id: 7, .. }))
+            .expect("the temp becomes a generator local");
+        let read_idx = stmts
+            .iter()
+            .position(|s| matches!(s, Stmt::Expr(Expr::LocalSet(5, _))))
+            .expect("the body operand is lifted");
+        assert!(temp_idx < read_idx, "{stmts:?}");
     }
 }
