@@ -329,6 +329,20 @@ pub struct CompileArgs {
     #[arg(long, value_enum, default_value_t)]
     pub web_layout: WebLayout,
 
+    /// `--target web`: a stylesheet the page links before the app starts. Repeatable.
+    #[arg(long = "web-css", value_name = "URL")]
+    pub web_css: Vec<String>,
+
+    /// `--target web`: a classic script the page runs before the app starts, in the
+    /// order given. Repeatable.
+    #[arg(long = "web-script", value_name = "URL")]
+    pub web_script: Vec<String>,
+
+    /// `--target web`: an ES module imported before the app starts, in the order given;
+    /// `NAME=` stores its namespace as `globalThis.NAME`. Repeatable.
+    #[arg(long = "web-module", value_name = "[NAME=]URL")]
+    pub web_module: Vec<String>,
+
     /// Enable compile-time feature flags (comma-separated).
     /// Each feature becomes a `__feature_NAME__` constant (0 or 1) for dead-code elimination.
     /// Example: --features plugins,experimental

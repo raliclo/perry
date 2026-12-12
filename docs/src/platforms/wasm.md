@@ -79,6 +79,42 @@ takes base64. `window.__perryWasmB64` is defined on demand from the downloaded
 bytes, so the [Web Worker](#web-worker-threading) pool starts the same way in
 both layouts.
 
+## JavaScript libraries
+
+A program can drive a JavaScript library the page loads, such as three.js, GSAP
+or reveal.js, by declaring its global (`declare const gsap: any;`) and naming
+the file at compile time:
+
+```bash
+perry main.ts -o dist/app --target web --web-layout split \
+  --web-css reveal.css --web-script reveal.js --web-module THREE=./three.module.js
+```
+
+| Flag | What the page does |
+|------|--------------------|
+| `--web-css <URL>` | `<link rel="stylesheet">` in the head, after Perry's own stylesheet. The runtime adds its CSS reset (`*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box }` and a few element rules) at boot, after these; a library rule more specific than that wins |
+| `--web-script <URL>` | `<script src>` in the head, before Perry's scripts. Classic scripts run in document order, so the library's globals exist when the program starts |
+| `--web-module [NAME=]URL` | The boot `import()`s the module, one after another in the order given, before it starts the program. With `NAME=`, the namespace becomes `globalThis.NAME`; without it, the module runs for its side effects |
+
+Each flag repeats. The URLs are written as given and resolve against the page.
+The order is: stylesheets, then every `--web-script`, then Perry's runtime and
+app scripts, then every `--web-module` import, then the program. A module goes
+through `import()` rather than a `<script type="module">` tag because module
+scripts run only after every classic script, after the boot has already started;
+awaiting the import keeps "the library is loaded" a precondition of the program
+in both layouts.
+
+The flags work in both layouts. In the split layout the page stays free of
+inline code: the scripts are `<script src>` and the imports run from the app
+script, so `script-src 'self'` covers a library served from the same origin. A
+library from another origin needs that origin in `script-src` (and `style-src`
+for its CSS). Some libraries add inline styles of their own at run time, which
+`style-src 'self'` refuses; the page's CSP then needs `'unsafe-inline'` in
+`style-src`, or the library's own option to avoid them.
+
+Perry lays widgets out with flexbox inside `#perry-root`, so an element a
+library expects to own the whole page needs a size from its CSS.
+
 ## How It Works
 
 The `perry-codegen-wasm` crate compiles HIR directly to WASM bytecode using `wasm-encoder`. The output WASM:

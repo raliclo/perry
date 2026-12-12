@@ -23,7 +23,14 @@ fn modules(source: &str, name: &str) -> Vec<(String, Module)> {
 }
 
 fn split(source: &str, stem: &str, minify: bool) -> Vec<WebFile> {
-    compile_modules_to_wasm_split(&modules(source, stem), "Title <&>", minify, stem).unwrap()
+    compile_modules_to_wasm_split(
+        &modules(source, stem),
+        "Title <&>",
+        minify,
+        stem,
+        &PageLibraries::default(),
+    )
+    .unwrap()
 }
 
 fn text(file: &WebFile) -> &str {
@@ -213,12 +220,17 @@ fn split_runtime_adopts_the_css_reset_instead_of_inserting_a_style_element() {
 /// Runs the split runtime and the generated app script in Node, the module served by a
 /// stand-in `fetch` with `content_type`, and returns stdout.
 fn run_split_in_node(files: &[WebFile], content_type: &str, after: &str) -> String {
+    run_split_in_node_at(files, content_type, after, "https://example.test/site/")
+}
+
+/// `run_split_in_node` with the page at `base_uri`, against which `--web-module` URLs resolve.
+fn run_split_in_node_at(files: &[WebFile], content_type: &str, after: &str, base_uri: &str) -> String {
     let script = format!(
         r#"
 globalThis.window = globalThis;
 const stub = {{appendChild() {{}}, style: {{}}}};
 globalThis.document = {{createElement: () => ({{...stub}}), getElementById: () => null, head: stub, body: stub,
-  currentScript: {{src: "https://example.test/site/{app}"}}}};
+  baseURI: {base_uri:?}, currentScript: {{src: "https://example.test/site/{app}"}}}};
 const wasmBytes = Buffer.from("{wasm_b64}", "base64");
 const fetched = [];
 globalThis.fetch = async (url) => {{
@@ -288,4 +300,130 @@ fn thread_pool_reads_the_fetched_module_through_perry_wasm_b64() {
         );
         assert!(out.ends_with("same true"), "{content_type}: {out}");
     }
+}
+
+fn libs() -> PageLibraries {
+    PageLibraries {
+        styles: vec!["lib/a.css".into()],
+        scripts: vec!["lib/one.js".into(), "https://cdn.test/two.js?a=1&b=2".into()],
+        modules: vec![
+            ModuleLibrary::parse("LIB=lib.mjs"),
+            ModuleLibrary::parse("side.mjs?x=1"),
+        ],
+    }
+}
+
+const LIB_APP: &str = r#"
+declare const LIB: any;
+declare const SIDE: any;
+console.log("lib " + LIB.answer + " side " + SIDE);
+"#;
+
+#[test]
+fn web_module_spec_names_a_global_only_with_an_identifier_prefix() {
+    let parse = |s| ModuleLibrary::parse(s);
+    let m = parse("THREE=./three.module.js");
+    assert_eq!((m.global.as_deref(), m.url.as_str()), (Some("THREE"), "./three.module.js"));
+    let m = parse("./mod.js?v=2");
+    assert_eq!((m.global, m.url.as_str()), (None, "./mod.js?v=2"));
+    let m = parse("lib/x.js");
+    assert_eq!((m.global, m.url.as_str()), (None, "lib/x.js"));
+    let m = parse("$_a1=u=v");
+    assert_eq!((m.global.as_deref(), m.url.as_str()), (Some("$_a1"), "u=v"));
+    assert_eq!(parse("1a=x").global, None);
+    assert_eq!(parse("A=").global, None);
+}
+
+#[test]
+fn split_page_links_libraries_before_perry_with_no_inline_script() {
+    let files = compile_modules_to_wasm_split(&modules(LIB_APP, "app"), "t", false, "app", &libs())
+        .unwrap();
+    let page = text(&files[4]);
+    let order = [
+        format!("<link rel=\"stylesheet\" href=\"{}\">", files[0].name),
+        "<link rel=\"stylesheet\" href=\"lib/a.css\">".to_string(),
+        "<script src=\"lib/one.js\"></script>".to_string(),
+        "<script src=\"https://cdn.test/two.js?a=1&amp;b=2\"></script>".to_string(),
+        format!("<script src=\"{}\"></script>", files[1].name),
+        format!("<script src=\"{}\"></script>", files[2].name),
+    ];
+    let at: Vec<usize> = order
+        .iter()
+        .map(|tag| page.find(tag.as_str()).unwrap_or_else(|| panic!("{tag} in {page}")))
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "{page}");
+    assert_eq!(page.matches("<script").count(), 4, "{page}");
+    assert!(!page.contains("<style") && !page.contains("<script>"));
+    assert!(!page.contains("lib.mjs"), "modules load from the app script, not the page");
+}
+
+fn module_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("perry-web-libs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("lib.mjs"), "export const answer = 42;\n").unwrap();
+    std::fs::write(dir.join("side.mjs"), "globalThis.SIDE = 'set';\n").unwrap();
+    dir
+}
+
+#[test]
+fn split_app_script_imports_modules_in_order_before_the_program_runs() {
+    let dir = module_dir();
+    let base = format!("file://{}/", dir.display());
+    for minify in [false, true] {
+        let files =
+            compile_modules_to_wasm_split(&modules(LIB_APP, "app"), "t", minify, "app", &libs())
+                .unwrap();
+        let out = run_split_in_node_at(&files, "application/wasm", "", &base);
+        assert_eq!(
+            out,
+            format!("lib 42 side set\nfetched https://example.test/site/{}", files[3].name),
+            "minify={minify}"
+        );
+    }
+}
+
+#[test]
+fn single_page_runs_scripts_before_perry_and_awaits_modules() {
+    let dir = module_dir();
+    let mut libs = libs();
+    libs.scripts.push("x</script><script>alert(1)".into());
+    libs.modules.push(ModuleLibrary::parse("Q=q</script>.mjs"));
+    let html =
+        compile_modules_to_wasm_html_with(&modules(LIB_APP, "app"), "t", false, &libs).unwrap();
+    let tags = html.find("<script src=\"lib/one.js\"></script>").unwrap();
+    assert!(tags < html.find("<script>\n").unwrap());
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"lib/a.css\">"));
+    assert!(html.contains("<script src=\"x&lt;/script&gt;&lt;script&gt;alert(1)\"></script>"));
+    assert!(html.contains(r#"["Q", "q\u003c/script>.mjs"]"#), "{html}");
+    assert_eq!(html.matches("</script>").count(), 5);
+
+    libs.scripts.clear();
+    libs.modules.pop();
+    let html =
+        compile_modules_to_wasm_html_with(&modules(LIB_APP, "app"), "t", false, &libs).unwrap();
+    let mut inline = html.split("<script>\n").skip(1).map(|s| s.split("</script>").next().unwrap());
+    let (runtime, boot) = (inline.next().unwrap(), inline.next().unwrap());
+    assert!(boot.contains(".then(() => bootPerryWasm(window.__perryWasmB64))"));
+    let script = format!(
+        r#"
+globalThis.window = globalThis;
+const stub = {{appendChild() {{}}, style: {{}}}};
+globalThis.document = {{createElement: () => ({{...stub}}), getElementById: () => null, head: stub, body: stub,
+  baseURI: "file://{dir}/"}};
+{runtime}
+{boot}
+"#,
+        dir = dir.display(),
+    );
+    let mut child = Command::new("node")
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("Node is required for WASM semantics tests");
+    child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8(result.stdout).unwrap().trim(), "lib 42 side set");
 }

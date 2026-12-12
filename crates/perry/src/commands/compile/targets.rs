@@ -1434,9 +1434,11 @@ fn write_split_layout(
     minify: bool,
     output: Option<&Path>,
     format: OutputFormat,
+    libs: &perry_codegen_wasm::PageLibraries,
 ) -> Result<PathBuf> {
     let (dir, stem) = split_layout_location(output, title)?;
-    let files = perry_codegen_wasm::compile_modules_to_wasm_split(modules, title, minify, &stem)?;
+    let files =
+        perry_codegen_wasm::compile_modules_to_wasm_split(modules, title, minify, &stem, libs)?;
     fs::create_dir_all(&dir)?;
     for file in &files {
         let path = dir.join(&file.name);
@@ -1526,16 +1528,32 @@ pub(super) fn compile_for_wasm(
         PathBuf::from(format!("{}.html", stem))
     };
 
+    let libs = perry_codegen_wasm::PageLibraries {
+        styles: args.web_css.clone(),
+        scripts: args.web_script.clone(),
+        modules: args
+            .web_module
+            .iter()
+            .map(|spec| perry_codegen_wasm::ModuleLibrary::parse(spec))
+            .collect(),
+    };
+
     let output_path = if args.web_layout == super::WebLayout::Split {
-        write_split_layout(&modules, title, minify, args.output.as_deref(), format)?
+        write_split_layout(&modules, title, minify, args.output.as_deref(), format, &libs)?
     } else if output_path.extension().is_some_and(|e| e == "wasm") {
+        if !libs.is_empty() {
+            return Err(anyhow!(
+                "--web-css, --web-script and --web-module go into the HTML page; a .wasm output has none"
+            ));
+        }
         // Raw WASM binary output
         let wasm = perry_codegen_wasm::compile_modules_to_wasm(&modules)?;
         fs::write(&output_path, &wasm)?;
         output_path
     } else {
         // HTML with embedded WASM
-        let html = perry_codegen_wasm::compile_modules_to_wasm_html(&modules, title, minify)?;
+        let html =
+            perry_codegen_wasm::compile_modules_to_wasm_html_with(&modules, title, minify, &libs)?;
         fs::write(&output_path, &html)?;
         output_path
     };
