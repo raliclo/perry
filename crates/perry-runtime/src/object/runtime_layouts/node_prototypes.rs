@@ -480,6 +480,9 @@ runtime_symbol_atom!(
 runtime_symbol_atom!(NP_SYMBOL_NATIVE_PAYLOAD, "[[NativePayload]]", 13);
 
 runtime_symbol_atom!(NP_SYMBOL_SHAPE_MODE, "shapeMode", 14);
+// Compiled EventEmitter-subclass family layouts name these two by number.
+const _: () = assert!(NP_SYMBOL_K_CAPTURE::INDEX == perry_abi::RUNTIME_SYMBOL_ATOM_K_CAPTURE);
+const _: () = assert!(NP_SYMBOL_SHAPE_MODE::INDEX == perry_abi::RUNTIME_SYMBOL_ATOM_SHAPE_MODE);
 runtime_symbol_atom!(NP_SYMBOL_TRANSFORM_CALLBACK, "kCallback", 15);
 runtime_symbol_atom!(NP_SYMBOL_HTTP_TRANSPORT, "[[HttpServerTransport]]", 16);
 runtime_symbol_atom!(NP_SYMBOL_HTTP_SERVER_STATE, "[[HttpServerState]]", 17);
