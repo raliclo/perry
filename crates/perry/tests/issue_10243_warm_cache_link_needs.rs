@@ -40,10 +40,12 @@ fn runtime_dir() -> PathBuf {
                 "-p",
                 "perry-runtime-static",
                 "-p",
+                "perry-stdlib-static",
+                "-p",
                 "perry-wasm-host",
             ])
             .output()
-            .expect("build the static runtime and wasm host archives");
+            .expect("build the static runtime, stdlib and wasm host archives");
         assert!(
             build.status.success(),
             "static runtime build failed\nstdout:\n{}\nstderr:\n{}",
@@ -56,6 +58,7 @@ fn runtime_dir() -> PathBuf {
                     env!("CARGO_MANIFEST_DIR"),
                     "/../../scripts/gc_call_effects/sidecars.sh"
                 ))
+                .env("CARGO_TARGET_DIR", wasm_host_target_dir())
                 .args(["--cargo-profile", "debug"])
                 .status()
                 .is_ok_and(|status| status.success()),
