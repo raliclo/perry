@@ -113,9 +113,13 @@ const primitiveHandles = new Map();
 // is what the program gets back when the host hands a view in.
 const hostViewTargets = new WeakMap();
 let __madeHostView = false;
+// Each `__hostCallback` function mapped to its closure, which the program reads back
+// from a host object it stored the closure on.
+const hostCallbackClosures = new WeakMap();
 
 function allocHandle(obj) {
-  if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
+  if (typeof obj === 'function') obj = hostCallbackClosures.get(obj) ?? obj;
+  else if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
   const reference = __holdsProperties(obj);
   const primitive = typeof obj === 'symbol' || typeof obj === 'bigint';
   if (reference) {
@@ -8009,6 +8013,13 @@ const __hostViewHandler = {
     return desc && !desc.configurable && desc.writable === false ? value : out;
   },
 };
+// An object a library or the platform made, which calls a closure stored on it
+// (`mesh.onBeforeRender = () => ...`) as a function. The global object is the
+// program's own: what it stores there stays the closure.
+function __isHostObject(obj) {
+  return obj !== null && typeof obj === 'object' && obj !== __hostGlobal && !__isProgramObject(obj)
+    && !__isPerryClosure(obj) && !__PerryProxy.is(obj) && !hostViewTargets.has(obj);
+}
 // A literal, an array or a class instance the program made, not a host object.
 function __isProgramObject(v) {
   if (v === null || typeof v !== 'object' || __PerryProxy.is(v) || hostViewTargets.has(v)) return false;
@@ -8065,10 +8076,12 @@ function __hostCallback(value) {
   if (!__isPerryClosure(value)) return value;
   if (!hostCallbacks.has(value)) {
     // Strict, so a host call without a receiver has an undefined `this`.
-    hostCallbacks.set(value, __withKindProto(function () {
+    const fn = __withKindProto(function () {
       'use strict';
       return __runWasmBoundary(() => __callClosureMethod(value, this, [...arguments]));
-    }, __PerryClosure.protoKindOf(value)));
+    }, __PerryClosure.protoKindOf(value));
+    hostCallbacks.set(value, fn);
+    hostCallbackClosures.set(fn, value);
   }
   return hostCallbacks.get(value);
 }
@@ -8252,6 +8265,7 @@ function __toPropertyKey(v) {
 function __setProp(obj, key, value, strict = 1, dynamic = false) {
   if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
   const k = dynamic ? __toPropertyKey(key) : __String(key);
+  if (__holdsProperties(value) && __isHostObject(obj)) value = __hostArg(value);
   if (!__reflectSet(__Object(obj), k, value, obj) && strict) {
     throw new TypeError(`Cannot assign to read only property '${__String(k)}' of object`);
   }
