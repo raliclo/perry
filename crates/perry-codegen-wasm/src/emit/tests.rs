@@ -1519,3 +1519,62 @@ console.log(new B().run());
 
 #[path = "tests_more.rs"]
 mod more;
+
+// An object's own `valueOf` / `toString` / `Symbol.toPrimitive` is a Perry closure, which
+// the host cannot call: every numeric and string conversion still runs it. Expected
+// output is Node's.
+#[test]
+fn user_conversion_methods_run_in_numeric_and_string_contexts() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const c: any = { valueOf() { return 7; } };
+const d: any = { valueOf: () => 4 };
+const t: any = { toString() { return "5"; } };
+const p: any = { [Symbol.toPrimitive](hint: string) { return hint === "number" ? 6 : "s"; } };
+const s: any = "3";
+console.log(Math.max(c, 0), Math.min(c, 100), Math.max(c, 0, 1), Math.max(d, 0), Math.abs(c), Math.floor(d), Math.pow(c, 2));
+console.log(+c, +t, +p, +s, -c, Number(c), Number(t), Number(p), Number(d));
+console.log(c * 1, c - 1, c / 7, c % 4, c ** 2, s * 2, c | 0, ~c);
+console.log(c + 1, t + 1, p + 1, "x" + c, c > 6, c < 6, t >= 5, c == 7, c == c);
+console.log(`${t}`, `${p}`, String(t), String(p), isNaN(c), parseInt(t));
+"#
+        ),
+        "7 7 7 4 7 4 49\n7 5 6 3 -7 7 5 6 4\n7 6 1 3 49 6 7 -8\n8 51 s1 x7 true false true true true\n5 s 5 s false 5"
+    );
+}
+
+// The operands are evaluated before either is converted (#15240): a later operand
+// that replaces an earlier one's `valueOf` decides the result.
+#[test]
+fn numeric_operands_are_evaluated_before_conversion() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const mutate = (o: any): number => { o.valueOf = () => 9; return 0; };
+const a: any = { valueOf() { return 1; } };
+console.log(Math.max(a, mutate(a)));
+const b: any = { valueOf() { return 1; } };
+console.log(b - mutate(b), b > mutate(b));
+"#
+        ),
+        "9\n9 true"
+    );
+}
+
+// A bigint keeps its own semantics on the converted paths: unary `+` and `Math.floor`
+// throw TypeError, `-` and `*` stay bigint. Expected output is Node's.
+#[test]
+fn unary_plus_and_math_of_a_bigint_throw_like_node() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const b: any = 3n;
+try { console.log(+b); } catch (e) { console.log(e instanceof TypeError); }
+try { console.log(Math.floor(b)); } catch (e) { console.log(e instanceof TypeError); }
+console.log(typeof -b, String(b * 2n), +"4", Math.floor(-1.5));
+"#
+        ),
+        "true\ntrue\nbigint 6 4 -2"
+    );
+}
