@@ -539,7 +539,16 @@ pub(crate) fn owner_guard(ctx: &mut FnCtx<'_>, boxed: &str, brand: u8) -> (Strin
         &h,
         &(0xffu64 | (1 << 16) | (1 << 24) | (1 << 30)).to_string(),
     );
-    let guard = ctx.block().icmp_eq(I64, &ty, &brand.to_string());
+    let mut guard = ctx.block().icmp_eq(I64, &ty, &brand.to_string());
+    if brand == crate::runtime_abi::GC_TYPE_BUFFER_UINT8ARRAY {
+        // #10515: a Node `Buffer` owner is a `Uint8Array` owner with another
+        // prototype. Its cell has the same header, length and store, and an
+        // integer index never reaches the prototype.
+        let node = ctx
+            .block()
+            .icmp_eq(I64, &ty, &crate::runtime_abi::GC_TYPE_BUFFER.to_string());
+        guard = ctx.block().or(I1, &guard, &node);
+    }
     ctx.block().br(&done_l);
     ctx.current_block = done;
     let guard = ctx
