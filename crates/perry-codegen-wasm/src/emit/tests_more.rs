@@ -1573,6 +1573,9 @@ mod math_minmax;
 #[path = "web_semantics_tests.rs"]
 mod web_semantics;
 
+#[path = "dom_interop_tests.rs"]
+mod dom_interop;
+
 #[path = "parse_int_radix_tests.rs"]
 mod parse_int_radix;
 
