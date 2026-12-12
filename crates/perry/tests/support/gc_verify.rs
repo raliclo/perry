@@ -107,6 +107,31 @@ pub fn assert_output_verified(out: &Output, label: &str) {
     assert_verified(&String::from_utf8_lossy(&out.stderr), label);
 }
 
+/// For a forced-evacuation run whose program may finish before any minor collection (a short
+/// program with no allocating loop; a rate-1 schedule refuses such a program): no verifier
+/// failure line, and if a copying minor ran (`[gc-copy-minor] ran`, a `PERRY_GC_DIAG` line),
+/// the verifier's pass line too.
+pub fn assert_verified_if_collected(stderr: &str, label: &str) {
+    if stderr
+        .lines()
+        .any(|line| line.starts_with("[gc-copy-minor] ran"))
+    {
+        assert_verified(stderr, label);
+        return;
+    }
+    let reports = verifier_reports(stderr);
+    assert!(
+        reports.is_empty(),
+        "[{label}] the evacuation verifier reported:\n{}",
+        reports.join("\n")
+    );
+}
+
+/// `assert_verified_if_collected` on a finished run's stderr.
+pub fn assert_output_verified_if_collected(out: &Output, label: &str) {
+    assert_verified_if_collected(&String::from_utf8_lossy(&out.stderr), label);
+}
+
 /// Writes `source` to `dir/main.ts`, compiles it with the verifier compiled in (plus
 /// `compile_env`), runs it with `RUN_ENV` plus `run_env`, and panics unless the compile and run
 /// succeed and the verifier ran and reported nothing. Returns the run's output: stdout is the
