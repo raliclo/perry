@@ -209,6 +209,7 @@ A native `staticlib` build also writes a manifest beside the archive, named with
 |---|---|
 | `-o, --output <PATH>` | Output executable, bundle, shared library, archive, or object path. |
 | `--platform node\|bun` | Select the JavaScript host global surface. `node` is the default; `bun` installs a real, stable `Bun === globalThis.Bun` namespace. |
+| `--web-layout single\|split` | For `--target web`/`wasm` HTML output. `single` (the default) writes one self-contained `.html`. `split` writes `perry-runtime.<hash>.css`, `perry-runtime.<hash>.js`, `<stem>.<hash>.js`, `<stem>.<hash>.wasm` and `<stem>.html` beside each other, for long-lived caching and a strict CSP; see [Split layout](../platforms/wasm.md#split-layout). Refused with a `.wasm` output path. |
 | `--libc glibc\|musl` | Select Linux libc/linkage; `musl` upgrades the corresponding Linux target to a fully static headless build. |
 | `--app-bundle-id <ID>` | Bundle identifier required by home-screen widget targets. |
 | `--bundle-extensions <DIR>` | Discover and statically bundle native extension packages from a directory. |
@@ -650,6 +651,9 @@ perry app.ts -o app.wasm --target wasm
 
 # Minified web output (compresses embedded JS bridge)
 perry app.ts -o app --target web --minify
+
+# Cacheable web output: hashed runtime, app script and .wasm, plus dist/app.html
+perry app.ts -o dist/app --target web --web-layout split
 ```
 
 ## Next Steps

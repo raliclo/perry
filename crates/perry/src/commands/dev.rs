@@ -317,6 +317,7 @@ fn build_once(
         module_alias: Vec::new(),
         type_check: false,
         minify: false,
+        web_layout: Default::default(),
         features: None,
         enable_geisterhand: false,
         geisterhand_port: None,
