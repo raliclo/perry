@@ -7,8 +7,9 @@
 // live UI in for it. See "Prerendering" in docs/src/platforms/wasm.md.
 import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const USAGE = "usage: perry-web-prerender <page.html> (--out <file> | --in-place) [--url <url>] [--chrome <exe>] [--timeout <seconds>]";
@@ -45,7 +46,7 @@ function parseArgs(argv) {
   if (!inPlace && existsSync(out) && realpathSync(out) === realpathSync(page)) {
     fail("--out is the input page; pass --in-place to overwrite it", 2);
   }
-  return { page, out, timeout, url: options["--url"] ?? pathToFileURL(page).href, chrome: options["--chrome"] };
+  return { page, out, timeout, url: options["--url"], chrome: options["--chrome"] };
 }
 
 function findChrome() {
@@ -83,6 +84,26 @@ function render(chrome, url, timeout) {
   }).finally(() => { closeSync(fd); rmSync(dir, { recursive: true, force: true }); });
 }
 
+// A `--web-layout split` page fetches its .wasm, which Chrome refuses over file:, so such a
+// page is rendered from a loopback server over its own directory.
+export function isSplitLayout(html) {
+  return /<script\s+src="perry-runtime\.[0-9a-f]+\.js"/.test(html);
+}
+
+const MIME = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm", ".css": "text/css" };
+function serveDirectory(root) {
+  const server = createServer((req, res) => {
+    const file = resolve(root, "." + decodeURIComponent(new URL(req.url, "http://x").pathname));
+    if (!file.startsWith(root + sep) || !existsSync(file)) { res.writeHead(404).end(); return; }
+    res.writeHead(200, { "Content-Type": MIME[extname(file)] ?? "application/octet-stream" });
+    res.end(readFileSync(file));
+  });
+  return new Promise((done, reject) => {
+    server.on("error", reject);
+    server.listen(0, "127.0.0.1", () => done(server));
+  });
+}
+
 // The root's opening tag and inner HTML in a serialized DOM. The serializer balances every
 // <div> and escapes `<` in text, so the matching close is the one at depth 0 once comments,
 // quoted attribute values and raw-text elements are skipped.
@@ -112,11 +133,17 @@ export function spliceSnapshot(html, root) {
 
 async function main(argv) {
   if (argv.includes("--help") || argv.includes("-h")) return console.log(USAGE);
-  const { page, out, url, chrome = findChrome(), timeout } = parseArgs(argv);
+  let { page, out, url, chrome = findChrome(), timeout } = parseArgs(argv);
   if (!chrome) fail("no Chrome found; pass --chrome <exe>");
   const html = readFileSync(page, "utf8");
   if (!html.includes(EMPTY_ROOT)) fail(page + " has no empty perry-root (already prerendered?)");
-  const root = findRoot(await render(chrome, url, timeout));
+  let server;
+  if (url === undefined && isSplitLayout(html)) {
+    server = await serveDirectory(dirname(page));
+    url = "http://127.0.0.1:" + server.address().port + "/" + encodeURIComponent(basename(page));
+  }
+  const dom = await render(chrome, url ?? pathToFileURL(page).href, timeout).finally(() => server?.close());
+  const root = findRoot(dom);
   if (!root) fail("could not find the rendered perry-root in " + url);
   if (root.inner.trim() === "") fail("the page rendered an empty root; nothing to snapshot");
   writeFileSync(out, spliceSnapshot(html, root));

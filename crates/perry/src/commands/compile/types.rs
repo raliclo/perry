@@ -23,6 +23,17 @@ pub enum JavaScriptPlatform {
     Bun,
 }
 
+/// File layout of `--target web` HTML output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum WebLayout {
+    /// One self-contained `.html` with the bridge, the app script and the module inlined.
+    #[default]
+    Single,
+    /// Content-hashed `perry-runtime.<hash>.js`, `<stem>.<hash>.js` and
+    /// `<stem>.<hash>.wasm` beside a `<stem>.html` with no inline script.
+    Split,
+}
+
 /// Browser parser/evaluation goal, explicit and independent of path syntax.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
 pub enum NativeBrowserCodeType {
@@ -311,6 +322,12 @@ pub struct CompileArgs {
     /// Automatically enabled for --target web.
     #[arg(long)]
     pub minify: bool,
+
+    /// Layout of `--target web`/`wasm` HTML output: `single` (one self-contained
+    /// .html) or `split` (hashed runtime, app script and .wasm beside the page).
+    /// See docs/src/platforms/wasm.md.
+    #[arg(long, value_enum, default_value_t)]
+    pub web_layout: WebLayout,
 
     /// Enable compile-time feature flags (comma-separated).
     /// Each feature becomes a `__feature_NAME__` constant (0 or 1) for dead-code elimination.

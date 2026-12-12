@@ -3,12 +3,12 @@
 //   node npm/perry/test/web-prerender.test.mjs
 import assert from "node:assert";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { findRoot, spliceSnapshot } from "../bin/web-prerender.mjs";
+import { findRoot, isSplitLayout, spliceSnapshot } from "../bin/web-prerender.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../bin/web-prerender.mjs", import.meta.url));
 const PAGE = '<!DOCTYPE html><html><head><title>t</title></head><body>\n  <div id="perry-root"></div>\n  <script>const s = "</div>";</script>\n</body></html>';
@@ -42,6 +42,28 @@ test("content that looks like markup or a replacement pattern is kept literally"
     assert.equal(readFileSync(out, "utf8"), PAGE.replace('<div id="perry-root"></div>', () => '<div id="perry-root" style="width: 100%" data-perry-prerendered>' + inner + "</div>"));
     assert.equal(readFileSync(page, "utf8"), PAGE);
   }
+});
+
+test("a split-layout page is rendered over http from its own directory", posix, () => {
+  const site = path("-site");
+  mkdirSync(site);
+  const html = PAGE.replace("<script>", '<script src="perry-runtime.0123456789ab.js"></script><script>');
+  assert.ok(isSplitLayout(html) && !isSplitLayout(PAGE));
+  const page = join(site, "app.html"), out = path(".html");
+  writeFileSync(page, html);
+  writeFileSync(join(site, "app.0123456789ab.wasm"), "WASM");
+  // Prints what the served page and its sibling .wasm answered, with their Content-Types.
+  const chrome = browser("", `
+const url = process.argv.at(-1);
+(async () => {
+  const pageRes = await fetch(url), wasm = await fetch(new URL("app.0123456789ab.wasm", url));
+  const ok = url.startsWith("http://127.0.0.1:") && (await pageRes.text()).includes("perry-runtime")
+    && wasm.headers.get("content-type") === "application/wasm" && (await wasm.text()) === "WASM";
+  process.stdout.write(${JSON.stringify(rendered("<p>OK</p>"))}.replace("OK", ok ? "served" : "not served"));
+})();`);
+  const r = run(page, "--out", out, "--chrome", chrome);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(out, "utf8"), /data-perry-prerendered><p>served<\/p><\/div>/);
 });
 
 test("the root ends at its own close, whatever follows it", () => {

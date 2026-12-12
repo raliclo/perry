@@ -26,6 +26,59 @@ The default output is a single `.html` file containing a base64-embedded WASM bi
 > open http://localhost:8765/app.html
 > ```
 
+## Split layout
+
+`--web-layout split` writes the same page as five files, for a site that wants
+browsers to cache the bulky parts and a Content-Security-Policy without
+`'unsafe-inline'`:
+
+```bash
+perry app.ts -o dist/app --target web --web-layout split
+```
+
+| File | Contents |
+|------|----------|
+| `perry-runtime.<hash>.css` | The page's base rules, which the single-file page holds in an inline `<style>` |
+| `perry-runtime.<hash>.js` | The bridge and its boot functions. Identical for every app built by the same compiler with the same `--minify` setting |
+| `<stem>.<hash>.js` | The app's async function bodies, its FFI import list and the boot call |
+| `<stem>.<hash>.wasm` | The raw module |
+| `<stem>.html` | The page: the same head and `#perry-root`, with a `<link>` to the stylesheet and a `<script src>` for each of the two scripts, runtime first. No inline script or style |
+
+`<hash>` is the first 12 hex digits of the SHA-256 of that file's bytes, and
+`<stem>` is the last component of `-o` (an extension such as `.html` is
+dropped). When `-o` names an existing directory, or ends in `/`, the files go
+into it and the stem is the input file's name. Old hashed files in the output
+directory are left in place.
+
+The two `perry-runtime` files are identical for every app built by the same
+compiler (the script also per `--minify` setting). The split runtime adds its
+CSS reset as a constructed stylesheet (`document.adoptedStyleSheets`) rather
+than a `<style>` element, so `style-src` needs no `'unsafe-inline'` either.
+
+The page loads the module by URL, resolved against the app script's own URL,
+with `WebAssembly.instantiateStreaming`; a server that does not send
+`Content-Type: application/wasm` still works, through a plain download. Serve
+the hashed files with `Cache-Control: public, max-age=31536000, immutable` and
+the `.html` with `no-cache`. The page runs under
+
+```
+Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'
+```
+
+A prerendered snapshot carries `style="…"` attributes, which a `style-src`
+without `'unsafe-inline'` refuses; the live UI sets its styles through the
+CSSOM, which CSP allows.
+
+The split page needs an `http(s)` origin: Chrome does not `fetch()` from
+`file:` URLs. `perry-web-prerender` renders a split page from a loopback server
+over the page's directory unless `--url` is given.
+
+In the split runtime, `bootPerryWasmFrom(source, ffiImports)` takes a URL (or
+URL string), a `fetch` `Response`, or the module's bytes; `bootPerryWasm` still
+takes base64. `window.__perryWasmB64` is defined on demand from the downloaded
+bytes, so the [Web Worker](#web-worker-threading) pool starts the same way in
+both layouts.
+
 ## How It Works
 
 The `perry-codegen-wasm` crate compiles HIR directly to WASM bytecode using `wasm-encoder`. The output WASM:
@@ -106,6 +159,9 @@ globalThis.__ffiImports = { bloom_init_window: ..., bloom_draw_rect: ... };
 // Or via bootPerryWasm second argument
 await bootPerryWasm(wasmBase64, { bloom_init_window: ..., bloom_draw_rect: ... });
 ```
+
+With `--web-layout split` the generated app script makes the boot call, so set
+`globalThis.__ffiImports` in a script that runs before it.
 
 **Auto-stub for missing imports.** The `ffi` namespace is wrapped in a `Proxy` so any FFI function the host doesn't provide is auto-stubbed with a no-op that returns `TAG_UNDEFINED`. This means apps that use native libraries (e.g. Hone Editor's 56 `hone_editor_*` functions) can still instantiate and run in the browser even without the native bindings — the relevant features are simply no-ops.
 
