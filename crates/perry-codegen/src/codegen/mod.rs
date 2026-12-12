@@ -1598,6 +1598,7 @@ fn lower_module(
         &closures,
         &module_boxed_vars,
         &cross_module.scope_map,
+        &opts.program_layouts.imported_constructed,
         crate::layout_desc::layouts_enabled(permanent_image, &triple)
             && crate::target_layout::inline_births_admitted(&triple),
     );
