@@ -1536,6 +1536,9 @@ mod collection_for_of;
 #[path = "static_method_tests.rs"]
 mod static_method;
 
+#[path = "computed_call_tests.rs"]
+mod computed_call;
+
 #[path = "date_setter_tests.rs"]
 mod date_setter;
 
@@ -1568,6 +1571,9 @@ mod get_prototype_of;
 
 #[path = "function_bind_tests.rs"]
 mod function_bind;
+
+#[path = "function_receiver_tests.rs"]
+mod function_receiver;
 
 #[path = "overwritten_call_tests.rs"]
 mod overwritten_call;
@@ -1640,6 +1646,9 @@ mod web_semantics;
 
 #[path = "parse_int_radix_tests.rs"]
 mod parse_int_radix;
+
+#[path = "proxy_tests.rs"]
+mod proxy;
 
 #[path = "async_operator_tests.rs"]
 mod async_operator;
