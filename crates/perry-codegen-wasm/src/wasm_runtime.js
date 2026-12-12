@@ -97,9 +97,13 @@ const symbolHandles = new Map();
 // is what the program gets back when the host hands a view in.
 const hostViewTargets = new WeakMap();
 let __madeHostView = false;
+// Each `__hostCallback` function mapped to its closure, which the program reads back
+// from a host object it stored the closure on.
+const hostCallbackClosures = new WeakMap();
 
 function allocHandle(obj) {
-  if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
+  if (typeof obj === 'function') obj = hostCallbackClosures.get(obj) ?? obj;
+  else if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
   const reference = obj !== null && (typeof obj === 'object' || typeof obj === 'function');
   if (reference && objectHandles.has(obj)) return objectHandles.get(obj);
   if (typeof obj === 'symbol' && symbolHandles.has(obj)) return symbolHandles.get(obj);
@@ -2483,7 +2487,7 @@ const __memDispatch = {
   // Objects — args are plain JS values (obj is the object itself, key is a string, etc.)
   object_new: () => ({}),
   object_set: (obj, key, value) => {
-    if (obj && typeof obj === 'object') obj[__hostKey(key)] = value; return obj;
+    if (obj && typeof obj === 'object') obj[__hostKey(key)] = __hostStoredValue(obj, value); return obj;
   },
   object_get: (obj, key) => {
     if (!obj || typeof obj !== 'object') return undefined;
@@ -2524,7 +2528,7 @@ const __memDispatch = {
     return obj[__hostKey(key)];
   },
   object_set_dynamic: (obj, key, value) => {
-    if (__holdsProperties(obj)) obj[__hostKey(key)] = value;
+    if (__holdsProperties(obj)) obj[__hostKey(key)] = __hostStoredValue(obj, value);
   },
   object_delete: (obj, key) => { if (__holdsProperties(obj)) delete obj[String(key)]; },
   object_delete_dynamic: (obj, key) => { if (__holdsProperties(obj)) delete obj[__hostKey(key)]; },
@@ -3232,7 +3236,7 @@ const __memDispatch = {
     return obj[String(name)];
   },
   class_set_field: (obj, name, value) => {
-    if (__holdsProperties(obj)) obj[String(name)] = value;
+    if (__holdsProperties(obj)) obj[String(name)] = __hostStoredValue(obj, value);
   },
   // A named field is defined: an inherited accessor or read-only property does not see it.
   class_init_field: (obj, name, value) => {
@@ -6729,6 +6733,18 @@ const __hostViewHandler = {
     return desc && !desc.configurable && desc.writable === false ? value : out;
   },
 };
+// An object a library or the platform made, which calls a closure stored on it
+// (`mesh.onBeforeRender = () => ...`) as a function. The global object is the
+// program's own: what it stores there stays the closure.
+function __isHostObject(obj) {
+  return obj !== null && typeof obj === 'object' && obj !== __hostGlobal && !__isProgramObject(obj)
+    && !__isPerryClosure(obj) && !hostViewTargets.has(obj);
+}
+// What a store of `value` on `obj` writes: a host object gets a closure as `__hostArg`
+// gives it to a host call.
+function __hostStoredValue(obj, value) {
+  return __holdsProperties(value) && __isHostObject(obj) ? __hostArg(value) : value;
+}
 // A literal, an array or a class instance the program made, not a host object.
 function __isProgramObject(v) {
   if (v === null || typeof v !== 'object' || hostViewTargets.has(v)) return false;
@@ -6785,12 +6801,14 @@ function __hostCallback(value) {
   if (!__isPerryClosure(value)) return value;
   if (!hostCallbacks.has(value)) {
     // Strict, so a host call without a receiver has an undefined `this`.
-    hostCallbacks.set(value, __withKindProto(function () {
+    const fn = __withKindProto(function () {
       'use strict';
       const result = __callClosureMethod(value, this, [...arguments]);
       __memDispatch.propagate_exception(true);
       return result;
-    }, __PerryClosure.protoKindOf(value)));
+    }, __PerryClosure.protoKindOf(value));
+    hostCallbacks.set(value, fn);
+    hostCallbackClosures.set(fn, value);
   }
   return hostCallbacks.get(value);
 }
