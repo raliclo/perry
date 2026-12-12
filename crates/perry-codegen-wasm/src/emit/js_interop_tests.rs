@@ -130,3 +130,33 @@ console.log(typeof d, wm.get(d));
         "object 1"
     );
 }
+
+/// A library object that calls a hook the program stores on it, as three.js calls
+/// `object.onBeforeRender`.
+const HOOK_LIB: &str = r#"
+class Obj3D { constructor() { this.name = "mesh"; } onBeforeRender() {} }
+globalThis.makeMesh = () => new Obj3D();
+globalThis.render = (o) => { const r = o.onBeforeRender(1, 2); console.log("render got " + r); };
+"#;
+
+// A closure stored on a host object is callable by the host, and reads back as the
+// closure itself.
+#[test]
+fn closures_stored_on_host_objects_are_callable_by_the_host() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+const makeMesh: any = (globalThis as any).makeMesh;
+const render: any = (globalThis as any).render;
+const mesh = makeMesh();
+const hook = function (this: any, a: number, b: number) { console.log("hook " + this.name + " " + a + " " + b); return "ok"; };
+mesh.onBeforeRender = hook;
+render(mesh);
+console.log(mesh.onBeforeRender === hook, typeof mesh.onBeforeRender);
+"#,
+            &format!("{STUB_DOM}{HOOK_LIB}"),
+            "",
+        ),
+        "hook mesh 1 2\nrender got ok\ntrue function"
+    );
+}
