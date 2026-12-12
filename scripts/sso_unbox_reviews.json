@@ -464,8 +464,8 @@
     {
       "path": "crates/perry-runtime/src/object/field_get_set/get_field_by_name_tail.rs",
       "function": "get_field_by_name_object_tail",
-      "body_sha256": "2c6cfee0e4063282b48273f01d2fbd65d41a8731979771b8d4511eaf9c7f9c17",
-      "claim": "Reviewed 2026-12-11 (introduced by 882944d999): the masked bits are key_root's reload after closure_get_dynamic_prop. key_root roots js_nanbox_string(key), where key is the function's `*const StringHeader` parameter, a heap header (an inline string has none); the collector relocates the slot and keeps its STRING_TAG, so the reload is a heap StringHeader, then read through header_str_checked.",
+      "body_sha256": "1f9c0af040fdde81c932ad852bd872d5c90b9c976f6f4da9bbcd6db4684a23bf",
+      "claim": "Reviewed 2026-12-11 (introduced by 882944d999): the masked bits are key_root's reload after closure_get_dynamic_prop. key_root roots js_nanbox_string(key), where key is the function's `*const StringHeader` parameter, a heap header (an inline string has none); the collector relocates the slot and keeps its STRING_TAG, so the reload is a heap StringHeader, then read through header_str_checked. Re-pinned 2026-12-12 after upstream 249656604b: the masked site is unchanged; `key` became `mut`, but its only rebinds (class_chain_field_rooted, the across_const reload) come after this site and are themselves reloads of a rooted heap StringHeader.",
       "rule": "mask-cast",
       "support_files": []
     },
