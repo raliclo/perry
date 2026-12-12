@@ -597,6 +597,71 @@ unsafe fn throw_plain_error(message: &str) -> ! {
 
 const GCM_AUTH_FAILURE_MESSAGE: &str = "Unsupported state or unable to authenticate data";
 
+/// node's message for a key-wrap `final()` whose integrity check fails.
+const WRAP_FAILURE_MESSAGE: &str = "Unsupported state";
+
+/// The two OpenSSL errors a block-mode `final()` raises in node:
+/// `(code, message, reason)`.
+const BAD_DECRYPT: (&str, &str, &str) = (
+    "ERR_OSSL_BAD_DECRYPT",
+    "error:1C800064:Provider routines::bad decrypt",
+    "bad decrypt",
+);
+const WRONG_FINAL_BLOCK_LENGTH: (&str, &str, &str) = (
+    "ERR_OSSL_WRONG_FINAL_BLOCK_LENGTH",
+    "error:1C80006B:Provider routines::wrong final block length",
+    "wrong final block length",
+);
+
+/// The error a CBC/ECB `final()` raises before touching the data: the
+/// buffered input must be whole blocks, and padded decryption needs at
+/// least one block to strip the padding from.
+fn block_final_length_error(
+    kind: CipherKind,
+    encrypt: bool,
+    auto_padding: bool,
+    len: usize,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    if kind.is_aead() || kind.is_wrap() {
+        return None;
+    }
+    let whole_blocks = len % 16 == 0;
+    let failed = if encrypt {
+        !auto_padding && !whole_blocks
+    } else {
+        !whole_blocks || (auto_padding && len == 0)
+    };
+    failed.then_some(WRONG_FINAL_BLOCK_LENGTH)
+}
+
+/// node's shape for an OpenSSL provider error: an `Error` whose own
+/// enumerable properties are, in order, `opensslErrorStack`, `library`,
+/// `reason` and `code`.
+unsafe fn openssl_cipher_error(error: (&str, &str, &str)) -> perry_runtime::error::CoreError {
+    let (code, message, reason) = error;
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let msg = js_string_from_bytes(message.as_ptr(), message.len() as u32);
+    let err = perry_runtime::error::CoreError::error(msg).root(&scope);
+    let obj = perry_runtime::value::js_nanbox_get_pointer(err.value()) as *mut ObjectHeader;
+    let stack = scope.root_raw_mut_ptr(perry_runtime::array::js_array_alloc(1));
+    let line = js_string_from_bytes(message.as_ptr(), message.len() as u32);
+    let grown = perry_runtime::array::js_array_push_f64(stack.get_raw_mut_ptr(), nanbox_str(line));
+    stack.set_raw_mut_ptr(grown);
+    set_object_value_field(
+        obj,
+        b"opensslErrorStack",
+        perry_runtime::value::js_nanbox_pointer(stack.get_raw_mut_ptr::<u8>() as i64),
+    );
+    set_object_string_field(obj, b"library", "Provider routines");
+    set_object_string_field(obj, b"reason", reason);
+    set_object_string_field(obj, b"code", code);
+    err.error()
+}
+
+unsafe fn throw_openssl_cipher_error(error: (&str, &str, &str)) -> ! {
+    perry_runtime::exception::throw_core(openssl_cipher_error(error))
+}
+
 pub(super) unsafe fn create_cipher_handle(
     alg_ptr: i64,
     key_ptr: i64,
@@ -606,37 +671,39 @@ pub(super) unsafe fn create_cipher_handle(
 ) -> f64 {
     let alg_bytes = bytes_from_ptr(alg_ptr);
     let alg = std::str::from_utf8(&alg_bytes).unwrap_or("");
-    let kind = match CipherKind::parse(alg) {
-        Some(k) => k,
-        None => return nanbox_undefined(),
+    let Some(kind) = CipherKind::parse(alg) else {
+        perry_runtime::fs::validate::throw_error_with_code(
+            "Unknown cipher",
+            "ERR_CRYPTO_UNKNOWN_CIPHER",
+        );
     };
     let key = secret_bytes_from_ptr(key_ptr);
     let iv = bytes_from_ptr(iv_ptr);
-    if key.len() != kind.key_len() {
-        return nanbox_undefined();
-    }
-    // GCM accepts a 12-byte nonce (recommended) or any non-empty IV; we
-    // require 12 to match what Node verifies against the standard AES-GCM
-    // implementations. CBC requires exactly 16 (one block).
-    if kind.is_gcm() {
-        if iv.is_empty() {
-            return nanbox_undefined();
-        }
+    // node validates the IV before the key. GCM accepts any non-empty IV,
+    // ChaCha20-Poly1305 a 96-bit nonce (RFC 8439), ECB none, key wrap 8
+    // bytes and CBC one block.
+    let iv_ok = if kind.is_gcm() {
+        !iv.is_empty()
     } else if kind == CipherKind::ChaCha20Poly1305 {
-        // RFC 8439: the nonce is exactly 96 bits.
-        if iv.len() != 12 {
-            return nanbox_undefined();
-        }
+        iv.len() == 12
     } else if kind.is_ecb() {
-        if !iv.is_empty() {
-            return nanbox_undefined();
-        }
+        iv.is_empty()
     } else if kind.is_wrap() {
-        if iv.len() != 8 {
-            return nanbox_undefined();
-        }
-    } else if iv.len() != 16 {
-        return nanbox_undefined();
+        iv.len() == 8
+    } else {
+        iv.len() == 16
+    };
+    if !iv_ok {
+        perry_runtime::fs::validate::throw_type_error_with_code(
+            "Invalid initialization vector",
+            "ERR_CRYPTO_INVALID_IV",
+        );
+    }
+    if key.len() != kind.key_len() {
+        perry_runtime::fs::validate::throw_range_error_named(
+            "Invalid key length",
+            "ERR_CRYPTO_INVALID_KEYLEN",
+        );
     }
     // Node permits GCM auth-tag lengths {4, 8, 12, 13, 14, 15, 16}; values
     // outside that set throw. The RustCrypto Aes*Gcm backend only natively
@@ -878,19 +945,31 @@ unsafe fn dispatch_cipher(this: f64, method: &str, args: &[f64]) -> f64 {
 enum CipherFailure {
     /// GCM / ChaCha20-Poly1305 authentication failed.
     Auth,
-    /// The codec rejected the input (bad padding, bad key-wrap length).
+    /// The codec rejected the input.
     Failed,
+    /// PKCS#7 unpadding failed: OpenSSL's `bad decrypt`.
+    BadDecrypt,
+    /// The input is not whole blocks: OpenSSL's `wrong final block length`.
+    WrongFinalBlockLength,
+    /// A key unwrap failed its integrity check.
+    Unwrap,
 }
 
 impl CipherFailure {
     const AUTH_CODE: u32 = 1;
     const FAILED_CODE: u32 = 2;
     const AFTER_FINAL_CODE: u32 = 3;
+    const BAD_DECRYPT_CODE: u32 = 4;
+    const WRONG_FINAL_BLOCK_LENGTH_CODE: u32 = 5;
+    const UNWRAP_CODE: u32 = 6;
 
     fn code(self) -> u32 {
         match self {
             CipherFailure::Auth => Self::AUTH_CODE,
             CipherFailure::Failed => Self::FAILED_CODE,
+            CipherFailure::BadDecrypt => Self::BAD_DECRYPT_CODE,
+            CipherFailure::WrongFinalBlockLength => Self::WRONG_FINAL_BLOCK_LENGTH_CODE,
+            CipherFailure::Unwrap => Self::UNWRAP_CODE,
         }
     }
 }
@@ -995,22 +1074,20 @@ unsafe extern "C" fn cipher_stream_step(
     out.external_bytes = cipher_external_bytes(state);
 }
 
-/// node's error for a failed step: a GCM authentication failure and an
-/// `update()` after `final()` are plain Errors (no `code`), a rejected
-/// padding is OpenSSL's `bad decrypt`.
+/// node's error for a failed step: a GCM authentication failure, an
+/// `update()` after `final()` and a failed key unwrap are plain Errors (no
+/// `code`); a rejected padding or a partial final block is OpenSSL's error.
 unsafe extern "C" fn cipher_stream_error(_owner: f64, code: u32) -> f64 {
-    let (message, error_code) = match code {
-        CipherFailure::AUTH_CODE => (GCM_AUTH_FAILURE_MESSAGE, None),
-        CipherFailure::AFTER_FINAL_CODE => ("Trying to add data in unsupported state", None),
-        _ => (
-            "error:1C800064:Provider routines::bad decrypt",
-            Some("ERR_OSSL_BAD_DECRYPT"),
-        ),
+    let message = match code {
+        CipherFailure::AUTH_CODE => GCM_AUTH_FAILURE_MESSAGE,
+        CipherFailure::AFTER_FINAL_CODE => "Trying to add data in unsupported state",
+        CipherFailure::UNWRAP_CODE => WRAP_FAILURE_MESSAGE,
+        CipherFailure::WRONG_FINAL_BLOCK_LENGTH_CODE => {
+            return openssl_cipher_error(WRONG_FINAL_BLOCK_LENGTH).value();
+        }
+        _ => return openssl_cipher_error(BAD_DECRYPT).value(),
     };
     let msg = js_string_from_bytes(message.as_ptr(), message.len() as u32);
-    if let Some(error_code) = error_code {
-        perry_runtime::node_submodules::register_error_code_pub(msg, error_code);
-    }
     perry_runtime::value::js_nanbox_pointer(
         perry_runtime::error::js_error_new_with_message(msg) as i64
     )
@@ -1037,6 +1114,16 @@ unsafe extern "C" fn cipher_stream_release(owner: f64) {
 fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
     state.finished = true;
     let plaintext_or_ct = std::mem::take(&mut state.buffer);
+    if block_final_length_error(
+        state.kind,
+        state.encrypt,
+        state.auto_padding,
+        plaintext_or_ct.len(),
+    )
+    .is_some()
+    {
+        return Err(CipherFailure::WrongFinalBlockLength);
+    }
     let mut gcm_auth_failed = false;
     let output: Vec<u8> = match (state.kind, state.encrypt) {
         (CipherKind::Aes256Cbc, true) => {
@@ -1219,7 +1306,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<Pkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<NoPadding>(&mut buf) {
@@ -1237,7 +1324,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<Pkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<NoPadding>(&mut buf) {
@@ -1255,7 +1342,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<Pkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<NoPadding>(&mut buf) {
@@ -1271,7 +1358,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<EcbPkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<EcbNoPadding>(&mut buf) {
@@ -1287,7 +1374,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<EcbPkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<EcbNoPadding>(&mut buf) {
@@ -1303,7 +1390,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             if state.auto_padding {
                 match cipher.decrypt_padded::<EcbPkcs7>(&mut buf) {
                     Ok(pt) => pt.to_vec(),
-                    Err(_) => return Err(CipherFailure::Failed),
+                    Err(_) => return Err(CipherFailure::BadDecrypt),
                 }
             } else {
                 match cipher.decrypt_padded::<EcbNoPadding>(&mut buf) {
@@ -1318,7 +1405,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             let mut buf = vec![0u8; plaintext_or_ct.len().saturating_sub(8)];
             match kw.unwrap_key(&plaintext_or_ct, &mut buf) {
                 Ok(pt) => pt.to_vec(),
-                Err(_) => return Err(CipherFailure::Failed),
+                Err(_) => return Err(CipherFailure::Unwrap),
             }
         }
         (CipherKind::Aes192Wrap, false) => {
@@ -1327,7 +1414,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             let mut buf = vec![0u8; plaintext_or_ct.len().saturating_sub(8)];
             match kw.unwrap_key(&plaintext_or_ct, &mut buf) {
                 Ok(pt) => pt.to_vec(),
-                Err(_) => return Err(CipherFailure::Failed),
+                Err(_) => return Err(CipherFailure::Unwrap),
             }
         }
         (CipherKind::Aes256Wrap, false) => {
@@ -1336,7 +1423,7 @@ fn final_output(state: &mut CipherState) -> Result<Vec<u8>, CipherFailure> {
             let mut buf = vec![0u8; plaintext_or_ct.len().saturating_sub(8)];
             match kw.unwrap_key(&plaintext_or_ct, &mut buf) {
                 Ok(pt) => pt.to_vec(),
-                Err(_) => return Err(CipherFailure::Failed),
+                Err(_) => return Err(CipherFailure::Unwrap),
             }
         }
         // GCM encrypt (#3382): update emits ciphertext, while final
@@ -1508,6 +1595,11 @@ unsafe fn cipher_step(
             let output = match final_output(state) {
                 Ok(v) => v,
                 Err(CipherFailure::Auth) => throw_plain_error(GCM_AUTH_FAILURE_MESSAGE),
+                Err(CipherFailure::BadDecrypt) => throw_openssl_cipher_error(BAD_DECRYPT),
+                Err(CipherFailure::WrongFinalBlockLength) => {
+                    throw_openssl_cipher_error(WRONG_FINAL_BLOCK_LENGTH)
+                }
+                Err(CipherFailure::Unwrap) => throw_plain_error(WRAP_FAILURE_MESSAGE),
                 Err(CipherFailure::Failed) => return nanbox_undefined(),
             };
             // #3381 — `final(outputEncoding)`: when an output encoding string
@@ -1783,3 +1875,7 @@ mod stream_step_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "cipher_error_tests.rs"]
+mod cipher_error_tests;
