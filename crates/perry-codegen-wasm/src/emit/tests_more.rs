@@ -1629,6 +1629,9 @@ for (const name of ["phone", "email", "count", "box", "pin"]) {
 #[path = "array_iterator_tests.rs"]
 mod array_iterator;
 
+#[path = "method_dispatch_tests.rs"]
+mod method_dispatch;
+
 #[path = "web_layout_tests.rs"]
 mod web_layout;
 
@@ -1646,3 +1649,15 @@ mod join_conversion;
 
 #[path = "prune_rt_strings_tests.rs"]
 mod prune_rt_strings;
+
+#[path = "mem_call_fastpath_tests.rs"]
+mod mem_call_fastpath;
+
+#[path = "exception_flag_tests.rs"]
+mod exception_flag;
+
+#[path = "inline_ops_tests.rs"]
+mod inline_ops;
+
+#[path = "runtime_value_tests.rs"]
+mod runtime_value;
