@@ -1,6 +1,9 @@
 //! Language results the web target must share with Node and the native targets.
 
-use super::{run_web_modules_with_dom, run_web_source, run_web_source_then, STUB_DOM};
+use super::{
+    run_web_modules_with_dom, run_web_source, run_web_source_then, run_web_source_with_dom,
+    STUB_DOM,
+};
 
 // `a || b`, `a && b` and `a ?? b` evaluate `a` once: the value they return is the
 // one they tested, so a call on the left runs once. Expected output is Node's.
@@ -140,5 +143,59 @@ f();
 "#
         ),
         "symbol Symbol(Symbol.iterator) Symbol.asyncIterator\n7\ntrue Symbol(d) symbol k"
+    );
+}
+
+/// Browser globals Node lacks, with listeners and frame callbacks kept for the
+/// test to fire after boot.
+const BROWSER_GLOBALS: &str = r#"
+const stub = {appendChild() {}, style: {}};
+const form = {tagName: "FORM", listeners: [], addEventListener(type, fn) { this.listeners.push(fn); }};
+globalThis.document = {createElement: () => ({...stub}), getElementById: id => id === "f" ? form : null, head: stub, body: stub};
+globalThis.self = globalThis;
+globalThis.location = {pathname: "/app/"};
+globalThis.customElements = {define() {}};
+globalThis.getComputedStyle = () => ({display: "block"});
+globalThis.frames = [];
+globalThis.requestAnimationFrame = fn => frames.push(fn);
+globalThis.cancelAnimationFrame = id => { frames[id - 1] = null; };
+"#;
+
+// A bare browser global is the host's own value, read and called as
+// `globalThis.<name>` would be, and a callback handed to it runs.
+#[test]
+fn bare_browser_globals_resolve_on_the_host_global() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+console.log(typeof document, window === globalThis, document === (globalThis as any).document, self === window);
+const el: any = document.getElementById("f");
+console.log(el.tagName, document.getElementById("none"));
+el.addEventListener("click", (e: any) => { console.log("clicked " + e.type); });
+requestAnimationFrame((t: number) => { console.log("frame " + t); });
+cancelAnimationFrame(requestAnimationFrame(() => { console.log("cancelled frame ran"); }));
+console.log(location.pathname, typeof navigator.userAgent, typeof performance.now());
+console.log(typeof customElements.define, getComputedStyle(el).display);
+"#,
+            BROWSER_GLOBALS,
+            r#"for (const fn of document.getElementById("f").listeners) fn({type: "click"});
+for (const fn of frames) if (fn) fn(16);"#,
+        ),
+        "object true true true\nFORM null\n/app/ string number\nfunction block\nclicked click\nframe 16"
+    );
+}
+
+// A global the host lacks throws ReferenceError when read; `typeof` gives
+// "undefined".
+#[test]
+fn a_bare_missing_global_throws_reference_error() {
+    assert_eq!(
+        run_web_source(
+            r#"
+console.log(typeof noSuchGlobal);
+try { console.log(noSuchGlobal); } catch (e: any) { console.log(e instanceof ReferenceError, e.message); }
+"#
+        ),
+        "undefined\ntrue noSuchGlobal is not defined"
     );
 }

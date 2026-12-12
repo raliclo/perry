@@ -4405,6 +4405,11 @@ const __memDispatch = {
 
   global_receiver: () => __hostGlobal,
   global_property: (name) => __hostGlobal[name],
+  // Inherited members count, as in global scope: a bare `toString` is found.
+  global_get_or_throw: (name) => {
+    if (name in __hostGlobal) return __hostGlobal[name];
+    throw new ReferenceError(`${name} is not defined`);
+  },
 
   // RegExp — args are plain JS values
   regexp_new: (pattern, flags) => { try { return new RegExp(String(pattern), String(flags)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
