@@ -28,6 +28,8 @@ mod payload_tests;
 mod payload_tls;
 mod payload_transport;
 #[cfg(test)]
+mod serial_guard_tests;
+#[cfg(test)]
 mod test_async_shims;
 use crate::tls::TlsClientConfigData;
 pub(crate) use jsvalue::{
