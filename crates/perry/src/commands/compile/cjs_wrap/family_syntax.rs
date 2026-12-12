@@ -246,12 +246,14 @@ impl Visit for Scan {
     }
 }
 
+/// [`analyze_path`] for a CommonJS script (the tests' fixtures).
+#[cfg(test)]
 pub(crate) fn analyze(source: &str) -> ClassFamilySyntax {
     analyze_as(source, "family.cjs")
 }
 
-/// [`analyze`] of the module at `path`, in TypeScript syntax when the module
-/// is TypeScript.
+/// The class-family syntax census of the module at `path`, parsed in
+/// TypeScript syntax when the module is TypeScript.
 pub(crate) fn analyze_path(source: &str, path: &std::path::Path) -> ClassFamilySyntax {
     analyze_as(source, &super::analysis_filename(path, "family"))
 }
