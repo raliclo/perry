@@ -5,9 +5,9 @@ fn buffer(bytes: &[u8]) -> i64 {
 }
 
 fn decipher(alg: &str, key: &[u8], iv: &[u8]) -> Result<f64, f64> {
-    let alg = js_string_from_bytes(alg.as_ptr(), alg.len() as u32) as i64;
     let (key, iv) = (buffer(key), buffer(iv));
     perry_runtime::exception::catch_js_throw(|| unsafe {
+        let alg = js_string_from_bytes(alg.as_ptr(), alg.len() as u32) as i64;
         js_crypto_create_decipheriv(alg, key, iv, nanbox_undefined())
     })
 }
