@@ -143,7 +143,9 @@ impl AtomTable {
         let mut computed = Self::new();
         computed.seed_program_names();
         if let Err(difference) = self.same_atoms_as(&computed) {
-            eprintln!("Perry internal error: the atom image differs from the sections: {difference}");
+            eprintln!(
+                "Perry internal error: the atom image differs from the sections: {difference}"
+            );
             std::process::abort();
         }
         eprintln!("perry-seed-image: atoms verified ({} atoms)", self.len);
