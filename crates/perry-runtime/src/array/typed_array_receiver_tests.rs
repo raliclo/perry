@@ -1415,3 +1415,42 @@ fn typed_array_set_number_key_declines_what_is_not_its_to_answer() {
     ));
     assert_eq!(read_back(ta, 2), vec![0.0, 3.0]);
 }
+
+/// A Node `Buffer` handed to the in-place `Array.prototype` mutators (a
+/// `number[]`-typed binding of `Buffer.from(…)`) reverses and sorts its own
+/// bytes and returns itself, as `%TypedArray%.prototype.reverse` / `sort` do
+/// for it (#9347). The plain-`Uint8Array` path through `typed_array_receiver`
+/// does not answer for a Buffer.
+#[test]
+fn in_place_reverse_and_sort_mutate_a_node_buffer() {
+    let _serialized = crate::array::test_serialize();
+    let bytes = |buf: *mut ArrayHeader| -> Vec<i32> {
+        (0..4)
+            .map(|i| crate::buffer::js_buffer_get(buf as *const _, i))
+            .collect()
+    };
+    let node_buffer = |values: [i32; 4]| -> *mut ArrayHeader {
+        let buf = crate::buffer::js_buffer_alloc(4, 0);
+        for (i, v) in values.into_iter().enumerate() {
+            crate::buffer::js_buffer_set(buf, i as i32, v);
+        }
+        assert!(crate::buffer::is_node_buffer(buf as usize));
+        buf as *mut ArrayHeader
+    };
+
+    let buf = node_buffer([1, 2, 3, 4]);
+    assert_eq!(crate::array::js_array_reverse(buf), buf);
+    assert_eq!(bytes(buf), vec![4, 3, 2, 1]);
+
+    // Numeric order 1,2,9,10; ToString order would be 1,10,2,9.
+    let buf = node_buffer([10, 9, 2, 1]);
+    assert_eq!(js_array_sort_default(buf), buf);
+    assert_eq!(bytes(buf), vec![1, 2, 9, 10]);
+
+    let buf = node_buffer([1, 10, 2, 9]);
+    assert_eq!(
+        js_array_sort_with_comparator(buf, descending_comparator()),
+        buf
+    );
+    assert_eq!(bytes(buf), vec![10, 9, 2, 1]);
+}

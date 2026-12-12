@@ -47,8 +47,8 @@ section).
 | `new Proxy(u8, {}).length` (any typed array, also `Map#size`, `ArrayBuffer#byteLength`, `DataView` getters) | `TypeError` | the target's value | `proxy/get.rs`: a trap-less `[[Get]]` ran builtin getters on the target, not the proxy (not a lookup site) | fixed (Proxy PR) |
 | `b.x = 1; Object.prototype.propertyIsEnumerable.call(b, "x")` | `true` | `false` | `has_own.rs:755` | fixed (brand PR, via the owner-kind gate) |
 | `const o = Object.create(b); o[100] = 1; Object.keys(o).length` | `0` | `1` | `dyn_index.rs:876` | fixed (brand PR, via the owner-kind gate) |
-| `Uint8Array.prototype.zz = 1; "zz" in b` | `true` | `false` | `typedarray_props.rs:1087` | open |
-| `(b as any as number[]).reverse()` / `.sort(cmp)` | sorts the bytes | `TypeError` | `array/header.rs:709` (Array-typed receiver path) | open |
+| `Uint8Array.prototype.zz = 1; "zz" in b` | `true` | `false` | `typedarray_props.rs:1087` | fixed (#9347 follow-up: `typed_array_owner_kind_id` answers `KIND_UINT8` for a `Buffer`) |
+| `(b as any as number[]).reverse()` / `.sort(cmp)` | sorts the bytes | `TypeError` | `array/header.rs:709` (Array-typed receiver path) | fixed (#9347 follow-up: `node_buffer_in_place` arm in `reverse` / `sort`) |
 
 Static SUSPECT/SUSPECT? rows that **matched Node** when compiled: `splice_slice.rs:428`
 (`number[]`-typed `slice`), `indexing.rs:663/943/1340` (`number[]`-typed get/set), `iter_methods.rs:796/856`
