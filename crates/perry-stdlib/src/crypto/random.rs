@@ -418,6 +418,18 @@ pub unsafe extern "C" fn js_crypto_native_dispatch(
         }
         "verify" => js_crypto_verify_rsa_sha256(str_ptr(0), bytes_ptr(1), arg(2), bytes_ptr(3)),
         "createHmac" => js_crypto_create_hmac(str_ptr(0), bytes_ptr(1)),
+        // Reached whenever the call site is not a static `crypto.<name>(...)`:
+        // a named import used as a value, or a namespace the program also
+        // reads as an object (which compiles it as an ordinary ESM namespace).
+        "createCipheriv" | "Cipheriv" | "createDecipheriv" | "Decipheriv" if args_len >= 3 => {
+            let create = if matches!(method, "createCipheriv" | "Cipheriv") {
+                js_crypto_create_cipheriv
+            } else {
+                js_crypto_create_decipheriv
+            };
+            create(str_ptr(0), bytes_ptr(1), bytes_ptr(2), arg(3))
+        }
+        "createECDH" => js_crypto_create_ecdh(str_ptr(0)),
         "createDiffieHellman" | "DiffieHellman" => {
             js_crypto_create_diffie_hellman(arg(0), arg(1), arg(2))
         }
