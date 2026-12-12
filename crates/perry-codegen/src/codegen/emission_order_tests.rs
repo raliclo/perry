@@ -988,13 +988,23 @@ fn image_literals_follow_image_lifetime() {
         let ir = ir_for_image(&module, output, unloadable);
         let what = format!("{output} unloadable={unloadable}");
         let permanent = CompileOptions::image_is_permanent(output, unloadable);
+        let triple = ir
+            .lines()
+            .find_map(|l| l.strip_prefix("target triple = \""))
+            .and_then(|l| l.strip_suffix('"'))
+            .expect("the module names its target");
+        let key_section =
+            crate::layout_desc::section(triple, "perry_keys", "__DATA,__perry_keys", ".perrykey$m");
         assert_eq!(
             ir.contains("@perry_image_literal_0_6e616d653030 = weak_odr constant"),
             permanent,
             "{what}: image literal of the display name"
         );
         assert_eq!(
-            ir.contains("@perry_key_0_6e616d653030 = weak_odr global ptr getelementptr (i8, ptr @perry_image_literal_0_6e616d653030, i64 8), section \"perry_keys\""),
+            ir.contains(&format!(
+                "@perry_key_0_6e616d653030 = weak_odr {} ptr getelementptr (i8, ptr @perry_image_literal_0_6e616d653030, i64 8), section \"{key_section}\"",
+                crate::layout_desc::atom_storage(triple)
+            )),
             permanent,
             "{what}: key record of the display name"
         );
