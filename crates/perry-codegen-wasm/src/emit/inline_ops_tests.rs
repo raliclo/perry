@@ -197,13 +197,13 @@ check("INT32(0) === null", int32Bits(0), TAG_NULL, false);
 check("INT32(0) === undefined", int32Bits(0), TAG_UNDEFINED, false);
 check("-NaN === -NaN", 0xFFF8_0000_0000_0000n, 0xFFF8_0000_0000_0000n, false);
 check("+NaN === -NaN", 0x7FF8_0000_0000_0000n, 0xFFF8_0000_0000_0000n, false);
-// Distinct handle IDs wrapping equal BigInts must compare strictly equal.
+// BigInt handles are interned by value: equal BigInts share one handle, unequal ones do not.
 const bi1 = __jsValueToBits(333n);
 const bi2 = __jsValueToBits(333n);
 const bi3 = __jsValueToBits(334n);
-if (bi1 === bi2) throw new Error("expected distinct handle IDs for separate BigInt boxes");
-check("distinct handle 333n === 333n", bi1, bi2, true);
-check("distinct handle 333n === 334n", bi1, bi3, false);
+if (bi1 !== bi2) throw new Error("expected equal BigInts to share one handle");
+check("interned handle 333n === 333n", bi1, bi2, true);
+check("handle 333n === 334n", bi1, bi3, false);
 // Distinct string IDs with same and different contents.
 const s1 = __jsValueToBits("hello");
 const s2 = __jsValueToBits("hello");
