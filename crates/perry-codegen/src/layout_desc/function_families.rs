@@ -3,7 +3,10 @@
 use super::{section, ATOM_TY, DESC_TY, KEY_TY};
 use crate::{module::LlModule, strings::StringPool};
 use perry_hir::{Expr, Module, Stmt};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+mod imported;
+pub(crate) use imported::imported_constructed;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Key {
@@ -22,8 +25,8 @@ struct Plan {
     body: String,
     keys: Vec<Key>,
     operands: HashMap<u32, Operand>,
-    /// The module constructs the function by name ([`constructed`]): its
-    /// stores take the run ([`run_arm`]).
+    /// A module constructs the function by name ([`constructed`],
+    /// [`imported_constructed`]): its stores take the run ([`run_arm`]).
     constructed: bool,
 }
 
@@ -216,6 +219,7 @@ pub(crate) fn collect(
     closures: &[(u32, Expr)],
     boxed: &HashSet<u32>,
     scopes: &crate::scope_env::ScopeMap,
+    imported_constructed: &BTreeSet<String>,
     enabled: bool,
 ) {
     PLANS.with(|p| p.borrow_mut().clear());
@@ -234,13 +238,13 @@ pub(crate) fn collect(
     let mut plans = Vec::new();
     for f in &hir.functions {
         if !f.is_async && !f.is_generator {
+            let symbol = crate::codegen::user_function_symbol(&hir.name, &f.name);
+            let constructed =
+                constructed_functions.contains(&f.id) || imported_constructed.contains(&symbol);
             if let Some(p) = plan(
-                format!(
-                    "__perry_wrap_{}",
-                    crate::codegen::user_function_symbol(&hir.name, &f.name)
-                ),
+                format!("__perry_wrap_{symbol}"),
                 &f.body,
-                constructed_functions.contains(&f.id),
+                constructed,
                 &global,
             ) {
                 plans.push(p);
