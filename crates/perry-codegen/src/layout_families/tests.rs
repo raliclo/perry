@@ -11,7 +11,7 @@ fn a_private_element_never_equals_a_property_name() {
     assert!(private != spelling.as_str());
     assert!(private != spelling);
     assert_eq!(private.name(), None);
-    assert_eq!(private.spelling(), spelling);
+    assert_eq!(private.spelling(), Some(spelling.as_str()));
     assert!(FamilyKey::from("x") == "x");
     assert!(FamilyKey::Name(spelling.clone()) != private);
 }
@@ -481,4 +481,40 @@ fn a_parameter_as_new_target_refuses_the_value_classes() {
          console.log(v);",
     );
     assert!(refused.contains("P"), "{refused:?}");
+}
+
+/// #10508: `EventEmitter.init` gives its receiver two own symbol keys
+/// (`kShapeMode`, `kCapture`). A key the family layout does not list installs
+/// the instance's overflow at every `super()`, and every later field
+/// definition and access then takes the generic path, so the layout lists
+/// them, in the order the runtime's `EVENT_EMITTER` layout gives them.
+#[test]
+fn an_event_emitter_subclass_family_lists_the_emitters_symbol_keys() {
+    let src = r#"
+import { EventEmitter } from "node:events";
+class Q extends EventEmitter {
+  text: any;
+  constructor() { super(); this.text = "x"; }
+}
+console.log(new Q().text);
+"#;
+    let ast = perry_parser::parse_typescript(src, "main.ts").unwrap();
+    let m = perry_hir::lower_module(&ast, "main.ts", "main.ts").unwrap();
+    let layouts = compute([("main.ts", &m)], true, &Default::default());
+    let q = m.classes.iter().find(|c| c.name == "Q").unwrap();
+    let fam = layouts.families.get(&q.id).expect("Q has a family layout");
+    let keys: Vec<FamilyKey> = fam.keys.iter().map(|(k, _)| k.clone()).collect();
+    assert_eq!(
+        keys,
+        vec![
+            FamilyKey::from("_events"),
+            FamilyKey::from("_eventsCount"),
+            FamilyKey::RuntimeSymbol(perry_abi::RUNTIME_SYMBOL_ATOM_SHAPE_MODE),
+            FamilyKey::from("_maxListeners"),
+            FamilyKey::RuntimeSymbol(perry_abi::RUNTIME_SYMBOL_ATOM_K_CAPTURE),
+            FamilyKey::from("text"),
+        ]
+    );
+    // A symbol key is never a property name a by-name lookup could reach.
+    assert!(keys.iter().filter(|k| k.name().is_none()).count() == 2);
 }
