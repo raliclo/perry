@@ -325,16 +325,14 @@ pub(crate) unsafe fn define_fresh_own_from_shape(
         );
         return true;
     }
-    // An accessor: each present function half is bound to the receiver as
-    // the general definition binds it (#450); an omitted or undefined half
-    // is absent. The clones may collect: re-read the receiver after them.
+    // An accessor: each present function half is stored as given (#450); an
+    // omitted or undefined half is absent.
     let half = |present: bool, field: usize| -> u64 {
         let bits = descriptor.read(field).bits();
         if !present || bits == crate::value::TAG_UNDEFINED {
             return 0;
         }
-        let recv = f64::from_bits(receiver.get_nanbox_u64());
-        crate::closure::clone_closure_rebind_this(bits, recv)
+        bits
     };
     let get = scope.root_nanbox_u64(half(has_get, DESC_GET));
     let set = scope.root_nanbox_u64(half(has_set, DESC_SET));

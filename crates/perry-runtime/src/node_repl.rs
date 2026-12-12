@@ -159,17 +159,10 @@ fn call_function(callback: f64, this: f64, args: &[f64]) -> f64 {
     if !is_callable_value(callback) {
         return undefined();
     }
-    let this_scope = crate::gc::RuntimeHandleScope::new();
-    // The rebind clone allocates, so the receiver is re-read from a root.
-    let this_h = this_scope.root_nanbox_f64(this);
-    let rebound = f64::from_bits(crate::closure::clone_closure_rebind_this(
-        callback.to_bits(),
-        this,
-    ));
     unsafe {
         crate::closure::native_call_value_this(
-            rebound,
-            crate::closure::JsThis::from_f64(this_h.get_nanbox_f64()),
+            callback,
+            crate::closure::JsThis::from_f64(this),
             args.as_ptr(),
             args.len(),
         )

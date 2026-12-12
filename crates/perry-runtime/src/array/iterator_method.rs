@@ -166,7 +166,7 @@ pub(super) unsafe fn iterator_from_method(value: f64, method: IteratorMethod) ->
     let receiver = scope.root_nanbox_f64(value);
     let method = read_method(&receiver, method);
     // The single explicit-this dispatcher validates Call and roots only when
-    // binding needs allocation. No clone/rebind or callable probe is repeated.
+    // binding needs allocation. No callable probe is repeated.
     let iter = crate::closure::native_call_value_this(
         method,
         crate::closure::JsThis::from_f64(receiver.get_nanbox_f64()),

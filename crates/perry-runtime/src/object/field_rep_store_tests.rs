@@ -169,7 +169,9 @@ fn unloadable_body_stays_any_on_runtime_key_add() {
 }
 
 #[test]
-fn rebindable_this_closure_stays_any_on_runtime_key_add() {
+fn this_capturing_closure_mints_constfn_on_runtime_key_add() {
+    // #12209: no call rebinds a captured `this`, so a `this`-capturing
+    // closure runs its own body with its own captures like any other.
     let _lock = crate::gc::global_side_table_test_lock();
     unsafe {
         let info =
@@ -178,12 +180,11 @@ fn rebindable_this_closure_stays_any_on_runtime_key_add() {
         let obj = crate::object::js_object_alloc(0, 4);
         crate::object::js_object_set_field_by_name(
             obj,
-            key("rebindable_method"),
+            key("this_capturing_method"),
             crate::value::js_nanbox_pointer(closure as i64),
         );
         let d = shape_descriptor_for_word(object_shape_stamp(obj)).expect("keyed shape");
-        assert_eq!(d.special_constfn_mask, 0);
-        assert_eq!(slot_rep(d.rep, 0), REP_ANY);
+        assert_eq!(d.special_constfn_mask, 1, "runtime key-add minted ConstFn");
     }
 }
 
