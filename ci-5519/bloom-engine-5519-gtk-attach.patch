@@ -1,0 +1,1415 @@
+From 71f5a13d7556d7f58fc6d34c463b05721c69bd0b Mon Sep 17 00:00:00 2001
+From: Ralic Lo <raliclo@gmail.com>
+Date: Sat, 12 Dec 2026 07:52:52 +0800
+Subject: [PATCH] feat(linux): bloom_attach_native renders into a Perry UI GTK4
+ BloomView (PerryTS/perry#5519)
+
+The handle is the BloomView's GtkWidget*. GTK4 widgets share their
+toplevel's GdkSurface, so the engine creates its own native child over the
+widget's allocation and renders into it through attach_engine:
+
+- X11: a child Window of the toplevel's XID on GDK's Display*, selecting no
+  input so events reach GTK. It has its own depth-24 TrueColor visual: GDK
+  gives the toplevel a depth-32 ARGB visual, which some Vulkan drivers
+  (lavapipe on Ubuntu 22.04) do not present to.
+- Wayland: a desync wl_subsurface of the toplevel's wl_surface with an empty
+  input region; buffer scale follows the widget. wl_subcompositor is bound
+  on a private event queue. A position change commits the parent surface,
+  since the position is parent state and GTK does not commit on its own.
+
+Only Vulkan is requested: attach_engine's instance has no display handle,
+so wgpu's GL backend cannot present to GTK's surface, and on X11 with
+GTK 4.6 instantiating it aborts the process inside wgpu.
+
+GTK, GDK, GObject and libwayland-client are resolved with dlsym: no new
+crate, link flag or CI package, and a process without GTK gets 0.0.
+
+bloom_begin_drawing follows the widget's geometry every frame (move:
+reposition the child; resize or scale change: window_resized). Input comes
+from GTK controllers on the widget; key codes use the keycode's unmodified
+keyval, matching the windowed path's XLookupKeysym(.., 0).
+
+While attached the windowed x11_impl path (events, cursor, fullscreen,
+title, icon, relative mouse) is skipped; poll_events also returns on a null
+DISPLAY. On unrealize the wgpu surface and then the child are torn down
+inside the signal, while the parent surface still exists, and should_close
+is set; afterwards bloom_end_drawing renders nothing, since an attached
+engine has no headless target.
+
+Unit tests cover the pure helpers (geometry diff, physical and attach sizes,
+button and key mapping, typed-character filter); a Linux-only test checks
+the windowed entry points are no-ops without a display (libX11 is linked
+into the test binary for it).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01CUQanVsnitcrmYLAWWPc3p
+---
+ native/linux/src/gtk_host.rs | 1046 ++++++++++++++++++++++++++++++++++
+ native/linux/src/lib.rs      |  226 +++++++-
+ 2 files changed, 1254 insertions(+), 18 deletions(-)
+ create mode 100644 native/linux/src/gtk_host.rs
+
+diff --git a/native/linux/src/gtk_host.rs b/native/linux/src/gtk_host.rs
+new file mode 100644
+index 00000000..dcd0d22b
+--- /dev/null
++++ b/native/linux/src/gtk_host.rs
+@@ -0,0 +1,1046 @@
++//! Host-widget attach for Perry UI's GTK4 `BloomView` (PerryTS/perry#5519).
++//!
++//! `bloom_attach_native` receives a `GtkWidget*`. A GTK4 widget has no native
++//! surface of its own: every widget draws into its toplevel's `GdkSurface`.
++//! The engine therefore creates its own native child of that surface and keeps
++//! it over the widget's allocation:
++//!
++//! - X11: a child `Window` of the toplevel's XID. It selects no input, so
++//!   pointer and key events propagate to the toplevel and GTK delivers them.
++//! - Wayland: a `wl_subsurface` (desynchronized) of the toplevel's
++//!   `wl_surface`, with an empty input region for the same reason.
++//!
++//! GTK, GDK, GObject and libwayland-client are resolved with `dlsym` from the
++//! running process instead of being linked: a standalone Bloom game never
++//! loads GTK, and linking it would make libgtk-4 a dependency of every Linux
++//! build. When the symbols are absent `attach` fails and the caller returns
++//! 0.0, the documented attach-failure value.
++//!
++//! Input reaches the engine through GTK event controllers on the widget, so
++//! GTK keeps focus and keyboard routing. GDK keyvals are X11 keysyms, so the
++//! windowed path's `map_keycode` applies unchanged.
++//!
++//! The child is not clipped by GTK ancestors (a scrolled or partly hidden
++//! BloomView still shows its full rectangle), and Wayland fractional scales
++//! render at the next integer scale.
++
++use std::ffi::{c_char, c_int, c_ulong, c_void, CStr};
++use std::ptr::{null, null_mut};
++
++type Ptr = *mut c_void;
++type GCallback = unsafe extern "C" fn();
++
++/// Integer device scale, logical geometry relative to the toplevel surface.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Rect {
++    pub x: i32,
++    pub y: i32,
++    pub w: i32,
++    pub h: i32,
++    pub scale: i32,
++}
++
++impl Rect {
++    pub fn physical(&self) -> (u32, u32) {
++        (
++            (self.w.max(1) * self.scale.max(1)) as u32,
++            (self.h.max(1) * self.scale.max(1)) as u32,
++        )
++    }
++}
++
++/// What changed between two geometry samples; drives the per-frame sync.
++#[derive(Debug, PartialEq, Eq)]
++pub struct RectChange {
++    pub moved: bool,
++    pub resized: bool,
++}
++
++pub fn diff(old: Rect, new: Rect) -> RectChange {
++    RectChange {
++        moved: (old.x, old.y) != (new.x, new.y),
++        resized: (old.w, old.h, old.scale) != (new.w, new.h, new.scale),
++    }
++}
++
++/// Bloom mouse-button index for a GDK button number (1 left, 2 middle,
++/// 3 right), matching the windowed X11 path.
++pub fn map_button(gdk_button: u32) -> Option<usize> {
++    match gdk_button {
++        1 => Some(0),
++        3 => Some(1),
++        2 => Some(2),
++        _ => None,
++    }
++}
++
++/// Engine sizes `(logical_w, logical_h, physical_w, physical_h)` at attach.
++/// The widget's allocation wins; the caller's `width`/`height` (logical)
++/// apply only while GTK reports no width yet.
++pub fn attach_size(rect: Rect, width: f64, height: f64) -> (u32, u32, u32, u32) {
++    let sized = if rect.w > 1 || width < 1.0 {
++        rect
++    } else {
++        Rect {
++            w: width as i32,
++            h: height as i32,
++            ..rect
++        }
++    };
++    let (phys_w, phys_h) = sized.physical();
++    (sized.w.max(1) as u32, sized.h.max(1) as u32, phys_w, phys_h)
++}
++
++/// Bloom key code for a GTK key event. `keyval` includes the modifiers
++/// (Shift+1 is `exclam`, Shift+Tab is `ISO_Left_Tab`); `base` is the
++/// keycode's keyval with no modifiers, which is what the windowed path's
++/// `XLookupKeysym(event, 0)` reports.
++pub fn bloom_key(map: fn(u32) -> usize, keyval: u32, base: Option<u32>) -> usize {
++    base.map(map)
++        .filter(|&k| k > 0)
++        .unwrap_or_else(|| map(keyval))
++}
++
++/// Whether a key's code point goes to the engine's text input: printable
++/// characters plus backspace, tab and return, as in the windowed path.
++pub fn is_typed_char(cp: u32) -> bool {
++    cp >= 32 || cp == 8 || cp == 13 || cp == 9
++}
++
++unsafe fn sym<T: Copy>(name: &CStr) -> Option<T> {
++    debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<Ptr>());
++    let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
++    if p.is_null() {
++        None
++    } else {
++        Some(std::mem::transmute_copy::<Ptr, T>(&p))
++    }
++}
++
++macro_rules! load {
++    ($name:literal) => {
++        sym(unsafe { CStr::from_bytes_with_nul_unchecked(concat!($name, "\0").as_bytes()) })
++    };
++}
++
++struct Gtk {
++    widget_get_native: unsafe extern "C" fn(Ptr) -> Ptr,
++    widget_get_mapped: unsafe extern "C" fn(Ptr) -> c_int,
++    widget_translate_coordinates:
++        unsafe extern "C" fn(Ptr, Ptr, f64, f64, *mut f64, *mut f64) -> c_int,
++    widget_get_width: unsafe extern "C" fn(Ptr) -> c_int,
++    widget_get_height: unsafe extern "C" fn(Ptr) -> c_int,
++    widget_get_scale_factor: unsafe extern "C" fn(Ptr) -> c_int,
++    widget_queue_draw: unsafe extern "C" fn(Ptr),
++    widget_grab_focus: unsafe extern "C" fn(Ptr) -> c_int,
++    widget_add_controller: unsafe extern "C" fn(Ptr, Ptr),
++    native_get_surface: unsafe extern "C" fn(Ptr) -> Ptr,
++    native_get_surface_transform: unsafe extern "C" fn(Ptr, *mut f64, *mut f64),
++    surface_get_display: unsafe extern "C" fn(Ptr) -> Ptr,
++    event_controller_key_new: unsafe extern "C" fn() -> Ptr,
++    event_controller_motion_new: unsafe extern "C" fn() -> Ptr,
++    event_controller_scroll_new: unsafe extern "C" fn(u32) -> Ptr,
++    gesture_click_new: unsafe extern "C" fn() -> Ptr,
++    gesture_single_set_button: unsafe extern "C" fn(Ptr, u32),
++    gesture_single_get_current_button: unsafe extern "C" fn(Ptr) -> u32,
++    keyval_to_unicode: unsafe extern "C" fn(u32) -> u32,
++    widget_get_display: unsafe extern "C" fn(Ptr) -> Ptr,
++    display_translate_key: unsafe extern "C" fn(
++        Ptr,
++        u32,
++        u32,
++        c_int,
++        *mut u32,
++        *mut c_int,
++        *mut c_int,
++        *mut u32,
++    ) -> c_int,
++    event_controller_key_get_group: unsafe extern "C" fn(Ptr) -> u32,
++    type_check_instance_is_a: unsafe extern "C" fn(Ptr, usize) -> c_int,
++    signal_connect_data:
++        unsafe extern "C" fn(Ptr, *const c_char, GCallback, Ptr, Ptr, u32) -> c_ulong,
++    signal_handler_disconnect: unsafe extern "C" fn(Ptr, c_ulong),
++    object_ref: unsafe extern "C" fn(Ptr) -> Ptr,
++    object_unref: unsafe extern "C" fn(Ptr),
++}
++
++impl Gtk {
++    unsafe fn load() -> Option<Self> {
++        Some(Self {
++            widget_get_native: load!("gtk_widget_get_native")?,
++            widget_get_mapped: load!("gtk_widget_get_mapped")?,
++            widget_translate_coordinates: load!("gtk_widget_translate_coordinates")?,
++            widget_get_width: load!("gtk_widget_get_width")?,
++            widget_get_height: load!("gtk_widget_get_height")?,
++            widget_get_scale_factor: load!("gtk_widget_get_scale_factor")?,
++            widget_queue_draw: load!("gtk_widget_queue_draw")?,
++            widget_grab_focus: load!("gtk_widget_grab_focus")?,
++            widget_add_controller: load!("gtk_widget_add_controller")?,
++            native_get_surface: load!("gtk_native_get_surface")?,
++            native_get_surface_transform: load!("gtk_native_get_surface_transform")?,
++            surface_get_display: load!("gdk_surface_get_display")?,
++            event_controller_key_new: load!("gtk_event_controller_key_new")?,
++            event_controller_motion_new: load!("gtk_event_controller_motion_new")?,
++            event_controller_scroll_new: load!("gtk_event_controller_scroll_new")?,
++            gesture_click_new: load!("gtk_gesture_click_new")?,
++            gesture_single_set_button: load!("gtk_gesture_single_set_button")?,
++            gesture_single_get_current_button: load!("gtk_gesture_single_get_current_button")?,
++            keyval_to_unicode: load!("gdk_keyval_to_unicode")?,
++            widget_get_display: load!("gtk_widget_get_display")?,
++            display_translate_key: load!("gdk_display_translate_key")?,
++            event_controller_key_get_group: load!("gtk_event_controller_key_get_group")?,
++            type_check_instance_is_a: load!("g_type_check_instance_is_a")?,
++            signal_connect_data: load!("g_signal_connect_data")?,
++            signal_handler_disconnect: load!("g_signal_handler_disconnect")?,
++            object_ref: load!("g_object_ref")?,
++            object_unref: load!("g_object_unref")?,
++        })
++    }
++
++    /// True when `instance` is of the GType returned by the getter `type_fn`
++    /// (absent when GTK was built without that backend).
++    unsafe fn is_a(&self, instance: Ptr, type_fn: Option<unsafe extern "C" fn() -> usize>) -> bool {
++        match type_fn {
++            Some(f) => (self.type_check_instance_is_a)(instance, f()) != 0,
++            None => false,
++        }
++    }
++
++    unsafe fn connect(&self, instance: Ptr, signal: &CStr, cb: GCallback, data: Ptr) -> c_ulong {
++        (self.signal_connect_data)(instance, signal.as_ptr(), cb, data, null_mut(), 0)
++    }
++
++    /// The keyval `keycode` produces with no modifiers, in the layout group
++    /// of the key event `controller` is handling.
++    unsafe fn base_keyval(&self, widget: Ptr, controller: Ptr, keycode: u32) -> Option<u32> {
++        let group = (self.event_controller_key_get_group)(controller) as c_int;
++        let mut keyval = 0u32;
++        let ok = (self.display_translate_key)(
++            (self.widget_get_display)(widget),
++            keycode,
++            0,
++            group,
++            &mut keyval,
++            null_mut(),
++            null_mut(),
++            null_mut(),
++        );
++        (ok != 0).then_some(keyval)
++    }
++
++    unsafe fn rect(&self, widget: Ptr) -> Option<Rect> {
++        if (self.widget_get_mapped)(widget) == 0 {
++            return None;
++        }
++        let native = (self.widget_get_native)(widget);
++        if native.is_null() {
++            return None;
++        }
++        let (mut x, mut y) = (0.0, 0.0);
++        if (self.widget_translate_coordinates)(widget, native, 0.0, 0.0, &mut x, &mut y) == 0 {
++            return None;
++        }
++        // Widget coordinates are relative to the native's origin, which sits
++        // inside the surface by the client-side-decoration shadow offset.
++        let (mut tx, mut ty) = (0.0, 0.0);
++        (self.native_get_surface_transform)(native, &mut tx, &mut ty);
++        Some(Rect {
++            x: (x + tx).round() as i32,
++            y: (y + ty).round() as i32,
++            w: (self.widget_get_width)(widget).max(1),
++            h: (self.widget_get_height)(widget).max(1),
++            scale: (self.widget_get_scale_factor)(widget).max(1),
++        })
++    }
++}
++
++// --- Wayland (libwayland-client C ABI) --------------------------------------
++
++const WL_MARSHAL_FLAG_DESTROY: u32 = 1;
++// Request opcodes from wayland.xml.
++const WL_DISPLAY_GET_REGISTRY: u32 = 1;
++const WL_REGISTRY_BIND: u32 = 0;
++const WL_COMPOSITOR_CREATE_SURFACE: u32 = 0;
++const WL_COMPOSITOR_CREATE_REGION: u32 = 1;
++const WL_REGION_DESTROY: u32 = 0;
++const WL_SURFACE_DESTROY: u32 = 0;
++const WL_SURFACE_SET_INPUT_REGION: u32 = 5;
++const WL_SURFACE_COMMIT: u32 = 6;
++const WL_SURFACE_SET_BUFFER_SCALE: u32 = 8;
++const WL_SUBCOMPOSITOR_DESTROY: u32 = 0;
++const WL_SUBCOMPOSITOR_GET_SUBSURFACE: u32 = 1;
++const WL_SUBSURFACE_DESTROY: u32 = 0;
++const WL_SUBSURFACE_SET_POSITION: u32 = 1;
++const WL_SUBSURFACE_SET_DESYNC: u32 = 5;
++
++type MarshalFlags = unsafe extern "C" fn(Ptr, u32, *const c_void, u32, u32, ...) -> Ptr;
++
++struct Wl {
++    marshal_flags: MarshalFlags,
++    add_listener: unsafe extern "C" fn(Ptr, *const c_void, Ptr) -> c_int,
++    get_version: unsafe extern "C" fn(Ptr) -> u32,
++    proxy_destroy: unsafe extern "C" fn(Ptr),
++    create_wrapper: unsafe extern "C" fn(Ptr) -> Ptr,
++    wrapper_destroy: unsafe extern "C" fn(Ptr),
++    set_queue: unsafe extern "C" fn(Ptr, Ptr),
++    create_queue: unsafe extern "C" fn(Ptr) -> Ptr,
++    roundtrip_queue: unsafe extern "C" fn(Ptr, Ptr) -> c_int,
++    queue_destroy: unsafe extern "C" fn(Ptr),
++    display_flush: unsafe extern "C" fn(Ptr) -> c_int,
++    registry_interface: *const c_void,
++    subcompositor_interface: *const c_void,
++    subsurface_interface: *const c_void,
++    surface_interface: *const c_void,
++    region_interface: *const c_void,
++}
++
++impl Wl {
++    unsafe fn load() -> Option<Self> {
++        Some(Self {
++            marshal_flags: load!("wl_proxy_marshal_flags")?,
++            add_listener: load!("wl_proxy_add_listener")?,
++            get_version: load!("wl_proxy_get_version")?,
++            proxy_destroy: load!("wl_proxy_destroy")?,
++            create_wrapper: load!("wl_proxy_create_wrapper")?,
++            wrapper_destroy: load!("wl_proxy_wrapper_destroy")?,
++            set_queue: load!("wl_proxy_set_queue")?,
++            create_queue: load!("wl_display_create_queue")?,
++            roundtrip_queue: load!("wl_display_roundtrip_queue")?,
++            queue_destroy: load!("wl_event_queue_destroy")?,
++            display_flush: load!("wl_display_flush")?,
++            registry_interface: load!("wl_registry_interface")?,
++            subcompositor_interface: load!("wl_subcompositor_interface")?,
++            subsurface_interface: load!("wl_subsurface_interface")?,
++            surface_interface: load!("wl_surface_interface")?,
++            region_interface: load!("wl_region_interface")?,
++        })
++    }
++
++    /// `wl_interface.name`, the struct's first field.
++    unsafe fn interface_name(iface: *const c_void) -> *const c_char {
++        *(iface as *const *const c_char)
++    }
++}
++
++#[repr(C)]
++struct RegistryListener {
++    global: unsafe extern "C" fn(Ptr, Ptr, u32, *const c_char, u32),
++    global_remove: unsafe extern "C" fn(Ptr, Ptr, u32),
++}
++
++unsafe extern "C" fn registry_global(
++    data: Ptr,
++    _reg: Ptr,
++    name: u32,
++    iface: *const c_char,
++    _v: u32,
++) {
++    if !iface.is_null() && CStr::from_ptr(iface).to_bytes() == b"wl_subcompositor" {
++        *(data as *mut u32) = name;
++    }
++}
++
++unsafe extern "C" fn registry_global_remove(_data: Ptr, _reg: Ptr, _name: u32) {}
++
++static REGISTRY_LISTENER: RegistryListener = RegistryListener {
++    global: registry_global,
++    global_remove: registry_global_remove,
++};
++
++struct WaylandChild {
++    wl: Wl,
++    display: Ptr,
++    queue: Ptr,
++    subcompositor: Ptr,
++    /// GTK's toplevel `wl_surface`.
++    parent: Ptr,
++    surface: Ptr,
++    subsurface: Ptr,
++}
++
++impl WaylandChild {
++    unsafe fn create(
++        display: Ptr,
++        compositor: Ptr,
++        parent: Ptr,
++        rect: Rect,
++    ) -> Result<Self, String> {
++        let wl = Wl::load().ok_or("libwayland-client symbols not found")?;
++        // A private queue keeps the registry round-trip from dispatching
++        // GTK's pending events on this stack.
++        let queue = (wl.create_queue)(display);
++        let wrapper = (wl.create_wrapper)(display);
++        (wl.set_queue)(wrapper, queue);
++        let registry = (wl.marshal_flags)(
++            wrapper,
++            WL_DISPLAY_GET_REGISTRY,
++            wl.registry_interface,
++            (wl.get_version)(wrapper),
++            0,
++            null_mut::<c_void>(),
++        );
++        (wl.wrapper_destroy)(wrapper);
++        let mut name: u32 = 0;
++        (wl.add_listener)(
++            registry,
++            &REGISTRY_LISTENER as *const RegistryListener as *const c_void,
++            &mut name as *mut u32 as Ptr,
++        );
++        (wl.roundtrip_queue)(display, queue);
++        if name == 0 {
++            (wl.proxy_destroy)(registry);
++            (wl.queue_destroy)(queue);
++            return Err("compositor does not advertise wl_subcompositor".into());
++        }
++        let subcompositor = (wl.marshal_flags)(
++            registry,
++            WL_REGISTRY_BIND,
++            wl.subcompositor_interface,
++            1,
++            0,
++            name,
++            Wl::interface_name(wl.subcompositor_interface),
++            1u32,
++            null_mut::<c_void>(),
++        );
++        (wl.proxy_destroy)(registry);
++
++        let cver = (wl.get_version)(compositor);
++        let surface = (wl.marshal_flags)(
++            compositor,
++            WL_COMPOSITOR_CREATE_SURFACE,
++            wl.surface_interface,
++            cver,
++            0,
++            null_mut::<c_void>(),
++        );
++        let subsurface = (wl.marshal_flags)(
++            subcompositor,
++            WL_SUBCOMPOSITOR_GET_SUBSURFACE,
++            wl.subsurface_interface,
++            (wl.get_version)(subcompositor),
++            0,
++            null_mut::<c_void>(),
++            surface,
++            parent,
++        );
++        // Empty input region: pointer input falls through to GTK's surface.
++        let region = (wl.marshal_flags)(
++            compositor,
++            WL_COMPOSITOR_CREATE_REGION,
++            wl.region_interface,
++            cver,
++            0,
++            null_mut::<c_void>(),
++        );
++        (wl.marshal_flags)(
++            surface,
++            WL_SURFACE_SET_INPUT_REGION,
++            null(),
++            cver,
++            0,
++            region,
++        );
++        (wl.marshal_flags)(
++            region,
++            WL_REGION_DESTROY,
++            null(),
++            cver,
++            WL_MARSHAL_FLAG_DESTROY,
++        );
++        (wl.marshal_flags)(subsurface, WL_SUBSURFACE_SET_DESYNC, null(), 1, 0);
++        let child = Self {
++            wl,
++            display,
++            queue,
++            subcompositor,
++            parent,
++            surface,
++            subsurface,
++        };
++        child.place(rect, None);
++        Ok(child)
++    }
++
++    unsafe fn place(&self, rect: Rect, old: Option<Rect>) {
++        let wl = &self.wl;
++        (wl.marshal_flags)(
++            self.subsurface,
++            WL_SUBSURFACE_SET_POSITION,
++            null(),
++            1,
++            0,
++            rect.x,
++            rect.y,
++        );
++        let ver = (wl.get_version)(self.surface);
++        if ver >= 3 && old.map(|o| o.scale) != Some(rect.scale) {
++            (wl.marshal_flags)(
++                self.surface,
++                WL_SURFACE_SET_BUFFER_SCALE,
++                null(),
++                ver,
++                0,
++                rect.scale,
++            );
++            (wl.marshal_flags)(self.surface, WL_SURFACE_COMMIT, null(), ver, 0);
++        }
++        // The position is parent state: it applies on the parent's next
++        // commit. GTK commits only when its own content changes, which a
++        // relayout that already happened does not, so commit it here.
++        let pver = (wl.get_version)(self.parent);
++        (wl.marshal_flags)(self.parent, WL_SURFACE_COMMIT, null(), pver, 0);
++        (wl.display_flush)(self.display);
++    }
++
++    unsafe fn destroy(self) {
++        let wl = &self.wl;
++        let ver = (wl.get_version)(self.surface);
++        (wl.marshal_flags)(
++            self.subsurface,
++            WL_SUBSURFACE_DESTROY,
++            null(),
++            1,
++            WL_MARSHAL_FLAG_DESTROY,
++        );
++        (wl.marshal_flags)(
++            self.surface,
++            WL_SURFACE_DESTROY,
++            null(),
++            ver,
++            WL_MARSHAL_FLAG_DESTROY,
++        );
++        (wl.marshal_flags)(
++            self.subcompositor,
++            WL_SUBCOMPOSITOR_DESTROY,
++            null(),
++            1,
++            WL_MARSHAL_FLAG_DESTROY,
++        );
++        (wl.display_flush)(self.display);
++        (wl.queue_destroy)(self.queue);
++    }
++}
++
++// --- X11 ----------------------------------------------------------------------
++
++struct X11Child {
++    display: *mut x11::xlib::Display,
++    window: x11::xlib::Window,
++    /// Owned colormap for the child's visual; 0 when it uses the parent's.
++    colormap: x11::xlib::Colormap,
++}
++
++impl X11Child {
++    /// The child gets a depth-24 TrueColor visual of its own. GDK gives the
++    /// toplevel a 32-bit ARGB visual when the screen has one, and a child
++    /// inheriting it shows nothing with some Vulkan drivers (lavapipe on
++    /// Ubuntu 22.04); the swapchain is opaque anyway.
++    unsafe fn create(display: *mut x11::xlib::Display, parent: c_ulong, rect: Rect) -> Self {
++        use x11::xlib;
++        let s = rect.scale;
++        let screen = xlib::XDefaultScreen(display);
++        let mut info = std::mem::zeroed::<xlib::XVisualInfo>();
++        let have_visual =
++            xlib::XMatchVisualInfo(display, screen, 24, xlib::TrueColor, &mut info) != 0;
++        let mut attrs = std::mem::zeroed::<xlib::XSetWindowAttributes>();
++        // No background: X never clears the child to a colour between frames.
++        attrs.background_pixmap = 0;
++        attrs.border_pixel = 0;
++        let mut mask = xlib::CWBackPixmap | xlib::CWBorderPixel;
++        let (depth, visual, colormap) = if have_visual {
++            let cmap = xlib::XCreateColormap(display, parent, info.visual, xlib::AllocNone);
++            attrs.colormap = cmap;
++            mask |= xlib::CWColormap;
++            (24, info.visual, cmap)
++        } else {
++            (xlib::CopyFromParent, std::ptr::null_mut(), 0)
++        };
++        let window = xlib::XCreateWindow(
++            display,
++            parent,
++            rect.x * s,
++            rect.y * s,
++            (rect.w * s) as u32,
++            (rect.h * s) as u32,
++            0,
++            depth,
++            xlib::InputOutput as u32,
++            visual,
++            mask,
++            &mut attrs,
++        );
++        xlib::XMapWindow(display, window);
++        xlib::XFlush(display);
++        Self {
++            display,
++            window,
++            colormap,
++        }
++    }
++
++    unsafe fn place(&self, rect: Rect) {
++        let s = rect.scale;
++        x11::xlib::XMoveResizeWindow(
++            self.display,
++            self.window,
++            rect.x * s,
++            rect.y * s,
++            (rect.w * s) as u32,
++            (rect.h * s) as u32,
++        );
++        x11::xlib::XFlush(self.display);
++    }
++
++    unsafe fn destroy(self) {
++        x11::xlib::XDestroyWindow(self.display, self.window);
++        if self.colormap != 0 {
++            x11::xlib::XFreeColormap(self.display, self.colormap);
++        }
++        x11::xlib::XFlush(self.display);
++    }
++}
++
++enum Child {
++    X11(X11Child),
++    Wayland(WaylandChild),
++}
++
++/// The attached host widget and the native child the engine renders into.
++pub struct Host {
++    gtk: Gtk,
++    widget: Ptr,
++    child: Option<Child>,
++    rect: Rect,
++    handlers: Vec<(Ptr, c_ulong)>,
++    /// Boxed `Ctx` shared by the signal handlers; freed after they disconnect.
++    ctx: *mut Ctx,
++    /// Set from the widget's `unrealize`; the toplevel surface (and with it
++    /// the child) is about to go away.
++    unrealized: bool,
++    /// False until the first `sync`, i.e. until the child has presented a
++    /// frame. Weston drops a subsurface position set before that.
++    placed_after_first_frame: bool,
++}
++
++pub enum HostSync {
++    Unchanged,
++    Resized {
++        phys_w: u32,
++        phys_h: u32,
++        log_w: u32,
++        log_h: u32,
++    },
++    Detached,
++}
++
++impl Host {
++    /// Create the native child over `widget` and return the wgpu target for
++    /// it. Fails (without side effects) while the widget is not mapped, so
++    /// a host can retry on a later frame.
++    ///
++    /// # Safety
++    /// `widget` must be a live `GtkWidget*`, and this must run on the GTK
++    /// main thread.
++    pub unsafe fn attach(widget: Ptr) -> Result<(Box<Host>, wgpu::SurfaceTargetUnsafe), String> {
++        let gtk = Gtk::load().ok_or("GTK 4 is not loaded in this process")?;
++        let rect = gtk
++            .rect(widget)
++            .ok_or("BloomView widget is not mapped yet")?;
++        let native = (gtk.widget_get_native)(widget);
++        let surface = (gtk.native_get_surface)(native);
++        if surface.is_null() {
++            return Err("BloomView has no GdkSurface".into());
++        }
++        let display = (gtk.surface_get_display)(surface);
++
++        let (child, target) = if gtk.is_a(surface, load!("gdk_wayland_surface_get_type")) {
++            let get_wl_surface: unsafe extern "C" fn(Ptr) -> Ptr =
++                load!("gdk_wayland_surface_get_wl_surface").ok_or("gdk wayland symbols missing")?;
++            let get_wl_display: unsafe extern "C" fn(Ptr) -> Ptr =
++                load!("gdk_wayland_display_get_wl_display").ok_or("gdk wayland symbols missing")?;
++            let get_wl_compositor: unsafe extern "C" fn(Ptr) -> Ptr =
++                load!("gdk_wayland_display_get_wl_compositor")
++                    .ok_or("gdk wayland symbols missing")?;
++            let wl_display = get_wl_display(display);
++            let child = WaylandChild::create(
++                wl_display,
++                get_wl_compositor(display),
++                get_wl_surface(surface),
++                rect,
++            )?;
++            let target = wgpu::SurfaceTargetUnsafe::RawHandle {
++                raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Wayland(
++                    raw_window_handle::WaylandDisplayHandle::new(
++                        std::ptr::NonNull::new(wl_display).ok_or("null wl_display")?,
++                    ),
++                )),
++                raw_window_handle: raw_window_handle::RawWindowHandle::Wayland(
++                    raw_window_handle::WaylandWindowHandle::new(
++                        std::ptr::NonNull::new(child.surface).ok_or("null wl_surface")?,
++                    ),
++                ),
++            };
++            (Child::Wayland(child), target)
++        } else if gtk.is_a(surface, load!("gdk_x11_surface_get_type")) {
++            let get_xid: unsafe extern "C" fn(Ptr) -> c_ulong =
++                load!("gdk_x11_surface_get_xid").ok_or("gdk x11 symbols missing")?;
++            let get_xdisplay: unsafe extern "C" fn(Ptr) -> *mut x11::xlib::Display =
++                load!("gdk_x11_display_get_xdisplay").ok_or("gdk x11 symbols missing")?;
++            let xdisplay = get_xdisplay(display);
++            let child = X11Child::create(xdisplay, get_xid(surface), rect);
++            let screen = x11::xlib::XDefaultScreen(xdisplay);
++            let target = wgpu::SurfaceTargetUnsafe::RawHandle {
++                raw_display_handle: Some(raw_window_handle::RawDisplayHandle::Xlib(
++                    raw_window_handle::XlibDisplayHandle::new(
++                        std::ptr::NonNull::new(xdisplay as Ptr),
++                        screen,
++                    ),
++                )),
++                raw_window_handle: raw_window_handle::RawWindowHandle::Xlib(
++                    raw_window_handle::XlibWindowHandle::new(child.window),
++                ),
++            };
++            (Child::X11(child), target)
++        } else {
++            return Err("unsupported GDK backend (neither Wayland nor X11)".into());
++        };
++
++        (gtk.object_ref)(widget);
++        let host = Box::new(Host {
++            gtk,
++            widget,
++            child: Some(child),
++            rect,
++            handlers: Vec::new(),
++            ctx: null_mut(),
++            unrealized: false,
++            placed_after_first_frame: false,
++        });
++        (host.gtk.widget_queue_draw)(widget);
++        Ok((host, target))
++    }
++
++    pub fn rect(&self) -> Rect {
++        self.rect
++    }
++
++    /// Follow the widget's allocation. Called once per frame, before the
++    /// engine renders.
++    pub unsafe fn sync(&mut self) -> HostSync {
++        if self.unrealized || self.child.is_none() {
++            return HostSync::Detached;
++        }
++        let Some(rect) = self.gtk.rect(self.widget) else {
++            // Unmapped (e.g. a hidden notebook page): keep the child where it
++            // is; GTK hides the toplevel or the page covers it.
++            return HostSync::Unchanged;
++        };
++        let change = diff(self.rect, rect);
++        let first = !self.placed_after_first_frame;
++        self.placed_after_first_frame = true;
++        if !change.moved && !change.resized && !first {
++            return HostSync::Unchanged;
++        }
++        let old = self.rect;
++        self.rect = rect;
++        match self.child.as_ref() {
++            Some(Child::X11(c)) => c.place(rect),
++            Some(Child::Wayland(c)) => c.place(rect, Some(old)),
++            None => {}
++        }
++        if !change.resized {
++            return HostSync::Unchanged;
++        }
++        let (phys_w, phys_h) = rect.physical();
++        HostSync::Resized {
++            phys_w,
++            phys_h,
++            log_w: rect.w as u32,
++            log_h: rect.h as u32,
++        }
++    }
++
++    /// Destroy the native child. The engine must drop its wgpu surface first.
++    pub unsafe fn destroy_child(&mut self) {
++        match self.child.take() {
++            Some(Child::X11(c)) => c.destroy(),
++            Some(Child::Wayland(c)) => c.destroy(),
++            None => {}
++        }
++    }
++
++    /// Route the widget's key, pointer, button and scroll events into
++    /// `input`, and watch for `unrealize`. `self` must stay at a fixed
++    /// address (it is boxed) for as long as the handlers are connected.
++    pub unsafe fn install_input(&mut self, sink: &'static dyn InputSink) {
++        self.ctx = Box::into_raw(Box::new(Ctx {
++            host: self as *mut Host,
++            sink,
++        }));
++        let ctx = self.ctx as Ptr;
++        let mut handlers = Vec::new();
++        let g = &self.gtk;
++        let w = self.widget;
++
++        let key = (g.event_controller_key_new)();
++        handlers.push((
++            key,
++            g.connect(key, c"key-pressed", cb(on_key_pressed as *const ()), ctx),
++        ));
++        handlers.push((
++            key,
++            g.connect(key, c"key-released", cb(on_key_released as *const ()), ctx),
++        ));
++        (g.widget_add_controller)(w, key);
++
++        let motion = (g.event_controller_motion_new)();
++        handlers.push((
++            motion,
++            g.connect(motion, c"motion", cb(on_motion as *const ()), ctx),
++        ));
++        (g.widget_add_controller)(w, motion);
++
++        let click = (g.gesture_click_new)();
++        (g.gesture_single_set_button)(click, 0); // every button
++        handlers.push((
++            click,
++            g.connect(click, c"pressed", cb(on_pressed as *const ()), ctx),
++        ));
++        handlers.push((
++            click,
++            g.connect(click, c"released", cb(on_released as *const ()), ctx),
++        ));
++        (g.widget_add_controller)(w, click);
++
++        // GTK_EVENT_CONTROLLER_SCROLL_VERTICAL
++        let scroll = (g.event_controller_scroll_new)(1);
++        handlers.push((
++            scroll,
++            g.connect(scroll, c"scroll", cb(on_scroll as *const ()), ctx),
++        ));
++        (g.widget_add_controller)(w, scroll);
++
++        handlers.push((
++            w,
++            g.connect(w, c"unrealize", cb(on_unrealize as *const ()), ctx),
++        ));
++        self.handlers = handlers;
++    }
++}
++
++impl Drop for Host {
++    fn drop(&mut self) {
++        unsafe {
++            for (instance, id) in self.handlers.drain(..) {
++                (self.gtk.signal_handler_disconnect)(instance, id);
++            }
++            if !self.ctx.is_null() {
++                drop(Box::from_raw(self.ctx));
++            }
++            self.destroy_child();
++            (self.gtk.object_unref)(self.widget);
++        }
++    }
++}
++
++/// Where GTK input lands; implemented by the platform crate over
++/// `EngineState::input`.
++pub trait InputSink: Sync {
++    /// The widget is unrealizing: its toplevel surface still exists for the
++    /// duration of this call and is destroyed right after. The implementation
++    /// drops the wgpu surface and then the `Host` (which destroys the child),
++    /// so an X11 child is never destroyed after its parent window.
++    fn host_lost(&self);
++    fn key(&self, bloom_key: usize, down: bool);
++    fn char(&self, codepoint: u32);
++    fn mouse_move(&self, x: f64, y: f64);
++    fn mouse_button(&self, button: usize, down: bool);
++    fn wheel(&self, delta: f64);
++}
++
++struct Ctx {
++    host: *mut Host,
++    sink: &'static dyn InputSink,
++}
++
++unsafe fn cb(f: *const ()) -> GCallback {
++    std::mem::transmute::<*const (), GCallback>(f)
++}
++
++unsafe extern "C" fn on_key_pressed(
++    controller: Ptr,
++    keyval: u32,
++    keycode: u32,
++    _state: u32,
++    data: Ptr,
++) -> c_int {
++    let ctx = &*(data as *const Ctx);
++    let host = &*ctx.host;
++    let base = host.gtk.base_keyval(host.widget, controller, keycode);
++    let key = bloom_key(super::map_keycode, keyval, base);
++    if key > 0 {
++        ctx.sink.key(key, true);
++    }
++    let cp = (host.gtk.keyval_to_unicode)(keyval);
++    let typed = is_typed_char(cp);
++    if typed {
++        ctx.sink.char(cp);
++    }
++    (key > 0 || typed) as c_int
++}
++
++unsafe extern "C" fn on_key_released(
++    controller: Ptr,
++    keyval: u32,
++    keycode: u32,
++    _state: u32,
++    data: Ptr,
++) {
++    let ctx = &*(data as *const Ctx);
++    let host = &*ctx.host;
++    let base = host.gtk.base_keyval(host.widget, controller, keycode);
++    let key = bloom_key(super::map_keycode, keyval, base);
++    if key > 0 {
++        ctx.sink.key(key, false);
++    }
++}
++
++unsafe extern "C" fn on_motion(_c: Ptr, x: f64, y: f64, data: Ptr) {
++    (*(data as *const Ctx)).sink.mouse_move(x, y);
++}
++
++unsafe extern "C" fn on_pressed(gesture: Ptr, _n: c_int, x: f64, y: f64, data: Ptr) {
++    let ctx = &*(data as *const Ctx);
++    let host = &*ctx.host;
++    (host.gtk.widget_grab_focus)(host.widget);
++    ctx.sink.mouse_move(x, y);
++    if let Some(b) = map_button((host.gtk.gesture_single_get_current_button)(gesture)) {
++        ctx.sink.mouse_button(b, true);
++    }
++}
++
++unsafe extern "C" fn on_released(gesture: Ptr, _n: c_int, x: f64, y: f64, data: Ptr) {
++    let ctx = &*(data as *const Ctx);
++    let host = &*ctx.host;
++    ctx.sink.mouse_move(x, y);
++    if let Some(b) = map_button((host.gtk.gesture_single_get_current_button)(gesture)) {
++        ctx.sink.mouse_button(b, false);
++    }
++}
++
++unsafe extern "C" fn on_scroll(_c: Ptr, _dx: f64, dy: f64, data: Ptr) -> c_int {
++    // GTK: positive dy scrolls down; Bloom: positive wheel is up.
++    (*(data as *const Ctx)).sink.wheel(-dy);
++    1
++}
++
++unsafe extern "C" fn on_unrealize(_w: Ptr, data: Ptr) {
++    let ctx = &*(data as *const Ctx);
++    (*ctx.host).unrealized = true;
++    let sink = ctx.sink;
++    // Frees the `Host` and `ctx`; neither is touched after this.
++    sink.host_lost();
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn r(x: i32, y: i32, w: i32, h: i32, scale: i32) -> Rect {
++        Rect { x, y, w, h, scale }
++    }
++
++    #[test]
++    fn diff_separates_move_from_resize() {
++        let a = r(10, 20, 640, 480, 1);
++        assert_eq!(
++            diff(a, a),
++            RectChange {
++                moved: false,
++                resized: false
++            }
++        );
++        assert_eq!(
++            diff(a, r(11, 20, 640, 480, 1)),
++            RectChange {
++                moved: true,
++                resized: false
++            }
++        );
++        assert_eq!(
++            diff(a, r(10, 20, 641, 480, 1)),
++            RectChange {
++                moved: false,
++                resized: true
++            }
++        );
++        // A scale change reallocates the swapchain even at the same logical size.
++        assert_eq!(
++            diff(a, r(10, 20, 640, 480, 2)),
++            RectChange {
++                moved: false,
++                resized: true
++            }
++        );
++    }
++
++    #[test]
++    fn physical_size_scales_and_never_hits_zero() {
++        assert_eq!(r(0, 0, 640, 480, 2).physical(), (1280, 960));
++        assert_eq!(r(0, 0, 0, -5, 0).physical(), (1, 1));
++    }
++
++    #[test]
++    fn gdk_buttons_map_like_the_windowed_x11_path() {
++        assert_eq!(map_button(1), Some(0));
++        assert_eq!(map_button(3), Some(1));
++        assert_eq!(map_button(2), Some(2));
++        assert_eq!(map_button(8), None);
++    }
++
++    #[test]
++    fn attach_size_uses_the_allocation_when_gtk_reports_one() {
++        assert_eq!(
++            attach_size(r(0, 0, 800, 600, 2), 320.0, 240.0),
++            (800, 600, 1600, 1200)
++        );
++    }
++
++    #[test]
++    fn attach_size_fallback_keeps_physical_equal_to_logical_times_scale() {
++        // GTK reports no width yet: the caller's size is used for both.
++        assert_eq!(
++            attach_size(r(0, 0, 1, 1, 2), 320.0, 240.0),
++            (320, 240, 640, 480)
++        );
++        assert_eq!(attach_size(r(0, 0, 1, 1, 1), 0.0, 0.0), (1, 1, 1, 1));
++    }
++
++    #[test]
++    fn shifted_keys_map_like_the_windowed_path() {
++        let map = super::super::map_keycode;
++        // Shift+1: GTK's keyval is `exclam`, the key is still "1".
++        assert_eq!(map(0x21), 0);
++        assert_eq!(bloom_key(map, 0x21, Some(0x31)), 0x31);
++        // Shift+Tab: `ISO_Left_Tab` → Bloom TAB.
++        assert_eq!(bloom_key(map, 0xfe20, Some(0xff09)), 9);
++        // Shift+a and a are the same Bloom key.
++        assert_eq!(bloom_key(map, 0x41, Some(0x61)), 65);
++        // No base keyval (translation failed): the event keyval is used.
++        assert_eq!(bloom_key(map, 0xff0d, None), 265);
++        // A base keyval Bloom does not map falls back to the event keyval.
++        assert_eq!(bloom_key(map, 0x41, Some(0xfe03)), 65);
++    }
++
++    #[test]
++    fn typed_chars_match_the_windowed_filter() {
++        assert!(is_typed_char('a' as u32));
++        assert!(is_typed_char('!' as u32));
++        assert!(is_typed_char(0x4e2d)); // 中
++        assert!(is_typed_char(8) && is_typed_char(9) && is_typed_char(13));
++        // gdk_keyval_to_unicode returns 0 for arrows and modifiers.
++        assert!(!is_typed_char(0));
++        assert!(!is_typed_char(0x1b)); // Escape
++    }
++}
+diff --git a/native/linux/src/lib.rs b/native/linux/src/lib.rs
+index bf91063e..25b061f6 100644
+--- a/native/linux/src/lib.rs
++++ b/native/linux/src/lib.rs
+@@ -9,6 +9,79 @@ use std::sync::OnceLock;
+ static mut ENGINE: OnceLock<EngineState> = OnceLock::new();
+ static mut GAMEPAD_FD: RawFd = -1;
+ 
++#[cfg(target_os = "linux")]
++mod gtk_host;
++
++/// Set while the engine renders into a Perry UI GTK4 `BloomView`
++/// (`bloom_attach_native`). GTK owns the X11/Wayland connection and the event
++/// loop then, so the windowed path's `x11_impl` (whose display is null) must
++/// not run.
++#[cfg(target_os = "linux")]
++static mut GTK_HOST: Option<Box<gtk_host::Host>> = None;
++
++#[cfg(target_os = "linux")]
++struct EngineInput;
++
++#[cfg(target_os = "linux")]
++impl gtk_host::InputSink for EngineInput {
++    fn host_lost(&self) {
++        detach_gtk_host();
++        engine().should_close = true;
++    }
++    fn key(&self, bloom_key: usize, down: bool) {
++        if down {
++            engine().input.set_key_down(bloom_key);
++        } else {
++            engine().input.set_key_up(bloom_key);
++        }
++    }
++    fn char(&self, codepoint: u32) {
++        engine().input.push_char(codepoint);
++    }
++    fn mouse_move(&self, x: f64, y: f64) {
++        engine().input.set_mouse_position(x, y);
++    }
++    fn mouse_button(&self, button: usize, down: bool) {
++        if down {
++            engine().input.set_mouse_button_down(button);
++        } else {
++            engine().input.set_mouse_button_up(button);
++        }
++    }
++    fn wheel(&self, delta: f64) {
++        engine().input.accumulate_mouse_wheel(delta);
++    }
++}
++
++#[cfg(target_os = "linux")]
++static ENGINE_INPUT: EngineInput = EngineInput;
++
++/// Set once an attached GTK host is gone. The wgpu surface is dropped then,
++/// and a frame rendered without one takes the headless path, which an
++/// attached engine has no target for, so `bloom_end_drawing` renders nothing.
++#[cfg(target_os = "linux")]
++static GTK_HOST_LOST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++
++/// Drop the wgpu surface, then the native child it presents to.
++#[cfg(target_os = "linux")]
++fn detach_gtk_host() {
++    unsafe {
++        let host = (*std::ptr::addr_of_mut!(GTK_HOST)).take();
++        if host.is_some() {
++            if let Some(eng) = (*std::ptr::addr_of_mut!(ENGINE)).get_mut() {
++                eng.renderer.surface = None;
++            }
++            GTK_HOST_LOST.store(true, std::sync::atomic::Ordering::Relaxed);
++        }
++        drop(host);
++    }
++}
++
++#[cfg(target_os = "linux")]
++fn gtk_host_attached() -> bool {
++    unsafe { (*std::ptr::addr_of!(GTK_HOST)).is_some() }
++}
++
+ fn engine() -> &'static mut EngineState {
+     unsafe { ENGINE.get_mut().expect("Engine not initialized") }
+ }
+@@ -467,6 +540,10 @@ mod x11_impl {
+ 
+     pub fn poll_events() {
+         unsafe {
++            // Null after a GTK attach: GTK owns the connection and the events.
++            if DISPLAY.is_null() {
++                return;
++            }
+             while x11::xlib::XPending(DISPLAY) > 0 {
+                 let mut event = std::mem::zeroed::<x11::xlib::XEvent>();
+                 x11::xlib::XNextEvent(DISPLAY, &mut event);
+@@ -724,21 +801,74 @@ pub extern "C" fn bloom_init_window(
+     panic!("bloom-linux can only run on Linux");
+ }
+ 
+-/// Attach the engine to a host-owned surface (PerryTS/perry#5519).
++/// Attach the engine to a Perry UI GTK4 `BloomView` (PerryTS/perry#5519).
++///
++/// `handle` is the view's `GtkWidget*` (`bloomViewGetNativeHandle`). The
++/// engine renders into a native child of the widget's toplevel surface that
++/// it keeps over the widget's allocation; see `gtk_host`. The widget's own
++/// size wins over `width`/`height`, which only matter if GTK reports none.
+ ///
+-/// Not yet wired on Linux: Perry UI's GTK4 `BloomView` hands out a
+-/// `GtkWidget*`, and turning that into a wgpu surface needs the widget
+-/// realized/mapped and its `GdkSurface` bridged to an X11 `Window` (or a
+-/// Wayland `wl_surface`) — the GTK4 dmabuf/`GtkGLArea` path the issue
+-/// calls out as the larger follow-up. Until that lands this returns 0.0
+-/// (failure) so hosts fall back to the windowed `bloom_init_window`
+-/// path. The symbol exists so the FFI surface is uniform across
+-/// platforms (the shared bring-up is `bloom_shared::attach::attach_engine`,
+-/// already used by the Apple/Android/Windows attach paths).
++/// Returns 1.0 on success and 0.0 on failure: a null handle, GTK not loaded,
++/// the widget not mapped yet (the host retries on a later frame), or wgpu
++/// bring-up failure. Must run on the GTK main thread. Idempotent once
++/// attached.
+ #[no_mangle]
+ pub extern "C" fn bloom_attach_native(handle: i64, width: f64, height: f64) -> f64 {
+-    let _ = (handle, width, height);
+-    0.0
++    #[cfg(target_os = "linux")]
++    {
++        if handle == 0 {
++            return 0.0;
++        }
++        if unsafe { (*std::ptr::addr_of!(ENGINE)).get() }.is_some() {
++            return 1.0;
++        }
++        let (mut host, target) = match unsafe { gtk_host::Host::attach(handle as *mut _) } {
++            Ok(v) => v,
++            Err(e) => {
++                eprintln!("bloom: attach_native: {e}");
++                return 0.0;
++            }
++        };
++        let (log_w, log_h, phys_w, phys_h) = gtk_host::attach_size(host.rect(), width, height);
++        let attached = unsafe {
++            bloom_shared::attach::attach_engine(
++                target,
++                bloom_shared::attach::AttachParams {
++                    // Vulkan only. `attach_engine` creates its instance
++                    // without a display handle, so wgpu's GL backend reports
++                    // GTK's X11/Wayland surface as incompatible and can never
++                    // be chosen. Instantiating it anyway aborts the process
++                    // on X11 with GTK 4.6: wgpu's EGL `create_surface`
++                    // unwraps an eglMakeCurrent `BadAccess` while GTK's own
++                    // GL context is current.
++                    backends: wgpu::Backends::VULKAN,
++                    logical_w: log_w,
++                    logical_h: log_h,
++                    physical_w: phys_w,
++                    physical_h: phys_h,
++                    format: bloom_shared::attach::FormatPreference::First,
++                },
++            )
++        };
++        match attached {
++            Ok(es) => unsafe {
++                let _ = (*std::ptr::addr_of!(ENGINE)).set(es);
++                host.install_input(&ENGINE_INPUT);
++                GTK_HOST = Some(host);
++            },
++            Err(e) => {
++                eprintln!("bloom: attach_native: {e}");
++                return 0.0; // dropping `host` removes the child
++            }
++        }
++        bloom_register_geisterhand_screenshot();
++        1.0
++    }
++    #[cfg(not(target_os = "linux"))]
++    {
++        let _ = (handle, width, height);
++        0.0
++    }
+ }
+ 
+ /// Resize the engine's surface (#70 parity; used by host-driven
+@@ -761,6 +891,8 @@ pub extern "C" fn bloom_close_window() {
+     // Request a clean exit — the game loop's next windowShouldClose() check
+     // reports true (mirrors the Windows implementation; was an empty stub).
+     engine().should_close = true;
++    #[cfg(target_os = "linux")]
++    detach_gtk_host();
+ }
+ 
+ #[no_mangle]
+@@ -834,7 +966,28 @@ fn poll_linux_gamepad() {
+ #[no_mangle]
+ pub extern "C" fn bloom_begin_drawing() {
+     #[cfg(target_os = "linux")]
+-    {
++    if gtk_host_attached() {
++        // GTK delivered this frame's input through the widget's controllers.
++        let sync = unsafe { (*std::ptr::addr_of_mut!(GTK_HOST)).as_mut().unwrap().sync() };
++        match sync {
++            gtk_host::HostSync::Unchanged => {}
++            gtk_host::HostSync::Resized {
++                phys_w,
++                phys_h,
++                log_w,
++                log_h,
++            } => {
++                engine()
++                    .renderer
++                    .window_resized(phys_w, phys_h, log_w, log_h);
++            }
++            gtk_host::HostSync::Detached => {
++                detach_gtk_host();
++                engine().should_close = true;
++            }
++        }
++        poll_linux_gamepad();
++    } else {
+         x11_impl::poll_events();
+         poll_linux_gamepad();
+         // Apply Q2 cursor shape — mirrors macOS NSCursor calls in its
+@@ -847,6 +1000,10 @@ pub extern "C" fn bloom_begin_drawing() {
+ 
+ #[no_mangle]
+ pub extern "C" fn bloom_end_drawing() {
++    #[cfg(target_os = "linux")]
++    if GTK_HOST_LOST.load(std::sync::atomic::Ordering::Relaxed) {
++        return;
++    }
+     // Pump geisterhand BEFORE end_frame. Mirrors macOS — the screenshot
+     // function re-renders inline using the captured VP + vertex buffers.
+     extern "C" {
+@@ -964,19 +1121,25 @@ fn alsa_audio_thread(mut renderer: Option<bloom_shared::audio::AudioRenderer>) {
+ #[no_mangle]
+ pub extern "C" fn bloom_toggle_fullscreen() {
+     #[cfg(target_os = "linux")]
+-    x11_impl::toggle_fullscreen();
++    if !gtk_host_attached() {
++        x11_impl::toggle_fullscreen();
++    }
+ }
+ #[no_mangle]
+ pub extern "C" fn bloom_set_window_title(title_ptr: *const u8) {
+     let title = str_from_header(title_ptr);
+     #[cfg(target_os = "linux")]
+-    x11_impl::set_window_title(title);
++    if !gtk_host_attached() {
++        x11_impl::set_window_title(title);
++    }
+ }
+ #[no_mangle]
+ pub extern "C" fn bloom_set_window_icon(path_ptr: *const u8) {
+     let path = str_from_header(path_ptr);
+     #[cfg(target_os = "linux")]
+-    x11_impl::set_window_icon(path);
++    if !gtk_host_attached() {
++        x11_impl::set_window_icon(path);
++    }
+ }
+ 
+ #[no_mangle]
+@@ -985,14 +1148,18 @@ pub extern "C" fn bloom_disable_cursor() {
+     input.cursor_disabled = true;
+     input.clear_mouse_delta();
+     #[cfg(target_os = "linux")]
+-    x11_impl::enter_relative_mode();
++    if !gtk_host_attached() {
++        x11_impl::enter_relative_mode();
++    }
+ }
+ 
+ #[no_mangle]
+ pub extern "C" fn bloom_enable_cursor() {
+     engine().input.cursor_disabled = false;
+     #[cfg(target_os = "linux")]
+-    x11_impl::leave_relative_mode();
++    if !gtk_host_attached() {
++        x11_impl::leave_relative_mode();
++    }
+ }
+ 
+ // E4: Clipboard (arboard, X11/Wayland-aware)
+@@ -1345,3 +1512,26 @@ fn bloom_jolt_ffi_physics() -> &'static mut bloom_shared::physics_jolt::JoltPhys
+ 
+ #[cfg(feature = "jolt")]
+ bloom_shared::define_physics_ffi!();
++
++#[cfg(all(test, target_os = "linux"))]
++mod attached_mode_tests {
++    use super::x11_impl;
++
++    // The staticlib leaves libX11 to the final link (Perry's pkgConfig); the
++    // test binary is that final link and references `x11_impl`.
++    #[link(name = "X11")]
++    extern "C" {}
++
++    /// After a GTK attach (or its detach) `DISPLAY` is null; every windowed
++    /// entry point `bloom_begin_drawing` and the window FFIs can still reach
++    /// must return without touching Xlib.
++    #[test]
++    fn windowed_x11_entry_points_are_noops_without_a_display() {
++        x11_impl::poll_events();
++        x11_impl::apply_cursor_shape(1);
++        x11_impl::set_window_title("attached");
++        x11_impl::toggle_fullscreen();
++        x11_impl::enter_relative_mode();
++        x11_impl::leave_relative_mode();
++    }
++}
+-- 
+2.56.1
+
