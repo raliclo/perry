@@ -61,6 +61,7 @@ function __padBigintArgs(fn, prefix, bigintArgs, caps = 0) {
 
 // NaN-box helpers
 function nanboxString(id) {
+  if (stringTable.length - __stringScanFrom >= __handleGcMin && !__handleGcQueued) __scheduleHandleGc();
   return u64ToF64((STRING_TAG << 48n) | BigInt(id));
 }
 function nanboxPointer(id) {
@@ -101,7 +102,87 @@ function allocHandle(obj) {
   if (reference) objectHandles.set(obj, id);
   else if (typeof obj === 'symbol') symbolHandles.set(obj, id);
   handleStore.set(id, obj);
+  if (handleStore.size >= __handleGcAt && !__handleGcQueued) __scheduleHandleGc();
   return id;
+}
+
+// Handle collection (#16588). A handle or string id is the only name WASM has for an
+// object or a string, so an entry may go only once no raw id can still name it.
+// Containers store JS values, not ids, and boxing a value again takes a fresh id, so the
+// holders of raw ids are:
+// the WASM globals, the frames of running WASM or JS (none at the start of a macrotask,
+// which is the only place a collection runs), suspended async bodies (whose f64 locals
+// are invisible, so none may be suspended), closure captures, the pending exception,
+// and ids handed to foreign code (pinned). Ids are never reused. String literals, whose
+// ids the module embeds as constants, are never dropped.
+let __handleGcMin = 8192;
+let __handleGcAt = __handleGcMin;
+let __handleGcQueued = false;
+let __asyncBodiesRunning = 0;
+let __wasmGlobalExports = null;
+const __closureRefs = new Set();
+const __pinnedHandles = new Set();
+const __pinnedStrings = new Set();
+// Ids below `__stringLiterals` are literals; `__liveStrings` holds the dynamic ids the
+// last collection kept, and every id from `__stringScanFrom` on is newer than it.
+let __stringLiterals = 0;
+let __stringScanFrom = 0;
+let __liveStrings = new Set();
+const __gcSetTimeout = setTimeout;
+function __scheduleHandleGc() {
+  __handleGcQueued = true;
+  __gcSetTimeout(__collectHandles, 0);
+}
+function __markBits(live, bits) {
+  if (typeof bits !== 'bigint') return;
+  const tag = bits >> 48n;
+  if (tag === POINTER_TAG) live.handles.add(Number(bits & 0xFFFFFFFFn));
+  else if (tag === STRING_TAG) live.strings.add(Number(bits & 0xFFFFFFFFn));
+}
+function __collectHandles() {
+  __handleGcQueued = false;
+  // An async body ending reschedules a collection deferred here.
+  if (!wasmInstance || __asyncBodiesRunning > 0) return;
+  const live = { handles: new Set(__pinnedHandles), strings: new Set(__pinnedStrings) };
+  __wasmGlobalExports ??= Object.keys(wasmInstance.exports)
+    .filter((k) => k.startsWith('__wasm_global_'))
+    .map((k) => wasmInstance.exports[k]);
+  for (const g of __wasmGlobalExports) __markBits(live, BigInt.asUintN(64, BigInt(g.value)));
+  for (const ref of __closureRefs) {
+    const closure = ref.deref();
+    if (closure === undefined) __closureRefs.delete(ref);
+    else for (const bits of closure.captures) __markBits(live, bits);
+  }
+  if (typeof currentException === 'number') __markBits(live, f64ToU64(currentException));
+  if (__globalThisBoxed !== undefined) __markBits(live, f64ToU64(__globalThisBoxed));
+  for (const [id, obj] of handleStore) {
+    if (live.handles.has(id)) continue;
+    handleStore.delete(id);
+    if (typeof obj === 'symbol') {
+      if (symbolHandles.get(obj) === id) symbolHandles.delete(obj);
+    } else if (objectHandles.get(obj) === id) {
+      objectHandles.delete(obj);
+    }
+  }
+  const kept = new Set();
+  const sweepString = (id) => {
+    if (live.strings.has(id)) kept.add(id);
+    else delete stringTable[id];
+  };
+  for (const id of __liveStrings) sweepString(id);
+  for (let id = __Math.max(__stringLiterals, __stringScanFrom), end = stringTable.length; id < end; id++) sweepString(id);
+  __liveStrings = kept;
+  __stringScanFrom = stringTable.length;
+  __handleGcAt = __Math.max(__handleGcMin, handleStore.size * 2);
+}
+function __asyncBodyEnded() {
+  if (--__asyncBodiesRunning === 0 && handleStore.size >= __handleGcAt && !__handleGcQueued) {
+    __scheduleHandleGc();
+  }
+}
+function __pinBits(bits) {
+  __markBits({ handles: __pinnedHandles, strings: __pinnedStrings }, bits);
+  return bits;
 }
 function getHandle(val) {
   if (!isPointer(val)) return undefined;
@@ -144,9 +225,8 @@ function fromJsValue(v) {
   return nanboxPointer(id);
 }
 
-// globalThis as a NaN-boxed value, boxed once: each fromJsValue of an object takes a
-// handle that is never released, so boxing it per read grows handleStore without bound
-// in an async loop that reads builtins.
+// globalThis as a NaN-boxed value, boxed once and kept as a root by the handle collector,
+// so an async loop that reads builtins does not take a handle per read.
 let __globalThisBoxed;
 function globalThisValue() {
   if (__globalThisBoxed === undefined) __globalThisBoxed = fromJsValue(__hostGlobal);
@@ -166,7 +246,8 @@ let wasmInstance = null;
 // Expose NaN-box conversion for FFI bridge (bloom_glue.js etc.)
 // These allow external code to convert between Perry's NaN-boxed i64 values and JS values.
 globalThis.__perryToJsValue = function(nanboxedF64) { return toJsValue(nanboxedF64); };
-globalThis.__perryFromJsValue = function(jsValue) { return fromJsValue(jsValue); };
+// Foreign code may keep the ids these return, so they are pinned.
+globalThis.__perryFromJsValue = function(jsValue) { const v = fromJsValue(jsValue); __pinBits(f64ToU64(v)); return v; };
 globalThis.__perryI64ToF64 = function(i64BigInt) { return u64ToF64(i64BigInt); };
 globalThis.__perryF64ToI64 = function(f64Val) { return f64ToU64(f64Val); };
 // BigInt-native helpers (Issue #133 item 5). Prefer these on Firefox/Safari:
@@ -175,7 +256,7 @@ globalThis.__perryF64ToI64 = function(f64Val) { return f64ToU64(f64Val); };
 // 0x7FF8_0000_0000_0000). __perry*Bits helpers skip the f64 round-trip entirely.
 // __perryJsValueToBits(v) -> BigInt (raw NaN-box bits, ready to pass to a WASM
 // i64 export). __perryBitsToJsValue(bits) -> JS value (handle, string, number, …).
-globalThis.__perryJsValueToBits = function(v) { return __jsValueToBits(v); };
+globalThis.__perryJsValueToBits = function(v) { return __pinBits(__jsValueToBits(v)); };
 globalThis.__perryBitsToJsValue = function(bits) { return __bitsToJsValue(bits); };
 
 // Build the import object for WASM instantiation
@@ -187,6 +268,7 @@ function buildImports() {
       string_new: (offset, len) => {
         const bytes = new Uint8Array(wasmMemory.buffer, offset, len);
         stringTable.push(new TextDecoder().decode(bytes));
+        __stringLiterals = stringTable.length;
       },
       console_log: (val) => { console.log(toJsValue(val)); },
       console_warn: (val) => { console.warn(toJsValue(val)); },
@@ -1588,7 +1670,12 @@ function wrapForI64(fn, coerceNumberToBigInt = true) {
 // the f64 round-trip entirely and also gives wasm-bindgen a plain Number for
 // INT32-tagged values (avoiding `Cannot convert BigInt value to a number`).
 function wrapFfiForI64(fn) {
-  if (fn.__rawBigint === true) return fn;
+  if (fn.__rawBigint === true) {
+    return function (...args) {
+      for (const a of args) __pinBits(a);
+      return __reflectApply(fn, this, args);
+    };
+  }
   return function(...args) {
     const convertedArgs = args.map(a => (typeof a === 'bigint') ? __bitsToJsValue(a) : a);
     const result = __reflectApply(fn, this, convertedArgs);
@@ -1674,6 +1761,8 @@ class __PerryClosure {
     __defineHidden(this, 'funcIdx', funcIdx);
     __defineHidden(this, 'captures', new Array(captureCount | 0));
     this.#info = info;
+    // Its captures name handles for as long as it lives (#16588).
+    __closureRefs.add(new WeakRef(this));
   }
   static protoKindOf(closure) {
     return #info in closure ? closure.#info?.protoKind ?? 0 : 0;
@@ -7023,6 +7112,7 @@ function __jsValueToBits(v) {
   if (typeof v === 'string') {
     const id = stringTable.length;
     stringTable.push(v);
+    if (id - __stringScanFrom >= __handleGcMin && !__handleGcQueued) __scheduleHandleGc();
     return (STRING_TAG << 48n) | BigInt(id);
   }
   // Object/Array/Function → store as handle
