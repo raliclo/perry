@@ -712,9 +712,11 @@ fn lower_stmt_inner(ctx: &mut FnCtx<'_>, stmt: &Stmt) -> Result<()> {
             ctx.snap_lowering = snap_frame;
             ctx.pushed_array_birth = 0;
             lowered?;
-            // A `const` the body uses as a bitwise operand: its ToInt32 once.
+            // A `const` the body uses as a bitwise operand: its ToInt32 once;
+            // as an arithmetic operand: its ToNumber once.
             if !*mutable && init.is_some() {
                 crate::expr::int32_shadow::materialize(ctx, *id)?;
+                crate::expr::number_shadow::materialize(ctx, *id)?;
             }
             // Object model step 1: a family prototype's birth.
             crate::layout_desc::create_families::lower_binding(ctx, *id)?;
