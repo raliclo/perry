@@ -319,8 +319,8 @@ pub(crate) unsafe fn define_array_property(
     // Route a lazy index through its materialized ArrayHeader, so descriptor
     // storage and later indexed reads use the same canonical owner.
     // The caller roots these values, but a root in an outer stack frame does
-    // not rewrite raw locals in this callee. Descriptor field probes and
-    // closure rebinding below allocate (and may run user code), so keep local
+    // not rewrite raw locals in this callee. Descriptor field probes below
+    // allocate (and may run user code), so keep local
     // handles as well and re-read them after every such call. Copy the key name
     // onto the Rust heap before opening any allocation window.
     let key_name_owned = key_name.to_string();
@@ -451,10 +451,7 @@ pub(crate) unsafe fn define_array_property(
                 if crate::value::JSValue::from_bits(get_field.get_nanbox_u64()).is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(
-                        get_field.get_nanbox_u64(),
-                        crate::value::js_nanbox_pointer(current_obj() as i64),
-                    )
+                    get_field.get_nanbox_u64()
                 }
             } else {
                 prior_get.get_nanbox_u64()
@@ -464,10 +461,7 @@ pub(crate) unsafe fn define_array_property(
                 if crate::value::JSValue::from_bits(set_field.get_nanbox_u64()).is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(
-                        set_field.get_nanbox_u64(),
-                        crate::value::js_nanbox_pointer(current_obj() as i64),
-                    )
+                    set_field.get_nanbox_u64()
                 }
             } else {
                 prior_set.get_nanbox_u64()
@@ -634,26 +628,18 @@ pub(crate) unsafe fn define_array_property(
                 if crate::value::JSValue::from_bits(get_field.get_nanbox_u64()).is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(
-                        get_field.get_nanbox_u64(),
-                        crate::value::js_nanbox_pointer(current_obj() as i64),
-                    )
+                    get_field.get_nanbox_u64()
                 }
             } else {
                 prior_get.get_nanbox_u64()
             };
-            // Rebinding allocates. Retain its returned getter across the setter
-            // clone, and reread the requested setter from the original record.
             let get_bits = scope.root_nanbox_u64(get_bits);
             let set_field = descriptor.read_named(b"set");
             let set_bits = if desc_has_set {
                 if set_field.is_undefined() {
                     0
                 } else {
-                    crate::closure::clone_closure_rebind_this(
-                        set_field.bits(),
-                        crate::value::js_nanbox_pointer(current_obj() as i64),
-                    )
+                    set_field.bits()
                 }
             } else {
                 prior_set.get_nanbox_u64()

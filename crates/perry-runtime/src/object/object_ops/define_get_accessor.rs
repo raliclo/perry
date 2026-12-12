@@ -177,18 +177,14 @@ unsafe fn try_fast_install(
         return Some(obj_value);
     }
 
-    // Issue #450: the getter runs with `this === obj`.
-    // `clone_closure_rebind_this` clones-and-rebinds CAPTURES_THIS closures
-    // and passes every other value through untouched — identical to the
-    // generic arm's treatment of the descriptor's `get` field.
+    // Issue #450: the getter runs with `this === obj`, which the accessor
+    // call supplies; the value is stored as given, identical to the generic
+    // arm's treatment of the descriptor's `get` field.
     let getter = getter_handle.get_nanbox_f64();
     let get_bits = if crate::JSValue::from_bits(getter.to_bits()).is_undefined() {
         0
     } else {
-        // `recv_box` is derived from the CURRENT receiver, one statement
-        // before the clone that can move it (the callee roots its operands).
-        let recv_box = crate::value::js_nanbox_pointer(obj as i64);
-        crate::closure::clone_closure_rebind_this(getter.to_bits(), recv_box)
+        getter.to_bits()
     };
     obj_value = f64::from_bits(obj_handle.get_nanbox_u64());
     obj = extract_obj_ptr(obj_value);

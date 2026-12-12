@@ -641,10 +641,7 @@ pub(crate) fn iterator_from_method(value: f64, method: f64) -> Option<f64> {
     if !crate::proxy::is_callable_function(method.get_nanbox_f64()) {
         throw_value_not_iterable(value.get_nanbox_f64());
     }
-    // Both captured lexical this and an ordinary this parameter must see the iterable.
-    let rebound =
-        crate::closure::clone_closure_rebind_this(method.get_nanbox_u64(), value.get_nanbox_f64());
-    let fn_ptr = crate::value::js_nanbox_get_pointer(f64::from_bits(rebound))
+    let fn_ptr = crate::value::js_nanbox_get_pointer(method.get_nanbox_f64())
         as *const crate::closure::ClosureHeader;
     if fn_ptr.is_null() {
         return None;

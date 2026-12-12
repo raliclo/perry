@@ -947,7 +947,7 @@ pub(crate) unsafe fn gc_capture_slot_range(
 
 /// Allocate a closure with space for captured values.
 /// The two high bits of `capture_count` may carry `CAPTURES_THIS_FLAG` (the
-/// LAST capture slot holds `this`) and `NO_THIS_REBIND_FLAG`. Both are
+/// LAST capture slot holds the lexical `this`) and `NO_THIS_REBIND_FLAG`. Both are
 /// preserved in the stored header; the allocation size uses only the count
 /// (`real_capture_count`).
 /// Returns pointer to ClosureHeader

@@ -201,8 +201,8 @@ extern "C" fn timer_proto_refresh_thunk(
 /// A timer handle carries a `meta` record (its state word) and a recorded
 /// prototype, so the class-vtable fast path (#7769) refuses it, and every call
 /// walked the whole tower instead: primitive and handle probes, a by-name
-/// prototype read that allocates the key string, then a closure rebind and a
-/// call through the thunk. That walk was ~6.3 k instructions of a ~13.7 k
+/// prototype read that allocates the key string, then a call through the
+/// thunk. That walk was ~6.3 k instructions of a ~13.7 k
 /// `setTimeout` + `unref` + `clearTimeout` round (rate-limiter-flexible's
 /// `MemoryStorage` shape), more than the timer bookkeeping itself.
 ///

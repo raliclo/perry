@@ -197,8 +197,7 @@ pub extern "C" fn js_object_define_accessor(
         }
         // #6935: `js_to_property_key` runs the user key coercion,
         // `object_literal_key_to_string` may allocate, `ensure_key_in_keys_array`
-        // grows the keys array and `clone_closure_rebind_this` allocates the
-        // bound copies — every one of them can GC and evacuate. The receiver
+        // grows the keys array — every one of them can GC and evacuate. The receiver
         // AND the two accessor closures being installed were raw locals across
         // all of that, so a stale getter/setter would be stored in the
         // object's (possibly also stale) holder slot.
@@ -240,25 +239,20 @@ pub extern "C" fn js_object_define_accessor(
         let obj = extract_obj_ptr(obj_value);
         let existing = get_accessor_descriptor(obj as usize, &k).unwrap_or_default();
         // The previously installed accessor pair is a pair of NaN-boxed closure
-        // pointers too — they are carried across the `clone_closure_rebind_this`
-        // allocations below, so root them as well.
+        // pointers too, so root them as well.
         let existing_get = scope.root_nanbox_u64(existing.get);
         let existing_set = scope.root_nanbox_u64(existing.set);
         let undef = crate::value::TAG_UNDEFINED;
-        let recv_box = crate::value::js_nanbox_pointer(obj as i64);
         let get_bits = if getter_handle.get_nanbox_u64() == undef {
             existing_get.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(getter_handle.get_nanbox_u64(), recv_box)
+            getter_handle.get_nanbox_u64()
         };
         let get_bits_handle = scope.root_nanbox_u64(get_bits);
-        let recv_box = crate::value::js_nanbox_pointer(extract_obj_ptr(f64::from_bits(
-            obj_value_handle.get_nanbox_u64(),
-        )) as i64);
         let set_bits = if setter_handle.get_nanbox_u64() == undef {
             existing_set.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(setter_handle.get_nanbox_u64(), recv_box)
+            setter_handle.get_nanbox_u64()
         };
         let obj = extract_obj_ptr(f64::from_bits(obj_value_handle.get_nanbox_u64()));
         set_accessor_descriptor(

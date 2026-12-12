@@ -763,7 +763,7 @@ fn constfn_finalizer_waits_for_stores_and_preserves_fresh_closures() {
 }
 
 #[test]
-fn constfn_finalizer_refuses_wrong_body_layout_and_rebindable_this() {
+fn constfn_finalizer_refuses_wrong_body_and_layout() {
     let _lock = crate::gc::global_side_table_test_lock();
     let info = crate::fn_info!(seeded_constfn_body_a, 0; with_flags(crate::codegen_abi::FN_PERMANENT_IMAGE));
     let other = crate::fn_info!(seeded_constfn_body_b, 0; with_flags(crate::codegen_abi::FN_PERMANENT_IMAGE));
@@ -824,15 +824,6 @@ fn constfn_finalizer_refuses_wrong_body_layout_and_rebindable_this() {
     assert_ne!(birth, LayoutWord(fixture_word(0x7871)));
     for (case, body, caps, count, live, class_id, rep) in [
         ("wrong body", other, 0, 1, 1, 0, 3),
-        (
-            "rebindable this",
-            info,
-            crate::closure::CAPTURES_THIS_FLAG | 1,
-            1,
-            1,
-            0,
-            3,
-        ),
         ("wrong key count", info, 0, 2, 2, 0, 3),
         ("wrong live bound", info, 0, 1, 2, 0, 3),
         ("wrong prototype", info, 0, 1, 1, 0x7844, 3),

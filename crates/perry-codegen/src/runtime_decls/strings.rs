@@ -272,8 +272,8 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     // non-pointer value's low 48 bits into a wild closure pointer.
     module.declare_function("js_closure_unbox_callee_checked", I64, &[DOUBLE]);
     module.declare_function("js_closure_unbox_callee_checked_text", I64, &[DOUBLE, PTR]);
-    // #6475: receiver-aware variant for member-shaped fused calls — rebinds an
-    // object-literal method's baked `this` slot to the receiver before unboxing.
+    // #6475: the member-shaped fused calls' unbox; the receiver is passed to
+    // the call as its `this`.
     module.declare_function(
         "js_closure_unbox_callee_checked_rebind",
         I64,

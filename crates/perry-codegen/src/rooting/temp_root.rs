@@ -815,10 +815,10 @@ impl RootedOperands {
     /// instructions with a collection point between them — the generic
     /// dynamic-call lowering is exactly that shape (#7154): the callee and the
     /// `this` receiver are consumed by `js_closure_unbox_callee_checked_rebind`,
-    /// that rebind CLONES a `this`-capturing closure and therefore allocates,
-    /// and only then does `js_closure_callN` consume the arguments. Re-reading
-    /// the arguments above the rebind would put them right back in the window
-    /// the roots exist to close.
+    /// which the lowering treats as a collection point, and only then does
+    /// `js_closure_callN` consume the arguments. Re-reading the arguments above
+    /// the unbox would put them right back in the window the roots exist to
+    /// close.
     ///
     /// Same three cases as [`RootedOperands::reread`]; see its documentation.
     pub(in crate::rooting) fn reread_one(

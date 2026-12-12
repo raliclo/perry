@@ -2,14 +2,14 @@
 //! `Function.prototype.call` / `apply` (as values and as methods), bound
 //! functions, `Reflect.apply` and generic receiver-bearing value calls.
 //!
-//! Before the callee runs, two steps can allocate: OrdinaryCallBindThis boxes
-//! a primitive receiver for a sloppy callee (`coerce_call_this`), and a
-//! concise / object-literal method that keeps `this` in a capture is cloned
-//! with the explicit receiver (`rebind_explicit_this`). The callee, the
-//! receiver and every argument are live across both. When neither step can
-//! allocate (the receiver cannot be boxed and the callee is not a
-//! re-bindable `this`-capturing method) the values go straight through;
-//! otherwise they are held in handles and re-read after each step.
+//! Before the callee runs, one step can allocate: OrdinaryCallBindThis boxes
+//! a primitive receiver for a sloppy callee (`coerce_call_this`). The callee,
+//! the receiver and every argument are live across it. When the receiver
+//! cannot be boxed the values go straight through; otherwise they are held in
+//! handles and re-read after the step.
+//!
+//! The callee runs as given. A closure that captures `this` captured it
+//! lexically, so an explicit receiver never clones or rewrites it (#12209).
 
 use super::*;
 
@@ -24,8 +24,8 @@ pub(crate) enum ReceiverBinding {
     AsGiven,
 }
 
-/// A call ready to run: the callee (rebound when it captures `this`), the
-/// bound receiver and the arguments, all current. Nothing allocates between
+/// A call ready to run: the callee, the bound receiver and the arguments, all
+/// current. Nothing allocates between
 /// [`forward_with_explicit_this`] producing it and the continuation using it.
 pub(crate) struct ExplicitThisCall<'a> {
     pub target: f64,
@@ -51,9 +51,9 @@ pub(crate) fn receiver_may_box(target: f64, this_arg: f64) -> bool {
     true
 }
 
-/// Bind the explicit receiver `this_arg` for `target`, rebind a
-/// `this`-capturing method, and run `call` with the result. `args` only has
-/// to be valid until this returns; it may live in plain Rust memory.
+/// Bind the explicit receiver `this_arg` for `target` and run `call` with the
+/// result. `args` only has to be valid until this returns; it may live in
+/// plain Rust memory.
 ///
 /// # Safety
 /// `args` holds live JS values.
@@ -66,42 +66,35 @@ pub(crate) unsafe fn forward_with_explicit_this<R>(
     call: impl FnOnce(ExplicitThisCall<'_>) -> R,
 ) -> R {
     let may_box = binding == ReceiverBinding::Coerce && receiver_may_box(target, this_arg);
-    if !may_box && !rebind_explicit_this_allocates(target, this_arg) {
+    if !may_box {
         return call(ExplicitThisCall {
             target,
             this: this_arg,
             args,
         });
     }
-    forward_rooted(target, this_arg, args, binding, call)
+    forward_coerced(target, this_arg, args, call)
 }
 
+/// A receiver that boxes: the callee, the arguments and the wrapper are held
+/// in handles across the allocation and re-read below it.
 #[cold]
 #[inline(never)]
-unsafe fn forward_rooted<R>(
+unsafe fn forward_coerced<R>(
     target: f64,
     this_arg: f64,
     args: &[f64],
-    binding: ReceiverBinding,
     call: impl FnOnce(ExplicitThisCall<'_>) -> R,
 ) -> R {
     let scope = crate::gc::RuntimeHandleScope::new();
     let target_h = scope.root_nanbox_f64(target);
     let arg_handles = scope.root_nanbox_f64_slice(args);
     // `coerce_call_this` reads its receiver before it allocates the wrapper.
-    let bound_this = match binding {
-        ReceiverBinding::Coerce => coerce_call_this(target_h.get_nanbox_f64(), this_arg),
-        ReceiverBinding::AsGiven => this_arg,
-    };
-    let this_h = scope.root_nanbox_f64(bound_this);
+    let this_h = scope.root_nanbox_f64(coerce_call_this(target_h.get_nanbox_f64(), this_arg));
     crate::gc::collection_point("explicit_this.coerced");
-    // `rebind_explicit_this` roots the callee and receiver it is given.
-    let rebound = rebind_explicit_this(target_h.get_nanbox_f64(), this_h.get_nanbox_f64());
-    let rebound_h = scope.root_nanbox_f64(rebound);
-    crate::gc::collection_point("explicit_this.rebound");
     let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(&arg_handles);
     call(ExplicitThisCall {
-        target: rebound_h.get_nanbox_f64(),
+        target: target_h.get_nanbox_f64(),
         this: this_h.get_nanbox_f64(),
         args: &args,
     })

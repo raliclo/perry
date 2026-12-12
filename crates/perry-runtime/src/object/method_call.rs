@@ -713,10 +713,7 @@ unsafe fn primitive_chain_has_accessor(recv: f64, name: &[u8]) -> bool {
     }
 }
 
-/// Call the value [`js_method_lookup`] returned with `recv` as `this`:
-/// an object-literal method's baked `this` capture is rebound to the receiver
-/// first (#6475), exactly as the by-name dispatcher does. Only that rebind
-/// allocates, so only then are the arguments copied and rooted across it.
+/// Call the value [`js_method_lookup`] returned with `recv` as `this`.
 ///
 /// # Safety
 /// `args_ptr` holds `argc` values.
@@ -733,36 +730,11 @@ pub unsafe extern "C-unwind" fn js_method_call_value(
     if fb == 0 || fb == crate::value::TAG_UNDEFINED || fb == crate::value::TAG_NULL {
         crate::closure::throw_not_callable();
     }
-    let fptr = (fb & crate::value::POINTER_MASK) as usize;
-    let rebinds = fb & !crate::value::POINTER_MASK == crate::value::POINTER_TAG
-        && crate::closure::is_closure_ptr(fptr)
-        && crate::closure::closure_reads_this_from_capture(
-            fptr as *const crate::closure::ClosureHeader,
-        );
-    if !rebinds {
-        return crate::closure::native_call_value_this(
-            func,
-            crate::closure::JsThis::from_f64(recv),
-            args_ptr,
-            argc,
-        );
-    }
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let recv_h = scope.root_nanbox_f64(recv);
-    let original: Vec<f64> = if argc > 0 && !args_ptr.is_null() {
-        std::slice::from_raw_parts(args_ptr, argc).to_vec()
-    } else {
-        Vec::new()
-    };
-    let arg_handles = scope.root_nanbox_f64_slice(&original);
-    let bound = crate::closure::clone_closure_rebind_this(fb, recv_h.get_nanbox_f64());
-    let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(&arg_handles);
-    let this = recv_h.get_nanbox_f64();
     crate::closure::native_call_value_this(
-        f64::from_bits(bound),
-        crate::closure::JsThis::from_f64(this),
-        args.as_ptr(),
-        args.len(),
+        func,
+        crate::closure::JsThis::from_f64(recv),
+        args_ptr,
+        argc,
     )
 }
 

@@ -778,9 +778,9 @@ pub(super) unsafe fn try_class_holder_fast_dispatch(
 /// enter with the receiver as `this` and the arguments as given: a function
 /// object with a compiled body (`FN_COMPILED_BODY`: user code, never a
 /// borrowed built-in), no rest or `arguments` bundling (which allocates while
-/// the receiver is an unrooted local), and no captured `this` to rebind. When
-/// the holder's shape names the slot's body (`body`), the slot is a function
-/// object of it by that shape's fact, so the cell is not re-validated.
+/// the receiver is an unrooted local). When the holder's shape names the
+/// slot's body (`body`), the slot is a function object of it by that shape's
+/// fact, so the cell is not re-validated.
 #[inline]
 unsafe fn compiled_user_method(
     value: u64,
@@ -809,15 +809,7 @@ unsafe fn compiled_user_method(
     {
         return None;
     }
-    let closure = addr as *const crate::closure::ClosureHeader;
-    let raw_count = (*closure).capture_count;
-    if raw_count & crate::closure::CAPTURES_THIS_FLAG != 0
-        && raw_count & crate::closure::NO_THIS_REBIND_FLAG == 0
-        && !crate::closure::closure_is_arrow(closure)
-    {
-        return None;
-    }
-    Some((closure, info))
+    Some((addr as *const crate::closure::ClosureHeader, info))
 }
 
 /// Is `value` a user function rather than a realm built-in (whose native arm
@@ -852,8 +844,7 @@ unsafe fn class_receiver_guard(object: f64, key: &MethodKey<'_>) -> Option<super
 }
 
 /// Call `value` (a property value the chain answered) as `recv`'s method,
-/// exactly as the tower calls an inherited value: a closure that keeps `this`
-/// in a capture is re-bound to the receiver first.
+/// exactly as the tower calls an inherited value.
 ///
 /// # Safety
 /// `args_ptr` holds `args_len` values; `recv` is rooted by the caller.
@@ -864,9 +855,8 @@ pub(crate) unsafe fn call_chain_value(
     args_ptr: *const f64,
     args_len: usize,
 ) -> f64 {
-    let bound = crate::closure::clone_closure_rebind_this(value, recv.get_nanbox_f64());
     crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(value),
         crate::closure::JsThis::from_f64(recv.get_nanbox_f64()),
         args_ptr,
         args_len,

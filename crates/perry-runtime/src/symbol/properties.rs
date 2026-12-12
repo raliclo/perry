@@ -199,12 +199,12 @@ pub(crate) unsafe fn js_object_define_symbol_accessor(
     let get_bits = if getter.to_bits() == undef {
         existing.map(|a| a.get).unwrap_or(0)
     } else {
-        crate::closure::clone_closure_rebind_this(getter.to_bits(), obj_f64)
+        getter.to_bits()
     };
     let set_bits = if setter.to_bits() == undef {
         existing.map(|a| a.set).unwrap_or(0)
     } else {
-        crate::closure::clone_closure_rebind_this(setter.to_bits(), obj_f64)
+        setter.to_bits()
     };
     accessors::set_symbol_accessor_property(obj_f64, sym_f64, get_bits, set_bits);
     obj_f64
