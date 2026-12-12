@@ -235,6 +235,7 @@ impl WasmModuleEmitter {
             "class_call_method",
             "class_super_get",
             "class_super_call",
+            "class_super_invoke",
             "super_call_spread",
             "class_get_field",
             "class_set_field",

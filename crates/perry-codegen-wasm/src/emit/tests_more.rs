@@ -1489,6 +1489,9 @@ mod tdz_cell;
 #[path = "class_value_tests.rs"]
 mod class_value;
 
+#[path = "super_call_tests.rs"]
+mod super_call;
+
 #[path = "weak_ref_tests.rs"]
 mod weak_ref;
 
