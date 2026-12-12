@@ -231,7 +231,7 @@ def expected_for(root: Path, cid: str) -> tuple[Path | None, int]:
     output, code = lookup("expected"), lookup("expected-exit")
     if output is None:
         return None, 0
-    return output, int(code.read_text().strip()) if code else 0
+    return output, int(code.read_text(encoding="utf-8").strip()) if code else 0
 
 
 def run(cmd, timeout, cwd, env, out_path) -> int:
@@ -364,7 +364,8 @@ def run_case(ctx: dict, cid: str, path: Path) -> tuple[str, str]:
 
         expected, expected_exit = expected_for(root, cid)
         if expected:
-            want, want_exit = normalize_unified_output(expected.read_text(errors="replace")), expected_exit
+            want, want_exit = normalize_unified_output(
+                expected.read_text(encoding="utf-8", errors="replace")), expected_exit
             got = normalize_unified_output(perry_out)
         else:
             want, got, want_exit = (normalize_unified_output(node_out),
@@ -411,7 +412,8 @@ def write_snapshot(path: Path, tests: dict) -> None:
                     + ", ".join(TRIAGE_FIELDS) + "."),
         "tests": dict(sorted(tests.items())),
     }
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                    encoding="utf-8", newline="\n")
 
 
 def diff(results: dict, entries: dict) -> list[tuple[str, str, str, str]]:
@@ -478,7 +480,7 @@ def host_platform() -> str:
 
 def check_oracle(root: Path, node: str) -> tuple[str, list[str]]:
     """The running Node version and every way the oracle differs from its pin."""
-    pinned = (root / ".node-version").read_text().strip()
+    pinned = (root / ".node-version").read_text(encoding="utf-8").strip()
     running = subprocess.run([node, "--version"], capture_output=True, text=True).stdout.strip()
     problems = []
     if running.lstrip("v") != pinned:
@@ -553,7 +555,7 @@ def write_report(path: Path, plat: str, mode: str, node: str, override: bool, re
         "results": [{"id": c, "status": s} for c, s in sorted(results.items())],
     }
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8", newline="\n")
 
 
 def cmd_run(args, root: Path) -> int:
