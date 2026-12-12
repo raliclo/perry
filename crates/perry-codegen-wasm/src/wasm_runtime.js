@@ -2326,6 +2326,7 @@ function __collectionCursorValue(coll, slot) {
 // closure passed to it must reach the compiled constructor as a closure, so
 // __constructHostFunction does not wrap them for a constructor in __perryClassCtors.
 const __classRefs = new Map();
+const __classRefNames = new WeakMap();
 const __perryClassCtors = new WeakSet();
 function __classRef(className, ctorIdx) {
   let ctor = __classRefs.get(className);
@@ -2333,6 +2334,7 @@ function __classRef(className, ctorIdx) {
     ctor = __classCtor(className, ctorIdx, undefined);
     __linkClassParent(className, ctor);
     __classRefs.set(className, ctor);
+    __classRefNames.set(ctor, [className, ctorIdx]);
   }
   return ctor;
 }
@@ -4014,7 +4016,21 @@ const __memDispatch = {
   // A null parent is `extends null`; the parent walks end there as at a root class.
   class_extends_null: (className) => { classParentTable[String(className)] = null; },
   // `class A extends F` with a user function F: A's prototype inherits F's current one.
+  // A declared class's value reached through a binding (`const P = B; class A extends P`)
+  // is B: A's class table parent, prototype and class value link to B's.
   class_extends_value: (className, value) => {
+    const cls = String(className);
+    const declared = typeof value === 'function' ? __classRefNames.get(value) : undefined;
+    if (declared !== undefined) {
+      const [parent, parentCtorIdx] = declared;
+      classParentTable[cls] = parent;
+      if (!__hasOwn(classCtorSlotTable, parent)) classCtorSlotTable[parent] = parentCtorIdx;
+      const { proto } = __classTemplate(cls);
+      if (proto) Object.setPrototypeOf(proto, __classProto(parent));
+      const ref = __classRefs.get(cls);
+      if (ref) Object.setPrototypeOf(ref, value);
+      return;
+    }
     if (__isPerryClosure(value) && (value.prototype === null || __holdsProperties(value.prototype))) {
       __classFunctionParentProtos.set(String(className), value.prototype);
     }
