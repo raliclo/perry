@@ -332,6 +332,7 @@ impl WasmModuleEmitter {
             "error_message",
             "error_super_init",
             "global_property",
+            "global_get_or_throw",
             "global_receiver",
             "propagate_exception",
             "regexp_new",
