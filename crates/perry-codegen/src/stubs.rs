@@ -919,14 +919,22 @@ mod tests {
         let b = seed(b"u\0v\0", 2, 0b0101);
         let c = seed(b"u\0", 1, 0);
         assert_eq!(seed_list_symbol(&a), seed_list_symbol(&b));
-        assert_eq!(seed_list_symbol(&a).as_deref(), Some("perry_seed_list_75007600"));
-        assert_eq!(seed_list_symbol(&c).as_deref(), Some("perry_seed_list_7500"));
+        assert_eq!(
+            seed_list_symbol(&a).as_deref(),
+            Some("perry_seed_list_75007600")
+        );
+        assert_eq!(
+            seed_list_symbol(&c).as_deref(),
+            Some("perry_seed_list_7500")
+        );
         // A key the pool cannot image, or a count that disagrees, has no cell.
         assert_eq!(seed_list_symbol(&seed(b"u\0\0", 2, 0)), None);
         assert_eq!(seed_list_symbol(&seed(b"\xff\0", 1, 0)), None);
         let long = seed(&[b'k'; 60], 1, 0);
         assert!(
-            seed_list_symbol(&long).unwrap().starts_with("perry_seed_list_s60_"),
+            seed_list_symbol(&long)
+                .unwrap()
+                .starts_with("perry_seed_list_s60_"),
             "a long sequence is named by its digest"
         );
         let ll = static_shape_seed_ll_impl(
@@ -949,8 +957,14 @@ mod tests {
         );
         // Every agent links the one cell: it has no room past its keys, so
         // the trie can never append into it in place (`append_at_tip`).
-        for line in ll.lines().filter(|line| line.starts_with("@perry_seed_list_")) {
-            let init = line.splitn(2, "{ i8 ").nth(1).unwrap_or_else(|| panic!("{line}"));
+        for line in ll
+            .lines()
+            .filter(|line| line.starts_with("@perry_seed_list_"))
+        {
+            let init = line
+                .splitn(2, "{ i8 ")
+                .nth(1)
+                .unwrap_or_else(|| panic!("{line}"));
             let fields: Vec<&str> = init.split(", ").take(6).collect();
             assert_eq!(fields[4], fields[5], "length == capacity: {line}");
         }

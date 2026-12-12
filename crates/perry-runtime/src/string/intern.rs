@@ -1598,15 +1598,25 @@ fn intern_prefix_grows_and_nothing_lives_above_the_width() {
         let above_width = || {
             INTERN_TABLE.with(|c| unsafe {
                 let live = c.live_len();
-                (*c.get()).iter().skip(live).filter(|e| e.string_ptr != 0).count()
+                (*c.get())
+                    .iter()
+                    .skip(live)
+                    .filter(|e| e.string_ptr != 0)
+                    .count()
             })
         };
         intern_all();
-        assert!(INTERN_TABLE.with(|c| c.bits()) > Table::START_BITS, "3000 names grow the table");
+        assert!(
+            INTERN_TABLE.with(|c| c.bits()) > Table::START_BITS,
+            "3000 names grow the table"
+        );
         assert_eq!(above_width(), 0);
         discard_weak_interns();
         INTERN_TABLE.with(|c| unsafe {
-            assert!((*c.get()).iter().all(|e| e.string_ptr == 0), "discard empties every slot");
+            assert!(
+                (*c.get()).iter().all(|e| e.string_ptr == 0),
+                "discard empties every slot"
+            );
         });
         intern_all();
         assert_eq!(above_width(), 0);

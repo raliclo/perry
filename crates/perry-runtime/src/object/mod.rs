@@ -1682,7 +1682,11 @@ fn transition_cache_insert(
         entry.target_shape_id = target_shape_id;
         entry.slot_idx = slot_idx | (len_marker << 24);
         entry.target_len = target_len;
-        filled_empty && crate::state::state().object_hot.transition_cache.note_filled()
+        filled_empty
+            && crate::state::state()
+                .object_hot
+                .transition_cache
+                .note_filled()
     });
     if grow {
         grow_transition_cache();

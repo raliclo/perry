@@ -264,11 +264,18 @@ fn an_object_born_from_the_cell_keeps_its_identity_through_collections() {
         gc_collect_minor();
         gc_collect_full_mark_sweep_with_trigger(trigger());
     }
-    let keys = unsafe {
-        crate::object::object_keys(obj.get_raw_mut_ptr::<crate::object::ObjectHeader>())
-    };
-    assert_eq!(keys.arr() as u64, list as u64, "the object's list is the cell");
-    assert_eq!(seed.record_keys(), list as u64, "the record's list is the cell");
+    let keys =
+        unsafe { crate::object::object_keys(obj.get_raw_mut_ptr::<crate::object::ObjectHeader>()) };
+    assert_eq!(
+        keys.arr() as u64,
+        list as u64,
+        "the object's list is the cell"
+    );
+    assert_eq!(
+        seed.record_keys(),
+        list as u64,
+        "the record's list is the cell"
+    );
     assert_eq!(by_names(&[b"value", b"done"]), list as u64);
 }
 
