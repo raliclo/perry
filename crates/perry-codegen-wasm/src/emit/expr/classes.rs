@@ -270,22 +270,7 @@ impl<'a> FuncEmitCtx<'a> {
                         || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                         && !self.emitter.user_classes.contains(name) =>
                     {
-                        let callee = Expr::PropertyGet {
-                            byte_offset: 0,
-                            byte_end: 0,
-                            object: Box::new(Expr::GlobalGet(0)),
-                            property: class_name.clone(),
-                        };
-                        self.emit_expr(
-                            func,
-                            &Expr::NewDynamic {
-                                callee: Box::new(callee),
-                                args: args.clone(),
-                                byte_offset: 0,
-                                byte_end: 0,
-                                callee_text: None,
-                            },
-                        );
+                        self.emit_new_host_global(func, class_name, args);
                         return true;
                     }
                     "Set" => {
@@ -315,6 +300,18 @@ impl<'a> FuncEmitCtx<'a> {
                             memory_index: 0,
                         }));
                         self.emit_memcall(func, "url_parse", 1);
+                        return true;
+                    }
+                    // A name the program neither defines nor imports is the host's
+                    // constructor (`new Event`, `new Headers`): `class_new` makes a plain
+                    // object that the host's own APIs reject.
+                    name if !self.emitter.user_classes.contains(name)
+                        && !self
+                            .emitter
+                            .imported_bindings
+                            .contains(&(self.emitter.current_mod_idx, name.to_string())) =>
+                    {
+                        self.emit_new_host_global(func, class_name, args);
                         return true;
                     }
                     _ => {}
@@ -998,6 +995,27 @@ impl<'a> FuncEmitCtx<'a> {
             self.emit_store_arg(func, i as u32 + 1, arg);
         }
         self.emit_memcall(func, bridge, args.len() as u32 + 1);
+    }
+
+    /// `new globalThis[name](...args)`, constructed by the host as a bare `new Map` is
+    /// (see `new_dynamic`).
+    fn emit_new_host_global(&mut self, func: &mut Function, name: &str, args: &[Expr]) {
+        let callee = Expr::PropertyGet {
+            byte_offset: 0,
+            byte_end: 0,
+            object: Box::new(Expr::GlobalGet(0)),
+            property: name.to_string(),
+        };
+        self.emit_expr(
+            func,
+            &Expr::NewDynamic {
+                callee: Box::new(callee),
+                args: args.to_vec(),
+                byte_offset: 0,
+                byte_end: 0,
+                callee_text: None,
+            },
+        );
     }
 }
 
