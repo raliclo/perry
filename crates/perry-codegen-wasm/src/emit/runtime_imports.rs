@@ -172,6 +172,7 @@ pub(super) struct RuntimeImports {
     pub(super) throw_value: u32,
     pub(super) has_exception: u32,
     pub(super) get_exception: u32,
+    pub(super) map_call: u32, // (op, base_addr) -> exception flag; Map get/set/has/delete
     // Phase 4: URL
     pub(super) url_parse: u32,
     pub(super) url_get_href: u32,

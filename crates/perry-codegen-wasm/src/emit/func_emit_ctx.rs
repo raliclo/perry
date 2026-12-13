@@ -59,6 +59,8 @@ pub(super) struct FuncEmitCtx<'a> {
     /// Set while emitting the compiler's own capture reads, which a dead zone does not stop.
     pub(super) tdz_suppressed: bool,
     pub(super) finalizer_jumps: Vec<Vec<u32>>,
+    /// `const` bindings initialized with `new Map(...)` (`note_map_binding`).
+    pub(super) map_bindings: std::collections::BTreeSet<LocalId>,
 }
 
 impl<'a> FuncEmitCtx<'a> {
@@ -93,6 +95,7 @@ impl<'a> FuncEmitCtx<'a> {
             returns_value: true,
             tdz_suppressed: false,
             finalizer_jumps: Vec::new(),
+            map_bindings: Default::default(),
         }
     }
 }
