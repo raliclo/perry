@@ -160,3 +160,57 @@ console.log(mesh.onBeforeRender === hook, typeof mesh.onBeforeRender);
         "hook mesh 1 2\nrender got ok\ntrue function"
     );
 }
+
+/// A library that keeps what a callback returns and calls it later, as React keeps the
+/// cleanup a `useEffect` setup returns and calls it on unmount.
+const EFFECT_LIB: &str = r#"
+globalThis.effects = {
+  list: [],
+  use(setup) { this.list.push(setup()); },
+  unmount() {
+    for (const c of this.list) { console.log("host " + typeof c); console.log("host got " + c.call({name: "scope"}, 7)); }
+  },
+  same(f) { console.log("same " + (f() === f())); },
+};
+"#;
+
+// A closure a host-called callback returns is a function to the host, called with the
+// host's `this` and arguments, and the same function each time it is returned.
+#[test]
+fn closures_returned_to_the_host_are_callable_by_it() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+const effects: any = (globalThis as any).effects;
+const cleanup = function (this: any, n: number) { console.log("cleanup " + this.name + " " + n); return "done"; };
+effects.use(() => { console.log("setup"); return cleanup; });
+effects.use(() => () => "arrow");
+effects.unmount();
+effects.same(() => cleanup);
+"#,
+            &format!("{STUB_DOM}{EFFECT_LIB}"),
+            "",
+        ),
+        "setup\nhost function\ncleanup scope 7\nhost got done\nhost function\nhost got arrow\nsame true"
+    );
+}
+
+// A closure stored on the global object is a function to the host; the program reads
+// back its own closure, which it still calls and compares.
+#[test]
+fn closures_stored_on_the_global_object_are_callable_by_the_host() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+const make = () => () => "called";
+const f = make();
+(globalThis as any).__returned = f;
+const g: any = globalThis;
+console.log(typeof g.__returned, g.__returned === f, g.__returned());
+"#,
+            STUB_DOM,
+            r#"console.log("host " + typeof globalThis.__returned + " " + globalThis.__returned());"#,
+        ),
+        "function true called\nhost function called"
+    );
+}
