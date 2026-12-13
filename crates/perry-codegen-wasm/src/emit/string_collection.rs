@@ -254,6 +254,7 @@ impl WasmModuleEmitter {
             "WeakMap",
             "ArrayBuffer",
             "DataView",
+            "Promise",
             "weakref_new",
             "weakref_deref",
             "finreg_new",
