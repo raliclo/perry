@@ -1619,3 +1619,6 @@ mod array_iterator;
 
 #[path = "web_layout_tests.rs"]
 mod web_layout;
+
+#[path = "map_direct_tests.rs"]
+mod map_direct;

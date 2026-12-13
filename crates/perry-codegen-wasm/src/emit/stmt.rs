@@ -127,7 +127,14 @@ impl<'a> FuncEmitCtx<'a> {
     pub(super) fn emit_stmt(&mut self, func: &mut Function, stmt: &Stmt, in_returning_func: bool) {
         self.returns_value = in_returning_func;
         match stmt {
-            Stmt::Let { id, name, init, .. } => {
+            Stmt::Let {
+                id,
+                name,
+                init,
+                mutable,
+                ..
+            } => {
+                self.note_map_binding(*id, *mutable, init.as_ref());
                 if let Some(init_expr) = init {
                     self.emit_expr(func, init_expr);
                 } else if name == "__platform__" {
@@ -181,9 +188,11 @@ impl<'a> FuncEmitCtx<'a> {
                 else_branch,
             } => {
                 // Convert to i32 boolean via is_truthy
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, condition);
-                self.emit_memcall_i32(func, "is_truthy", 1);
+                if !self.try_emit_map_has_test(func, condition) {
+                    self.emit_frame_begin(func, 1);
+                    self.emit_store_arg(func, 0, condition);
+                    self.emit_memcall_i32(func, "is_truthy", 1);
+                }
                 func.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
                 self.block_depth += 1;
                 for s in then_branch {

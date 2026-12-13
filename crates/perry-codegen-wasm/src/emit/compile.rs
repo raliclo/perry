@@ -26,6 +26,7 @@ impl WasmModuleEmitter {
         // All imports use f64 for JSValues
         let t_void = self.get_type_idx(vec![], vec![]);
         let t_i32_i32_void = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![]);
+        let t_i32_i32_i32 = self.get_type_idx(vec![ValType::I32, ValType::I32], vec![ValType::I32]);
         let t_f64_void = self.get_type_idx(vec![ValType::I64], vec![]);
         let t_f64_f64_f64 = self.get_type_idx(vec![ValType::I64, ValType::I64], vec![ValType::I64]);
         let t_f64_f64_i32 = self.get_type_idx(vec![ValType::I64, ValType::I64], vec![ValType::I32]);
@@ -219,6 +220,7 @@ impl WasmModuleEmitter {
             throw_value: next_import(),
             has_exception: next_import(),
             get_exception: next_import(),
+            map_call: next_import(),
             // Phase 4: URL
             url_parse: next_import(),
             url_get_href: next_import(),
@@ -470,6 +472,7 @@ impl WasmModuleEmitter {
             ("throw_value", t_f64_void),   // (val) -> void
             ("has_exception", t_void_i32), // () -> i32
             ("get_exception", t_void_f64), // () -> f64
+            ("map_call", t_i32_i32_i32),   // (op, base_addr) -> exception flag
             // Phase 4: URL
             ("url_parse", t_f64_f64), // (url_str) -> handle
             ("url_get_href", t_f64_f64),
