@@ -33,3 +33,33 @@ console.log("sync end");
         "sync end\nthen 42\nawait number 42\nmk 5\nrejected no\ndone"
     );
 }
+
+// A promise built in an async body calls the executor with the host's resolve and
+// reject, synchronously, as in WASM code. Expected output is Node's.
+#[test]
+fn new_promise_in_async_body_runs_its_executor() {
+    assert_eq!(
+        run_web_source(
+            r#"
+async function f(): Promise<void> {
+  console.log("f start");
+  const p = new Promise<number>((r) => setTimeout(() => r(42), 10));
+  console.log("resolved", typeof (await p), await p);
+  const q = new Promise<number>((resolve, reject) => setTimeout(() => reject(new Error("boom")), 5));
+  try {
+    await q;
+    console.log("not reached");
+  } catch (e) {
+    console.log("rejected", (e as Error).message);
+  }
+  let ran = false;
+  const s = new Promise<string>((resolve) => { ran = true; resolve("sync"); });
+  console.log("ran", ran, await s);
+}
+f().then(() => console.log("done"), (e) => console.log("threw " + e.message));
+console.log("sync end");
+"#
+        ),
+        "f start\nsync end\nresolved number 42\nrejected boom\nran true sync\ndone"
+    );
+}
