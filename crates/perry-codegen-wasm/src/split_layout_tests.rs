@@ -461,3 +461,115 @@ globalThis.document = {{createElement: () => ({{...stub}}), getElementById: () =
         "lib 42 side set"
     );
 }
+
+const SCROLL_CSS: &str = "html, body, #perry-root { overflow: auto; height: auto; }\n";
+
+fn local_css_libs() -> PageLibraries {
+    PageLibraries {
+        styles: vec![
+            PageStyle::File {
+                stem: "scroll".into(),
+                bytes: SCROLL_CSS.as_bytes().to_vec(),
+            },
+            "https://cdn.test/x.css".into(),
+        ],
+        ..PageLibraries::default()
+    }
+}
+
+// A local `--web-css` file is written beside the page under a hashed name, which the
+// page links after the runtime's stylesheet; a remote one stays a link.
+#[test]
+fn split_layout_writes_a_local_stylesheet_under_a_hashed_name() {
+    let files =
+        compile_modules_to_wasm_split(&modules(APP, "app"), "t", false, "app", &local_css_libs())
+            .unwrap();
+    assert_eq!(files.len(), 6);
+    let css = &files[4];
+    let hash = css
+        .name
+        .strip_prefix("scroll.")
+        .and_then(|r| r.strip_suffix(".css"))
+        .unwrap();
+    assert_eq!(hash, &sha256_hex(SCROLL_CSS.as_bytes())[..12]);
+    assert_eq!(css.bytes, SCROLL_CSS.as_bytes());
+    let page = text(&files[5]);
+    let runtime_css = page.find(&format!("href=\"{}\"", files[0].name)).unwrap();
+    let local = page
+        .find(&format!("<link rel=\"stylesheet\" href=\"{}\">", css.name))
+        .unwrap();
+    let remote = page
+        .find("<link rel=\"stylesheet\" href=\"https://cdn.test/x.css\">")
+        .unwrap();
+    assert!(runtime_css < local && local < remote, "{page}");
+    assert!(!page.contains("<style"), "{page}");
+}
+
+#[test]
+fn web_css_argument_reads_a_local_file_and_keeps_urls() {
+    let dir = module_dir();
+    let path = dir.join("scroll.css");
+    std::fs::write(&path, SCROLL_CSS).unwrap();
+    assert_eq!(
+        PageStyle::from_arg(path.to_str().unwrap()).unwrap(),
+        PageStyle::File {
+            stem: "scroll".into(),
+            bytes: SCROLL_CSS.as_bytes().to_vec()
+        }
+    );
+    for url in [
+        "https://cdn.test/a.css",
+        "//cdn.test/a.css",
+        "data:text/css,a{}",
+        "lib/missing.css",
+    ] {
+        assert_eq!(
+            PageStyle::from_arg(url).unwrap(),
+            PageStyle::Url(url.into())
+        );
+    }
+}
+
+// The runtime's rules are in the `perry-runtime` cascade layer in the split layout, so an
+// unlayered page stylesheet overrides `overflow: hidden` though the runtime adopts its
+// reset after every `<link>`. The single-file page layers them only when it has page
+// stylesheets, and inlines a local one.
+#[test]
+fn runtime_rules_are_in_a_cascade_layer_page_styles_override() {
+    let files = split(APP, "app", false);
+    assert!(
+        text(&files[0]).starts_with("@layer perry-runtime {\n"),
+        "{}",
+        text(&files[0])
+    );
+    assert!(text(&files[0]).trim_end().ends_with('}'));
+    for minify in [false, true] {
+        let runtime = split_runtime_js(minify);
+        assert!(
+            runtime.contains("@layer perry-runtime {"),
+            "minify={minify}"
+        );
+        assert!(runtime.contains("__perryAdoptStyle(s)"));
+    }
+    let reset = layer_reset_css(&WASM_RUNTIME_JS);
+    let open = reset.find("@layer perry-runtime {\n*, *::before").unwrap();
+    let close = reset
+        .find("progress { width: 100%; }\n}\n  `;\n  document.head.appendChild(s);")
+        .unwrap();
+    assert!(open < close);
+
+    assert!(
+        !compile_modules_to_wasm_html(&modules(APP, "app"), "t", false)
+            .unwrap()
+            .contains("@layer")
+    );
+    let html =
+        compile_modules_to_wasm_html_with(&modules(APP, "app"), "t", false, &local_css_libs())
+            .unwrap();
+    assert_eq!(html.matches("@layer perry-runtime {").count(), 2, "{html}");
+    let inline = html
+        .find(&format!("<style>\n{SCROLL_CSS}\n  </style>"))
+        .unwrap();
+    assert!(html.find("<style>\n@layer perry-runtime {").unwrap() < inline);
+    assert!(inline < html.find("https://cdn.test/x.css").unwrap());
+}
