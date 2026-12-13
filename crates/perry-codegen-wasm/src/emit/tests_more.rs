@@ -1582,6 +1582,9 @@ mod async_operator;
 #[path = "async_array_method_tests.rs"]
 mod async_array_method;
 
+#[path = "promise_constructor_tests.rs"]
+mod promise_constructor;
+
 #[path = "patched_builtin_tests.rs"]
 mod patched_builtin;
 
