@@ -642,8 +642,14 @@ pub(super) fn compile_module_entry(
             // the Swift `@main` shell references via @_silgen_name).
             let entry_name =
                 std::env::var("PERRY_ENTRY_SYMBOL").unwrap_or_else(|_| "main".to_string());
-            llmod.define_function(&entry_name, I32, vec![])
+            let params = if main_takes_argv(&entry_name, &cross_module.target_triple) {
+                vec![(I32, MAIN_ARGC.to_string()), (PTR, MAIN_ARGV.to_string())]
+            } else {
+                vec![]
+            };
+            llmod.define_function(&entry_name, I32, params)
         };
+        let hands_argv = main.params.len() == 2;
         main.startup = true;
         main.add_pre_return_void_call("js_typed_feedback_maybe_dump_trace");
         let _ = main.create_block("entry");
@@ -677,6 +683,13 @@ pub(super) fn compile_module_entry(
         }
         {
             let blk = main.block_mut(0).unwrap();
+            // argc/argv go to the runtime first: Rust's `std::env::args` is
+            // empty on musl and bionic, because a Perry `main` bypasses
+            // `lang_start` (see `js_set_process_args`). It must precede
+            // `js_gc_init_with_layouts`, which reads argv for trace events.
+            if hands_argv {
+                blk.call_void("js_set_process_args", &[(I32, MAIN_ARGC), (PTR, MAIN_ARGV)]);
+            }
             // SNAP census: the program's TLS slots lie between the anchors the
             // driver links before and after the program objects; the runner
             // protects those pages only (never runtime thread-locals).
@@ -1919,6 +1932,21 @@ pub(super) fn compile_module_entry(
         }
     }
     Ok(())
+}
+
+const MAIN_ARGC: &str = "%argc";
+const MAIN_ARGV: &str = "%argv";
+
+/// Whether the generated entry is the C `main(int argc, char **argv)` the
+/// platform's C runtime calls, so it can hand both to the runtime. A renamed
+/// entry (`PERRY_ENTRY_SYMBOL`, e.g. the iOS/watchOS `_perry_user_main`) is
+/// called with no arguments by its host shell. wasm keeps `main()`: the
+/// rename to `__main_argc_argv` would make wasi-libc fetch the arguments
+/// at startup, and Rust's std already reads them there with `args_get`.
+fn main_takes_argv(entry_name: &str, target_triple: &str) -> bool {
+    entry_name == "main"
+        && !target_triple.starts_with("wasm")
+        && super::helpers::target_os_of(target_triple) != Some("wasi")
 }
 
 fn staticlib_asset_anchor_enabled(output_type: &str, target_triple: &str) -> bool {

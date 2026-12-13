@@ -4125,6 +4125,15 @@
    ],
    "verdict": "no_heap_address",
    "why": "A zero usize placed in the perry_keys link section so the section exists even without literals; only its own address is taken (addr_of!) to anchor the section bounds, and its value is never written. Never a JsValue or arena address."
+  },
+  {
+   "file": "crates/perry-runtime/src/process.rs",
+   "names": [
+    "MAIN_ARGC",
+    "MAIN_ARGV"
+   ],
+   "verdict": "no_heap_address",
+   "why": "The C runtime's argc and argv as the generated main received them (js_set_process_args). argv points into the process's initial argument block, set up before main and alive until exit; it is never a GC heap or arena address, and no thread owns it."
   }
  ]
 }
