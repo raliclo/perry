@@ -1513,6 +1513,9 @@ mod function_bind;
 #[path = "overwritten_call_tests.rs"]
 mod overwritten_call;
 
+#[path = "ambient_function_tests.rs"]
+mod ambient_function;
+
 #[path = "object_is_tests.rs"]
 mod object_is;
 
