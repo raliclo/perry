@@ -285,12 +285,40 @@ fn global_binding_scope<'scope>(
             crate::value::js_nanbox_string(key as i64),
         )
     });
-    if crate::value::js_is_truthy(present) == 0 {
+    if crate::value::js_is_truthy(present) == 0 && !define_page_global(scope, &receiver, &name) {
         name.with_const_ptr(|key: *const crate::StringHeader| {
             throw_missing_global(crate::value::js_nanbox_string(key as i64));
         });
     }
     (receiver, name)
+}
+
+/// `--target web-runtime`: a global the program does not have, such as a
+/// `declare const`, is the page's (`web_ffi::handles`). It is defined on the
+/// program's global object at its first read.
+fn define_page_global(
+    scope: &crate::gc::RuntimeHandleScope,
+    receiver: &crate::gc::RuntimeHandle<'_>,
+    name: &crate::gc::RuntimeHandle<'_>,
+) -> bool {
+    let Some(page) = crate::value::page_handle::page_ops() else {
+        return false;
+    };
+    let key = name.with_const_ptr(|key: *const crate::StringHeader| {
+        crate::value::js_nanbox_string(key as i64)
+    });
+    let Some(value) = (page.global)(key) else {
+        return false;
+    };
+    let value = scope.root_nanbox_f64(value);
+    name.with_const_ptr(|key| {
+        crate::object::js_object_set_field_by_name(
+            crate::value::js_nanbox_get_pointer(receiver.get_nanbox_f64()) as *mut _,
+            key,
+            value.get_nanbox_f64(),
+        )
+    });
+    true
 }
 
 #[unsafe(no_mangle)]

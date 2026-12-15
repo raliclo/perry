@@ -87,7 +87,8 @@ pub(crate) struct WebRuntime {
     pub(crate) event_loop: bool,
     /// The program draws through the DOM imports.
     pub(crate) dom: bool,
-    /// The program calls a `declare function` the host implements.
+    /// Values cross between the program and the page: `declare function`
+    /// imports, the program's functions and page values.
     pub(crate) ffi: bool,
 }
 
@@ -439,6 +440,7 @@ pub(crate) fn link_wasi(
             "perry_web_ffi_closure",
             "perry_web_ffi_release",
             "js_process_pending_exit_code",
+            "perry_web_handle_pressure",
         ] {
             args.push(format!("--export={symbol}"));
         }

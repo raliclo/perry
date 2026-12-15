@@ -185,6 +185,9 @@ crate::cteval!(pure);
 /// `js_dyn_index_set_strict` is declared pure the same way.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_dyn_index_get(value: f64, index: f64) -> f64 {
+    if let Some(page) = super::page_handle::ops(value) {
+        return (page.get)(value, index);
+    }
     let bits = value.to_bits();
     // RequireObjectCoercible(base): `null[i]` / `undefined[i]` throw a
     // TypeError rather than returning undefined (test262

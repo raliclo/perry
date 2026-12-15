@@ -38,6 +38,9 @@ pub extern "C-unwind" fn js_closure_unbox_callee_checked_text(
     callee_text: *const std::ffi::c_char,
 ) -> i64 {
     let bits = callee.to_bits();
+    if let Some(page) = crate::value::page_handle::callee(callee) {
+        return page as i64;
+    }
     if !matches!(
         bits & crate::value::TAG_MASK,
         crate::value::POINTER_TAG | crate::value::HANDLE_TAG
@@ -86,6 +89,10 @@ pub extern "C-unwind" fn js_closure_unbox_callee_checked_rebind_text(
     callee_text: *const std::ffi::c_char,
 ) -> i64 {
     let bits = callee.to_bits();
+    // A page function: the call site passes `receiver` as `this`.
+    if let Some(page) = crate::value::page_handle::callee(callee) {
+        return page as i64;
+    }
     if !matches!(
         bits & crate::value::TAG_MASK,
         crate::value::POINTER_TAG | crate::value::HANDLE_TAG

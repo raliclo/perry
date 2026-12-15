@@ -41,6 +41,10 @@ pub extern "C" fn js_put_value_set(
     receiver: f64,
     strict: i32,
 ) -> f64 {
+    if let Some(page) = crate::value::page_handle::ops(target) {
+        (page.set)(target, key, value);
+        return value;
+    }
     #[cfg(feature = "native-host-objects")]
     if let Some(result) =
         crate::object::host_mutation::assign(target, key, value, receiver, strict != 0)

@@ -42,6 +42,7 @@ pub(crate) mod equality;
 mod handle;
 mod jsvalue;
 mod nanbox;
+pub(crate) mod page_handle;
 mod tags;
 pub(crate) mod to_string;
 pub(crate) mod to_string_array;
@@ -76,6 +77,7 @@ pub use tags::{
     JS_NEW_FROM_HANDLE_V8, SHORT_STRING_MAX_LEN,
 };
 // The canonical "heap object or native handle" test (#12540).
+pub(crate) use tags::is_id_handle_tag;
 pub use tags::is_reference_bits;
 
 // Crate-internal handle dispatch atomics + callback type aliases (read by

@@ -82,6 +82,9 @@ pub unsafe extern "C-unwind" fn js_iterator_step(iter: f64, next: f64, out: *mut
         }
         return i32::from(done);
     }
+    if let Some(page) = crate::value::page_handle::ops(next) {
+        return page_step(page, iter, next, out);
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let iter = scope.root_nanbox_f64(iter);
     let next = scope.root_nanbox_f64(next);
@@ -95,6 +98,34 @@ pub unsafe extern "C-unwind" fn js_iterator_step(iter: f64, next: f64, out: *mut
         0,
     );
     step_from_result(result, out)
+}
+
+/// A step of a page iterator: its `next` runs on the page, and so do the reads
+/// of the result's `done` and `value`. Page words hold no program pointer, so
+/// nothing here needs rooting.
+unsafe fn page_step(
+    page: &crate::value::page_handle::PageOps,
+    iter: f64,
+    next: f64,
+    out: *mut f64,
+) -> i32 {
+    let undefined = f64::from_bits(TAG_UNDEFINED);
+    let result = (page.call)(next, iter, undefined, std::ptr::null(), 0, false);
+    let field = |name: &[u8]| {
+        let key = crate::string::intern_ascii_literal(name);
+        (page.get)(result, crate::value::js_nanbox_string(key as i64))
+    };
+    let done = crate::value::js_is_truthy(field(b"done")) != 0;
+    let value = if done || out.is_null() {
+        undefined
+    } else {
+        field(b"value")
+    };
+    if !out.is_null() {
+        // GC_STORE_AUDIT(STACK): publish to the caller's native frame slot after reentry.
+        *out = value;
+    }
+    i32::from(done)
 }
 
 /// A for-of step the compiler emits over a proven sync generator whose body
@@ -149,6 +180,13 @@ pub unsafe extern "C-unwind" fn js_iterator_next_method(iter: f64) -> f64 {
 /// family slot, including a replacement or accessor, without a second proof
 /// or handle scope. Own properties and foreign edges keep ordinary [[Get]].
 pub(super) unsafe fn iterator_next_method_rooted(iter: &crate::gc::RuntimeHandle<'_>) -> f64 {
+    if let Some(page) = crate::value::page_handle::ops(iter.get_nanbox_f64()) {
+        let key = crate::string::intern_ascii_literal(b"next");
+        return (page.get)(
+            iter.get_nanbox_f64(),
+            crate::value::js_nanbox_string(key as i64),
+        );
+    }
     let raw = js_nanbox_get_pointer(iter.get_nanbox_f64()) as usize;
     if crate::value::addr_class::pointer_value_header(iter.get_nanbox_u64())
         .is_some_and(|h| crate::gc_type_is_object!(h.obj_type))

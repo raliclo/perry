@@ -106,6 +106,18 @@ pub(super) unsafe fn dispatch_explicit_this_call(
 
     let jsval = JSValue::from_bits(func_value.to_bits());
 
+    if let Some(page) = crate::value::page_handle::ops(func_value) {
+        let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+        return (page.call)(
+            func_value,
+            this.as_f64(),
+            undefined,
+            args_ptr,
+            args_len,
+            false,
+        );
+    }
+
     // ES class constructors have [[Construct]] but no [[Call]]. ClassRefs use
     // Perry's INT32-tagged constructor representation, so letting one fall
     // into the legacy raw-pointer path below reinterprets the tag bits as a

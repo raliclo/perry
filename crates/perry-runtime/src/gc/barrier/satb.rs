@@ -138,7 +138,7 @@ unsafe fn satb_log_slot(slot: *const u64) {
 pub(crate) fn satb_log_value(bits: u64) {
     if bits == 0
         || (super::super::barrier_store::barrier_scalar_child_skips(bits)
-            && bits & crate::value::TAG_MASK != crate::value::HANDLE_TAG)
+            && !crate::value::is_id_handle_tag(bits & crate::value::TAG_MASK))
     {
         return;
     }

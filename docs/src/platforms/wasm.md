@@ -239,27 +239,66 @@ timer functions work, as in a native build.
 Calling a function the object does not provide throws a `TypeError`, as a native build
 needs every symbol to link; `--target web-legacy` stubs it instead. The program can `catch` it,
 and whatever a function of the page throws. A call passes the arguments the program
-writes, whatever the declaration lists. Host objects handed to the program stay alive for the
-page's lifetime: the host never releases a handle. There is no `bootPerryWasm`:
-the host starts itself.
+writes, whatever the declaration lists. There is no `bootPerryWasm`: the host starts itself.
 
 | Value | Perry to page | Page to Perry |
 | --- | --- | --- |
 | number, boolean, `null`, `undefined`, string | the same value | the same value |
 | object or array made by the program | a copy, as `JSON.parse(JSON.stringify(value))`, except that functions stay | |
 | function of the program, alone or in an object or array | a JavaScript function that calls it | the program's own function |
-| any other JavaScript object or function | | an opaque handle; passing it back gives the page the same object |
-
-A handle's properties cannot be read, but the page answers for it where the program converts
-it. `String(handle)`, a template and `+` give the page's `String(value)`. `JSON.stringify`
-gives the page's JSON, also for a handle nested in an object of the program. `await` (and
-`Promise.resolve` or `Promise.all`) of a page promise waits for it while the program's timers
-keep running; a rejection arrives as the error a call would throw.
+| any other JavaScript object or function | | a page value (below); passing it back gives the page the same object |
 
 Unlike `--target web-legacy`, the page cannot change the program's objects, and a `bigint` throws a
 `TypeError`. A `: void` function returns `undefined`. Names starting with `js_` or `perry_` and
 `perry.nativeLibrary` symbols are linked, not imported, and only calls in the declaring module
 reach the page.
+
+#### Page values
+
+A page object or function the program receives, from a `declare function`, a property
+read or a call into the program, is a page value: the program uses it as JavaScript
+code uses the object, and each operation runs on the page. What an operation returns
+crosses as a `declare function`'s return value does, so a nested object is another page
+value and a page function is callable.
+
+| In the program | On the page |
+| --- | --- |
+| `h.x`, `h[k]`, `h[0]`, `h.length` | the same read |
+| `h.m(a)`, `f(a)`, `new H(a)` | the same call, with `h` as `this`; the arguments cross as a `declare function`'s do |
+| `h.x = v`, `delete h.x`, `k in h`, `typeof h` | the same; a program object stored on the page is a copy |
+| `String(h)`, `` `${h}` ``, `"" + h` | `String(h)` |
+| `JSON.stringify(h)`, also nested in a program value | the page's JSON of `h` |
+| `for (const v of h)`, `const [a, b] = h` | the page's iterator of `h` |
+| `await h`, `Promise.all([h])` | waits for the page promise while the program's timers keep running; a rejection arrives as the error a call would throw |
+
+A page value compares equal to itself (`===`), as the host gives one object one id.
+
+A `declare const` (also `let` or `var`) in a compiled module names a page global: the
+first read asks `__ffiImports[name]`, then `globalThis[name]`, and keeps the answer on
+the program's global object. A program with neither such a declaration nor a
+`declare function` links without the page imports, so it also runs under Wasmtime. A
+page module can therefore hand an ES module to the program without putting it on
+`globalThis`:
+
+```html
+<script type="module">
+  import * as React from "./react.mjs";
+  globalThis.__ffiImports = { React };
+</script>
+<script type="module" src="./perry-host.js"></script>
+```
+
+```typescript
+declare const React: any;
+const [count, setCount] = React.useState(0);
+```
+
+`typeof React` before its first read is `"undefined"`.
+
+The host releases a page value once the program can no longer reach it: each full
+collection reports the ids its trace reached, and the host drops the others that existed
+when the trace began. Holding many page values requests a full collection, so the
+table stays within about twice the number the program holds.
 
 #### Program functions on the page
 
@@ -295,8 +334,8 @@ program with that status, even when the page catches what the call throws.
 
 The program keeps each closure alive while the page can reach the function. When the
 page's garbage collector frees it, a `FinalizationRegistry` releases the closure; there
-is nothing to release by hand. Page objects passed to a program function are handles,
-which, as above, are never released.
+is nothing to release by hand. Page objects passed to a program function are page
+values, released as above.
 
 ## Module-Level Constants
 

@@ -15,6 +15,7 @@ use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, JSValue, SHORT_STRI
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+pub(crate) mod handles;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -69,6 +70,7 @@ const FULFILLED: i32 = -2;
 /// only a program with `declare function` imports links it.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_web_ffi_install() {
+    handles::install();
     crate::value::js_set_handle_to_string(page_string);
     crate::json::page_handle::install(page_json);
     crate::promise::js_register_foreign_promise_adapter(adopt);

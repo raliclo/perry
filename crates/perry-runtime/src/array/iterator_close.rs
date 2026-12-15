@@ -3,6 +3,9 @@ use super::{is_object_like_value, throw_iterator_result_not_object};
 
 #[inline(never)]
 fn call_protocol(iter_value: f64, arg: Option<f64>, name: &[u8]) -> Option<f64> {
+    if let Some(page) = crate::value::page_handle::ops(iter_value) {
+        return page_protocol(page, iter_value, arg, name);
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let iter = scope.root_nanbox_f64(iter_value);
     let arg = arg.map(|value| scope.root_nanbox_f64(value));
@@ -39,6 +42,27 @@ fn call_protocol(iter_value: f64, arg: Option<f64>, name: &[u8]) -> Option<f64> 
         throw_iterator_result_not_object();
     }
     Some(result)
+}
+
+/// The same protocol call on a page iterator: the method is read and called on
+/// the page, and its result is the page's.
+fn page_protocol(
+    page: &crate::value::page_handle::PageOps,
+    iter: f64,
+    arg: Option<f64>,
+    name: &[u8],
+) -> Option<f64> {
+    let key = crate::string::js_string_from_bytes_longlived(name.as_ptr(), name.len() as u32);
+    let method = (page.get)(iter, crate::value::js_nanbox_string(key as i64));
+    if matches!(
+        method.to_bits(),
+        crate::value::TAG_UNDEFINED | crate::value::TAG_NULL
+    ) {
+        return None;
+    }
+    let args = arg.as_slice();
+    let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+    Some(unsafe { (page.call)(method, iter, undefined, args.as_ptr(), args.len(), false) })
 }
 
 fn iterator_close_if_not_done(iter: f64, done: f64) -> f64 {

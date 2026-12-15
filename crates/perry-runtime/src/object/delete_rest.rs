@@ -490,6 +490,9 @@ pub extern "C" fn js_object_delete_field_value(
     obj_value: f64,
     key: *const crate::StringHeader,
 ) -> i32 {
+    if let Some(page) = crate::value::page_handle::ops(obj_value) {
+        return (page.delete)(obj_value, crate::value::js_nanbox_string(key as i64)) as i32;
+    }
     #[cfg(perry_contract_checks)]
     crate::contracts::hard_value(obj_value, "delete");
     // A class reference (`delete C.m` for a `static m()`) is INT32-tagged, so
@@ -559,6 +562,9 @@ pub extern "C" fn js_object_delete_named_value(
 /// `js_object_delete_field_value`, delegating real objects to the dynamic path.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_object_delete_dynamic_value(obj_value: f64, key: f64) -> i32 {
+    if let Some(page) = crate::value::page_handle::ops(obj_value) {
+        return (page.delete)(obj_value, key) as i32;
+    }
     // A native namespace's members live in its module tables and the
     // override table, not in its keys.
     if let Some(result) = unsafe { super::nm_delete_member(obj_value, key) } {

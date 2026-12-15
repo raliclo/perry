@@ -342,7 +342,7 @@ pub(super) fn mark_precise_root_in_scope(
 ) -> bool {
     let Some(addr) = root.address() else {
         if let PreciseRoot::JSValue(bits) = root {
-            if bits & TAG_MASK == crate::value::HANDLE_TAG {
+            if crate::value::is_id_handle_tag(bits & TAG_MASK) {
                 observe_handle_root(bits, valid_ptrs);
             }
             verify_jsvalue_root_word(bits, "scanned");
