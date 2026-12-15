@@ -517,7 +517,8 @@ fn main_inner() -> Result<()> {
     };
 
     let result = match command {
-        Commands::Compile(args) => {
+        Commands::Compile(mut args) => {
+            args.quiet = cli.quiet;
             let target = args.target.as_deref().unwrap_or("native").to_string();
             let r = commands::compile::run(args, cli.format, use_color, cli.verbose);
             if telemetry_active {
