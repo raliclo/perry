@@ -565,6 +565,38 @@ fn executable_main_hands_argc_argv_to_the_runtime_first() {
         "arm64-apple-ios17.0"
     ));
 
+    // Apple mobile entries may be renamed at link time (`__perry_user_main`,
+    // `_perry_main_init`, arm64_32 `ld -r -alias`) and called with no
+    // arguments, so they keep the zero-argument ABI and forward nothing.
+    for apple in [
+        "arm64-apple-ios17.0",
+        "arm64-apple-ios17.0-simulator",
+        "arm64-apple-tvos17.0",
+        "arm64-apple-xros1.0",
+        "arm64-apple-watchos10.0",
+        "arm64-apple-watchos10.0-simulator",
+    ] {
+        assert!(!super::main_takes_argv("main", apple), "{apple}");
+        let mut opts = entry_opts("executable");
+        opts.target = Some(apple.to_string());
+        let ir = String::from_utf8(compile_module(&empty_module(), opts).unwrap()).unwrap();
+        let main = crate::testing::root_slots::function_slice(&ir, "main");
+        assert!(
+            main.starts_with("define i32 @main()"),
+            "{apple}: renamed entry must keep main()\n{main}"
+        );
+        assert!(
+            !main.contains("call void @js_set_process_args("),
+            "{apple}: must not forward argc/argv\n{main}"
+        );
+    }
+    // arm64_32 (the `ld -r -alias` path) is refused by the backend (#11378),
+    // so only its signature choice can be checked.
+    assert!(!super::main_takes_argv(
+        "main",
+        "arm64_32-apple-watchos10.0"
+    ));
+
     let dylib = emitted_ir("dylib");
     assert!(
         !dylib.contains("call void @js_set_process_args("),

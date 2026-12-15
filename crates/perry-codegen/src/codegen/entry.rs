@@ -1940,13 +1940,21 @@ const MAIN_ARGV: &str = "%argv";
 /// Whether the generated entry is the C `main(int argc, char **argv)` the
 /// platform's C runtime calls, so it can hand both to the runtime. A renamed
 /// entry (`PERRY_ENTRY_SYMBOL`, e.g. the iOS/watchOS `_perry_user_main`) is
-/// called with no arguments by its host shell. wasm keeps `main()`: the
-/// rename to `__main_argc_argv` would make wasi-libc fetch the arguments
-/// at startup, and Rust's std already reads them there with `args_get`.
+/// called with no arguments by its host shell. iOS, tvOS, watchOS and
+/// visionOS keep `main()` too: the link step may rename `_main` afterwards
+/// (`__perry_user_main` for the game loop, `_perry_main_init` for the Swift
+/// shell, or an arm64_32 `ld -r -alias`), and those callers pass nothing.
+/// They lose nothing: Rust's std reads argv there via `_NSGetArgv`. wasm
+/// keeps `main()`: the rename to `__main_argc_argv` would make wasi-libc
+/// fetch the arguments at startup, and Rust's std already reads them there
+/// with `args_get`.
 fn main_takes_argv(entry_name: &str, target_triple: &str) -> bool {
     entry_name == "main"
         && !target_triple.starts_with("wasm")
-        && super::helpers::target_os_of(target_triple) != Some("wasi")
+        && !matches!(
+            super::helpers::target_os_of(target_triple),
+            Some("wasi" | "ios" | "tvos" | "watchos" | "visionos")
+        )
 }
 
 fn staticlib_asset_anchor_enabled(output_type: &str, target_triple: &str) -> bool {
