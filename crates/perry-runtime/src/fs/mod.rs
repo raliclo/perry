@@ -1750,9 +1750,12 @@ fn encoded_string_ptr(bytes: &[u8], encoding: &str) -> *mut StringHeader {
         "hex" => crate::buffer::hex_encode_into_string(bytes),
         "base64" => crate::buffer::base64_encode_into_string(bytes),
         "base64url" => crate::buffer::base64url_encode_into_string(bytes),
-        "ascii" | "latin1" | "binary" | "utf8" | "utf-8" => {
-            js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32)
+        // A non-UTF-8 OS name (a readlink target) reads as Node's lossy text.
+        "utf8" | "utf-8" => {
+            let text = String::from_utf8_lossy(bytes);
+            js_string_from_bytes(text.as_ptr(), text.len() as u32)
         }
+        "ascii" | "latin1" | "binary" => js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32),
         _ => js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32),
     }
 }
@@ -1940,7 +1943,7 @@ fn readlink_result(path_value: f64) -> Result<Vec<u8>, crate::error::CoreError> 
             None => return Ok(Vec::new()),
         };
         match fs::read_link(&path_str) {
-            Ok(p) => Ok(p.to_string_lossy().as_bytes().to_vec()),
+            Ok(p) => Ok(p.into_os_string().into_encoded_bytes()),
             Err(err) => Err(fs_error(&err, "readlink", &path_str)),
         }
     }
