@@ -112,3 +112,88 @@ for (let k = 0; k < 4; k++) {
 }
 console.log("acc", acc);
 console.log("inline", forLoop(1.0) + 0.0, "" + nested(1));
+
+// Other whole-number last returns, from the issue's extended list. Each also
+// returns 0.25 from inside a construct.
+const NONE = -1;
+function zeroPointZero(a: number): number {
+  for (const q in { x: 1 }) { if (a > 0.1) return 0.25; }
+  return 0.0;
+}
+function minusOne(a: number): number {
+  blk: { if (a < -5) break blk; if (a > 0.1) return 0.25; }
+  return -1;
+}
+function parenZero(a: number): number {
+  switch (a > 0 ? 1 : 2) { case 1: if (a > 0.1) return 0.25; break; }
+  return (0);
+}
+function ternary(a: number): number {
+  try { throw new Error("x"); } catch (e) { if (a > 0.1) return 0.25; }
+  return a > 5 ? 1 : 0;
+}
+function bitOr(a: number): number {
+  do { if (a > 0.1) return 0.25; } while (a < 0);
+  return a | 0;
+}
+function shiftRight(a: number): number {
+  let i = 0;
+  while (i < 3) { if (a > 0.1) return 0.25; i = i + 1; }
+  return a >> 1;
+}
+function moduleConst(a: number): number {
+  for (let i = 0; i < 2; i++) { if (a > 0.1) return 0.25; }
+  return NONE;
+}
+// No return outside the loop at all.
+function noVisibleReturn(a: number): number {
+  while (true) { if (a > 0.1) return 0.25; if (a < -100) break; }
+}
+// `return g()` of an affected g, from a top-level function.
+function forwards(a: number): number {
+  return forLoop(a);
+}
+// The same body as forLoop in forms that never took the integer path.
+const arrowForm = (a: number): number => {
+  for (let i = 0; i < 2; i = i + 1) { if (a > 0.1) { return 0.25; } }
+  return 1.0;
+};
+class Holder {
+  m(a: number): number {
+    for (let i = 0; i < 2; i = i + 1) { if (a > 0.1) { return 0.25; } }
+    return 1.0;
+  }
+}
+
+const extended: Array<(a: number) => number> = [
+  zeroPointZero, minusOne, parenZero, ternary, bitOr, shiftRight,
+  moduleConst, noVisibleReturn, forwards, arrowForm,
+];
+const e1 = zeroPointZero(1.5);
+const e2 = minusOne(1.5);
+const e3 = parenZero(1.5);
+const e4 = ternary(1.5);
+const e5 = bitOr(1.5);
+const e6 = shiftRight(1.5);
+const e7 = moduleConst(1.5);
+const e8 = noVisibleReturn(1.5);
+const e9 = forwards(1.5);
+const e10 = arrowForm(1.5);
+const e11 = new Holder().m(1.5);
+console.log("const", e1, e2, e3, e4, e5, e6, e7, e8, e9, e10, e11);
+let s1 = 0;
+s1 = zeroPointZero(1.5);
+let s2 = 0;
+s2 = ternary(1.5);
+let s3 = 0;
+s3 = noVisibleReturn(1.5);
+let s4 = 0;
+s4 = forwards(1.5);
+console.log("assign", s1, s2, s3, s4);
+function viaReturn(a: number): number { return moduleConst(a); }
+function viaReturn2(a: number): number { return shiftRight(a); }
+const t1 = viaReturn(1.5);
+const t2 = viaReturn2(1.5);
+console.log("return", t1, t2);
+console.log("whole", minusOne(0), parenZero(0), ternary(0), bitOr(0), moduleConst(0));
+console.log("indirect", extended.map((f) => f(1.5)).join(" "));
