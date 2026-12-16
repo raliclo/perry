@@ -1,0 +1,1 @@
+- tests: a runtime unit test pins that `fn.call(...)` reaching the by-name method tower is answered by the Function-shape path before any probe, the mechanism behind the untyped-receiver `fn.call` speedup (#10505).

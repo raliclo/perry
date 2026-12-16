@@ -376,4 +376,50 @@ mod tests {
             (*obj).parent_class_id = saved;
         }
     }
+
+    extern "C" fn add_two(
+        _c: *const ClosureHeader,
+        _this: crate::closure::JsThis,
+        a: f64,
+        b: f64,
+    ) -> f64 {
+        a + b
+    }
+
+    /// #10505: `add.call(null, a, b)` on an untyped receiver reaches the
+    /// by-name tower; the shape path must answer it before any probe.
+    #[test]
+    fn call_through_the_by_name_tower_is_answered_by_the_shape_path() {
+        let _lock = crate::gc::global_side_table_test_lock();
+        let _no_gc = crate::gc::GcSuppressScope::new();
+        unsafe {
+            let saved = crate::closure::shape::FUNCTION_PROTOTYPE_PTR.load(Ordering::Acquire);
+            let proto = crate::object::js_object_alloc(0, 0);
+            let call = crate::closure::js_closure_alloc(
+                crate::object::global_this::function_prototype_call_thunk_for_test(),
+                0,
+            );
+            crate::object::js_object_set_field_by_name(
+                proto,
+                key("call"),
+                crate::value::js_nanbox_pointer(call as i64),
+            );
+            crate::closure::shape::FUNCTION_PROTOTYPE_PTR.store(proto as i64, Ordering::Release);
+            let add = crate::closure::js_closure_alloc(crate::fn_info!(add_two, 2), 0);
+            let add_v = crate::value::js_nanbox_pointer(add as i64);
+            let args = [f64::from_bits(crate::value::TAG_NULL), 5.0, 1.0];
+            let before = hits();
+            let result = super::super::native_call_method_tower(
+                add_v,
+                b"call".as_ptr() as *const i8,
+                4,
+                args.as_ptr(),
+                args.len(),
+                std::ptr::null(),
+            );
+            assert_eq!(result, 6.0);
+            assert_eq!(hits(), before + 1, "fn.call fell through to the probe ladder");
+            crate::closure::shape::FUNCTION_PROTOTYPE_PTR.store(saved, Ordering::Release);
+        }
+    }
 }
