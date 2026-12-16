@@ -413,19 +413,13 @@ pub extern "C" fn js_object_literal_store_accessor(
         let get_bits = if getter.get_nanbox_u64() == undef {
             existing_get.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(
-                getter.get_nanbox_u64(),
-                crate::value::js_nanbox_pointer(obj_handle.get_raw_mut_ptr::<ObjectHeader>() as i64),
-            )
+            getter.get_nanbox_u64()
         };
         let get_bits = scope.root_nanbox_u64(get_bits);
         let set_bits = if setter.get_nanbox_u64() == undef {
             existing_set.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(
-                setter.get_nanbox_u64(),
-                crate::value::js_nanbox_pointer(obj_handle.get_raw_mut_ptr::<ObjectHeader>() as i64),
-            )
+            setter.get_nanbox_u64()
         };
         let set_bits = scope.root_nanbox_u64(set_bits);
         let pair = super::accessor_pair::pair_new(super::accessor_pair::Accessor {

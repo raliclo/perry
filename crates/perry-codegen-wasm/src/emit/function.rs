@@ -374,7 +374,8 @@ impl WasmModuleEmitter {
         // Field initializers: class_init_field(this, field_name, value) via mem_call
         let emit_field_inits = |func: &mut Function| {
             if declares_private_instance_elements(class) {
-                let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+                let mut ctx =
+                    FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
                 ctx.emit_class_bridge(func, "class_init_brand", &class.name, &[&Expr::This]);
                 func.instruction(&Instruction::Drop);
             }
