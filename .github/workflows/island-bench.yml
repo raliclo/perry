@@ -1,0 +1,166 @@
+name: Island bench
+run-name: ${{ format('Island bench / {0}', inputs.perry_ref || github.ref_name) }}
+
+# Record-only Perry-vs-React "island" speed test (benchmarks/island-bench/).
+# Fork-only: it runs on integration pushes and on demand, never upstream.
+# It fails only when a page errors or computes a wrong result, never on speed.
+#
+# The perry under test is built from `perry_ref` (default: this commit). The
+# benchmark sources always come from this commit, so a dispatch on the bench
+# branch can measure an integration branch that does not carry them.
+# `--web-layout split` and `--web-module` exist only in integration builds.
+
+on:
+  push:
+    branches: ['integ/**']
+  workflow_dispatch:
+    inputs:
+      perry_ref:
+        description: 'Branch, tag or SHA whose perry is benchmarked (empty: this commit)'
+        type: string
+        default: ''
+      rounds:
+        description: 'Alternating Perry/React rounds'
+        type: string
+        default: '6'
+      iters:
+        description: 'Iterations per round'
+        type: string
+        default: '300'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: island-bench-${{ github.ref }}-${{ inputs.perry_ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "13.0"
+
+jobs:
+  bench:
+    name: bench (${{ matrix.os }}, ${{ matrix.backend }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+        # TODO(web): add `web` (the web-runtime page). It needs a perry built
+        # with `--features target-wasi` (setup-llvm22 `static-lld: true`) and a
+        # React hand-off that does not rely on --web-module.
+        backend: [web-legacy]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
+    steps:
+      - name: Checkout the perry source under test (inline git)
+        env:
+          CHECKOUT_REF: ${{ inputs.perry_ref || github.sha }}
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$CHECKOUT_REF"
+          git checkout --force --detach FETCH_HEAD
+          echo "PERRY_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          # The benchmark sources come from the workflow's own commit.
+          git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$GITHUB_SHA"
+          bench="$RUNNER_TEMP/island"
+          mkdir -p "$bench"
+          git archive FETCH_HEAD benchmarks/island-bench | tar -x -C "$bench"
+          echo "BENCH_DIR=$bench/benchmarks/island-bench" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        run: |
+          set -euo pipefail
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | tr -d '\r')
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-llvm22
+
+      # Same reason as test.yml's windows-build: Git Bash's Perl cannot run
+      # vendored OpenSSL's Configure.
+      - name: Find a complete Perl (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          while IFS= read -r perl_exe; do
+            perl_exe=${perl_exe%$'\r'}
+            [ -n "$perl_exe" ] || continue
+            if "$(cygpath -u "$perl_exe")" -MIPC::Cmd -MPod::Usage -MLocale::Maketext::Simple -e1 2>/dev/null; then
+              printf 'OPENSSL_SRC_PERL=%s\n' "$perl_exe" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          done < <(where.exe perl 2>/dev/null; echo 'C:\Strawberry\perl\bin\perl.exe')
+          echo "::error::no complete Windows Perl for vendored OpenSSL Configure"
+          exit 1
+
+      # Saved from every ref (perry-rust-cache saves only from main, which never
+      # runs this workflow). Branch-scoped, so it pays off on re-runs.
+      - uses: ./.github/actions/perry/Swatinem/rust-cache
+        with:
+          prefix-key: v1-island-bench
+          shared-key: perry-release
+          cache-on-failure: true
+          save-if: 'true'
+
+      # --target web-legacy needs only the compiler: the page runtime is
+      # embedded in it, and no runtime archive is linked.
+      - name: Build perry (release)
+        run: cargo build --release -p perry
+
+      - name: Setup Node.js
+        uses: ./.github/actions/perry/actions/setup-node # v7
+        with:
+          node-version-file: .node-version
+
+      - name: Cache the Playwright browser
+        uses: ./.github/actions/perry/actions/cache # v6
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-1.66.0-chromium-shell-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install benchmark dependencies
+        working-directory: ${{ env.BENCH_DIR }}
+        run: |
+          set -euo pipefail
+          npm ci --no-audit --no-fund
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            npx playwright install --with-deps --only-shell chromium
+          else
+            npx playwright install --only-shell chromium
+          fi
+
+      - name: Build the Perry page and the React twin
+        working-directory: ${{ env.BENCH_DIR }}
+        run: |
+          perry="$GITHUB_WORKSPACE/target/release/perry"
+          [[ "$RUNNER_OS" == Windows ]] && perry="$perry.exe"
+          node build.mjs --perry "$perry" --backend "${{ matrix.backend }}"
+
+      - name: Run the benchmark
+        working-directory: ${{ env.BENCH_DIR }}
+        env:
+          ROUNDS: ${{ inputs.rounds || '6' }}
+          ITERS: ${{ inputs.iters || '300' }}
+          LABEL: ${{ matrix.os }} ${{ matrix.backend }} perry@${{ env.PERRY_SHA }}
+        run: |
+          node bench.mjs --rounds "$ROUNDS" --iters "$ITERS" --label "$LABEL" \
+            --out "results/island-bench-${{ matrix.os }}-${{ matrix.backend }}.json"
+
+      - name: Upload the result
+        if: always()
+        uses: ./.github/actions/perry/actions/upload-artifact # v7
+        with:
+          name: island-bench-${{ matrix.os }}-${{ matrix.backend }}
+          path: ${{ env.BENCH_DIR }}/results/
+          if-no-files-found: warn
+          retention-days: 30
