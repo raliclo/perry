@@ -1,0 +1,1 @@
+- `--target web`: a `declare function` the host does not provide in `__ffiImports` calls the page global of that name when it runs, instead of always returning `undefined`; while no such global function exists the call is still a no-op.
