@@ -3,18 +3,27 @@ run-name: ${{ format('Island bench / {0}', inputs.perry_ref || github.ref_name) 
 
 # Record-only Perry-vs-React "island" speed test (benchmarks/island-bench/).
 # Fork-only: it runs on integration pushes and on demand, never upstream.
-# It fails only when a page errors or computes a wrong result, never on speed.
+# It fails only when a page errors or computes a wrong result (or a build
+# cannot be told apart from its baseline), never on speed.
 #
-# The perry under test is built from `perry_ref` (default: this commit). The
-# benchmark sources always come from this commit, so a dispatch on the bench
-# branch can measure an integration branch that does not carry them.
-# `--web-layout split` and `--web-module` exist only in integration builds.
+# Each job builds perry twice, from `perry_ref` ("new") and `baseline_ref`
+# ("old"), in separate checkouts with separate target dirs and cache keys, and
+# benchmarks both against the React twin in one interleaved run. The benchmark
+# sources always come from this commit, so a dispatch on the bench branch can
+# measure integration branches that do not carry them. `--web-layout split`
+# and `--web-module` exist only in integration builds.
+#
+# Backends: macOS and Windows measure `web-legacy`. Linux measures `web-legacy`
+# and `web` in one run, from one `target-wasi` build per ref (that build serves
+# both backends), so it also reports web/web-legacy. `web` stays Linux-only:
+# scripts/wasi_toolchain.sh is Unix-only, and test.yml's web-runtime-browser
+# job runs only on Linux.
 
 on:
   push:
     # A push to the bench branch itself only registers the workflow with
     # GitHub (a file off the default branch is unknown until an event runs
-    # it); the job below skips it, so dispatch can target that branch.
+    # it); the jobs below skip it, so dispatch can target that branch.
     branches: ['integ/**', 'ci/island-bench']
   workflow_dispatch:
     inputs:
@@ -22,20 +31,24 @@ on:
         description: 'Branch, tag or SHA whose perry is benchmarked (empty: this commit)'
         type: string
         default: ''
+      baseline_ref:
+        description: 'Perry to compare against, e.g. integ/2026-12-19 (empty: the newest older integ/* branch when perry_ref is integ/*, else none; "none": one build)'
+        type: string
+        default: ''
+      rows:
+        description: 'List lengths, comma-separated'
+        type: string
+        default: '5,50,200'
       rounds:
-        description: 'Alternating Perry/React rounds'
+        description: 'Rounds per list length (page order rotates each round)'
         type: string
-        default: '6'
-      iters:
-        description: 'Iterations per round'
-        type: string
-        default: '300'
+        default: '10'
 
 permissions:
   contents: read
 
 concurrency:
-  group: island-bench-${{ github.ref }}-${{ inputs.perry_ref }}
+  group: island-bench-${{ github.ref }}-${{ inputs.perry_ref }}-${{ inputs.baseline_ref }}
   cancel-in-progress: true
 
 env:
@@ -43,51 +56,129 @@ env:
   MACOSX_DEPLOYMENT_TARGET: "13.0"
 
 jobs:
+  refs:
+    name: pick the baseline
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/integ/')
+    runs-on: ubuntu-latest
+    outputs:
+      perry_ref: ${{ steps.pick.outputs.perry_ref }}
+      baseline_ref: ${{ steps.pick.outputs.baseline_ref }}
+      note: ${{ steps.pick.outputs.note }}
+    steps:
+      - name: Resolve perry_ref and baseline_ref
+        id: pick
+        env:
+          PERRY_REF: ${{ inputs.perry_ref }}
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+        run: |
+          set -euo pipefail
+          new="${PERRY_REF:-$GITHUB_SHA}"
+          # The name an automatic baseline is chosen against.
+          name="${PERRY_REF:-$GITHUB_REF_NAME}"
+          base="$BASELINE_REF"
+          note=""
+          if [[ "$base" == none ]]; then
+            base=""
+            note="One build measured: baseline_ref is none."
+          elif [[ -z "$base" ]]; then
+            if [[ "$name" == integ/* ]]; then
+              # Only integ/* branches are candidates; names sort by their date.
+              base=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" 'refs/heads/integ/*' \
+                | sed 's#^.*refs/heads/##' | LC_ALL=C sort \
+                | LC_ALL=C awk -v cur="$name" '$0 < cur' | tail -n 1)
+              if [[ -n "$base" ]]; then
+                note="Baseline $base: the newest integ/* branch older than $name."
+              else
+                note="One build measured: no integ/* branch is older than $name."
+              fi
+            else
+              note="One build measured: no baseline_ref given and $name is not an integ/* branch."
+            fi
+          else
+            note="Baseline $base: given as baseline_ref."
+          fi
+          {
+            echo "perry_ref=$new"
+            echo "baseline_ref=$base"
+            echo "note=$note"
+          } >> "$GITHUB_OUTPUT"
+          echo "perry_ref=$new baseline_ref=${base:-<none>}"
+          echo "$note"
+
   bench:
-    name: bench (${{ matrix.os }}, ${{ matrix.backend }})
+    name: bench (${{ matrix.os }}, ${{ matrix.backends }})
+    needs: refs
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
-        # TODO(web): add `web` (the web-runtime page). It needs a perry built
-        # with `--features target-wasi` (setup-llvm22 `static-lld: true`) and a
-        # React hand-off that does not rely on --web-module.
-        backend: [web-legacy]
-    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/integ/')
+        include:
+          - os: macos-latest
+            backends: web-legacy
+            cargo_features: ''
+            cache_key: perry-release
+          - os: windows-latest
+            backends: web-legacy
+            cargo_features: ''
+            cache_key: perry-release
+          - os: ubuntu-latest
+            backends: web-legacy,web
+            cargo_features: --features target-wasi
+            cache_key: perry-release-target-wasi
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+    timeout-minutes: 180
     defaults:
       run:
         shell: bash
     env:
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/../ms-playwright
+      PERRY_REF: ${{ needs.refs.outputs.perry_ref }}
+      BASELINE_REF: ${{ needs.refs.outputs.baseline_ref }}
+      WEB: ${{ contains(matrix.backends, 'web,') || endsWith(matrix.backends, ',web') }}
     steps:
-      - name: Checkout the perry source under test (inline git)
+      - name: Checkout the perry sources under test and the baseline (inline git)
         env:
-          CHECKOUT_REF: ${{ inputs.perry_ref || github.sha }}
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          fetch() { git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$1"; }
           git init
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$CHECKOUT_REF"
+          fetch "$PERRY_REF"
           git checkout --force --detach FETCH_HEAD
           echo "PERRY_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
           # The benchmark sources come from the workflow's own commit.
-          git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$GITHUB_SHA"
+          fetch "$GITHUB_SHA"
           bench="$RUNNER_TEMP/island"
           mkdir -p "$bench"
           # tar -C would read the drive colon of a Windows path as a remote host.
           git archive FETCH_HEAD benchmarks/island-bench | (cd "$bench" && tar -x)
           echo "BENCH_DIR=$bench/benchmarks/island-bench" >> "$GITHUB_ENV"
+          BASELINE_DIR="$RUNNER_TEMP/perry-baseline"
+          echo "BASELINE_DIR=$BASELINE_DIR" >> "$GITHUB_ENV"
+          if [[ -n "$BASELINE_REF" ]]; then
+            mkdir -p "$BASELINE_DIR"
+            cd "$BASELINE_DIR"
+            git init
+            git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+            fetch "$BASELINE_REF"
+            git checkout --force --detach FETCH_HEAD
+            echo "BASELINE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          fi
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchains
         run: |
           set -euo pipefail
-          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml | tr -d '\r')
-          rustup toolchain install "$channel" --profile minimal
-          rustup default "$channel"
+          targets=()
+          [[ "$WEB" == true ]] && targets=(--target wasm32-wasip1)
+          channel() { sed -n 's/^channel = "\(.*\)"/\1/p' "$1/rust-toolchain.toml" | tr -d '\r'; }
+          new=$(channel .)
+          rustup toolchain install "$new" --profile minimal ${targets[@]+"${targets[@]}"}
+          rustup default "$new"
+          if [[ -n "$BASELINE_REF" ]]; then
+            old=$(channel "$BASELINE_DIR")
+            [[ "$old" == "$new" ]] || rustup toolchain install "$old" --profile minimal ${targets[@]+"${targets[@]}"}
+          fi
           echo "CARGO_INCREMENTAL=0" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-llvm22
 
@@ -109,18 +200,101 @@ jobs:
           exit 1
 
       # Saved from every ref (perry-rust-cache saves only from main, which never
-      # runs this workflow). Branch-scoped, so it pays off on re-runs.
-      - uses: ./.github/actions/perry/Swatinem/rust-cache
+      # runs this workflow). One cache per checkout (`key`) and per feature set
+      # (`shared-key`): neither build restores the other's target dir, so
+      # neither can link the other's stale archives.
+      - name: Cache the build under test
+        uses: ./.github/actions/perry/Swatinem/rust-cache
         with:
-          prefix-key: v1-island-bench
-          shared-key: perry-release
+          prefix-key: v2-island-bench
+          shared-key: ${{ matrix.cache_key }}
+          key: new
+          cache-on-failure: true
+          save-if: 'true'
+      - name: Cache the baseline build
+        if: env.BASELINE_REF != ''
+        uses: ./.github/actions/perry/Swatinem/rust-cache
+        with:
+          prefix-key: v2-island-bench
+          shared-key: ${{ matrix.cache_key }}
+          key: baseline
+          workspaces: ${{ runner.temp }}/perry-baseline -> target
           cache-on-failure: true
           save-if: 'true'
 
       # --target web-legacy needs only the compiler: the page runtime is
-      # embedded in it, and no runtime archive is linked.
-      - name: Build perry (release)
-        run: cargo build --release -p perry
+      # embedded in it. On Linux the target-wasi build also serves --target web.
+      - name: Build perry (release), under test and baseline
+        run: |
+          set -euo pipefail
+          exe=""; [[ "$RUNNER_OS" == Windows ]] && exe=".exe"
+          cargo build --release -p perry ${{ matrix.cargo_features }}
+          # Windows-form paths ($GITHUB_WORKSPACE, $RUNNER_TEMP): node runs them.
+          echo "PERRY_NEW=$GITHUB_WORKSPACE/target/release/perry$exe" >> "$GITHUB_ENV"
+          if [[ -z "$BASELINE_REF" ]]; then exit 0; fi
+          cd "$BASELINE_DIR"
+          if cargo build --release -p perry ${{ matrix.cargo_features }}; then
+            echo "PERRY_OLD=$BASELINE_DIR/target/release/perry$exe" >> "$GITHUB_ENV"
+            echo "OLD_WEB=$WEB" >> "$GITHUB_ENV"
+          elif [[ "$WEB" == true ]] && cargo build --release -p perry; then
+            echo "PERRY_OLD=$BASELINE_DIR/target/release/perry$exe" >> "$GITHUB_ENV"
+            echo "OLD_WEB=false" >> "$GITHUB_ENV"
+            echo "SKIP_NOTE=The baseline does not build with target-wasi: web A/B skipped, web-legacy A/B kept." >> "$GITHUB_ENV"
+          else
+            echo "SKIP_NOTE=The baseline does not build: one build measured." >> "$GITHUB_ENV"
+          fi
+
+      - name: Build the wasm32-wasip1 runtime archives (web)
+        if: env.WEB == 'true'
+        run: |
+          set -euo pipefail
+          eval "$(./scripts/wasi_toolchain.sh "$RUNNER_TEMP/wasi")"
+          kit() {
+            local archive
+            archive=$(cd "$1" && python3 scripts/wasi_build_runtime.py wasm32-wasip1 | sed -n 's/^WASI archive: //p' | tail -n 1)
+            [[ -n "$archive" ]] || return 1
+            mkdir -p "$2" && cp "$archive" "$2/"
+          }
+          kit . "$RUNNER_TEMP/kit-new"
+          echo "KIT_NEW=$RUNNER_TEMP/kit-new" >> "$GITHUB_ENV"
+          if [[ "${OLD_WEB:-false}" == true ]]; then
+            if kit "$BASELINE_DIR" "$RUNNER_TEMP/kit-old"; then
+              echo "KIT_OLD=$RUNNER_TEMP/kit-old" >> "$GITHUB_ENV"
+            else
+              echo "OLD_WEB=false" >> "$GITHUB_ENV"
+              echo "SKIP_NOTE=The baseline's wasm32-wasip1 runtime does not build: web A/B skipped, web-legacy A/B kept." >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Record and check the two builds
+        env:
+          NOTE: ${{ needs.refs.outputs.note }}
+        run: |
+          set -euo pipefail
+          sum() { if command -v sha256sum >/dev/null; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1; }
+          {
+            echo "### Island bench builds (${{ matrix.os }})"
+            echo
+            echo "$NOTE ${SKIP_NOTE:-}"
+            echo
+            echo "| build | ref | commit | --version | perry sha256 |"
+            echo "|---|---|---|---|---|"
+            echo "| new | \`$PERRY_REF\` | \`$PERRY_SHA\` | \`$("$PERRY_NEW" --version)\` | \`$(sum "$PERRY_NEW" | head -c 12)\` |"
+            if [[ -n "${PERRY_OLD:-}" ]]; then
+              echo "| old | \`$BASELINE_REF\` | \`$BASELINE_SHA\` | \`$("$PERRY_OLD" --version)\` | \`$(sum "$PERRY_OLD" | head -c 12)\` |"
+            fi
+            echo
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${PERRY_OLD:-}" ]]; then
+            if [[ "$PERRY_REF" != "$BASELINE_REF" && "$PERRY_SHA" == "$BASELINE_SHA" ]]; then
+              echo "::error::perry_ref $PERRY_REF and baseline_ref $BASELINE_REF are the same commit $PERRY_SHA"
+              exit 1
+            fi
+            if [[ "$PERRY_SHA" != "$BASELINE_SHA" && "$(sum "$PERRY_NEW")" == "$(sum "$PERRY_OLD")" ]]; then
+              echo "::error::two different commits produced the same perry binary: one build served the other"
+              exit 1
+            fi
+          fi
 
       - name: Setup Node.js
         uses: ./.github/actions/perry/actions/setup-node # v7
@@ -144,28 +318,37 @@ jobs:
             npx playwright install --only-shell chromium
           fi
 
-      - name: Build the Perry page and the React twin
+      - name: Build the Perry pages and the React twins
         working-directory: ${{ env.BENCH_DIR }}
         run: |
-          perry="$GITHUB_WORKSPACE/target/release/perry"
-          [[ "$RUNNER_OS" == Windows ]] && perry="$perry.exe"
-          node build.mjs --perry "$perry" --backend "${{ matrix.backend }}"
+          set -euo pipefail
+          args=(--backends "${{ matrix.backends }}" --perry "$PERRY_NEW")
+          [[ -n "${PERRY_OLD:-}" ]] && args+=(--baseline "$PERRY_OLD")
+          if [[ "$WEB" == true ]]; then
+            args+=(--runtime-dir "$KIT_NEW")
+            if [[ "${OLD_WEB:-false}" == true ]]; then
+              args+=(--baseline-runtime-dir "$KIT_OLD")
+            else
+              args+=(--web-baseline=)
+            fi
+          fi
+          node build.mjs "${args[@]}"
 
       - name: Run the benchmark
         working-directory: ${{ env.BENCH_DIR }}
         env:
-          ROUNDS: ${{ inputs.rounds || '6' }}
-          ITERS: ${{ inputs.iters || '300' }}
-          LABEL: ${{ matrix.os }} ${{ matrix.backend }} perry@${{ env.PERRY_SHA }}
+          ROWS: ${{ inputs.rows || '5,50,200' }}
+          ROUNDS: ${{ inputs.rounds || '10' }}
+          LABEL: ${{ matrix.os }} perry@${{ env.PERRY_SHA }}${{ env.BASELINE_SHA && format(' vs {0}', env.BASELINE_SHA) || '' }}
         run: |
-          node bench.mjs --rounds "$ROUNDS" --iters "$ITERS" --label "$LABEL" \
-            --out "results/island-bench-${{ matrix.os }}-${{ matrix.backend }}.json"
+          node bench.mjs --rows "$ROWS" --rounds "$ROUNDS" --label "$LABEL" \
+            --out "results/island-bench-${{ matrix.os }}.json"
 
       - name: Upload the result
         if: always()
         uses: ./.github/actions/perry/actions/upload-artifact # v7
         with:
-          name: island-bench-${{ matrix.os }}-${{ matrix.backend }}
+          name: island-bench-${{ matrix.os }}
           path: ${{ env.BENCH_DIR }}/results/
           if-no-files-found: warn
           retention-days: 30
