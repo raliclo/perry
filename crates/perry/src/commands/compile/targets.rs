@@ -1382,6 +1382,66 @@ fn wasm_init_order(entry: &PathBuf, deps: &HashMap<PathBuf, Vec<PathBuf>>) -> Ve
     sorted
 }
 
+/// Output directory and file stem for `--web-layout split`. `-o` naming an existing
+/// directory, or ending in a separator, keeps the input's stem.
+#[cfg(any(feature = "backend-wasm", test))]
+fn split_layout_location(output: Option<&Path>, input_stem: &str) -> Result<(PathBuf, String)> {
+    let Some(out) = output else {
+        return Ok((PathBuf::from("."), input_stem.to_string()));
+    };
+    let names_dir = out.is_dir()
+        || out
+            .as_os_str()
+            .to_string_lossy()
+            .ends_with(std::path::is_separator);
+    if names_dir {
+        return Ok((out.to_path_buf(), input_stem.to_string()));
+    }
+    if out.extension().is_some_and(|e| e == "wasm") {
+        return Err(anyhow!(
+            "--web-layout split writes a page with its scripts and module; give -o a directory or a stem, not a .wasm file"
+        ));
+    }
+    let has_html_ext = out.extension().is_some_and(|e| e == "html" || e == "htm");
+    let stem = if has_html_ext {
+        out.file_stem()
+    } else {
+        out.file_name()
+    };
+    let stem = stem
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| anyhow!("-o {} has no usable file name", out.display()))?;
+    let dir = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    Ok((dir.to_path_buf(), stem.to_string()))
+}
+
+/// Writes the split layout and returns the page's path.
+#[cfg(feature = "backend-wasm")]
+fn write_split_layout(
+    modules: &[(String, perry_hir::Module)],
+    title: &str,
+    minify: bool,
+    output: Option<&Path>,
+    format: OutputFormat,
+    libs: &perry_codegen_wasm::PageLibraries,
+) -> Result<PathBuf> {
+    let (dir, stem) = split_layout_location(output, title)?;
+    let files =
+        perry_codegen_wasm::compile_modules_to_wasm_split(modules, title, minify, &stem, libs)?;
+    fs::create_dir_all(&dir)?;
+    for file in &files {
+        let path = dir.join(&file.name);
+        fs::write(&path, &file.bytes)?;
+        if matches!(format, OutputFormat::Text) {
+            println!("  {} ({} bytes)", path.display(), file.bytes.len());
+        }
+    }
+    Ok(dir.join(format!("{stem}.html")))
+}
+
 /// Compile for WebAssembly target: emit WASM binary + JS runtime bridge
 #[cfg(feature = "backend-wasm")]
 pub(super) fn compile_for_wasm(
@@ -1460,15 +1520,42 @@ pub(super) fn compile_for_wasm(
         PathBuf::from(format!("{}.html", stem))
     };
 
-    if output_path.extension().is_some_and(|e| e == "wasm") {
+    let libs = perry_codegen_wasm::PageLibraries {
+        styles: args.web_css.clone(),
+        scripts: args.web_script.clone(),
+        modules: args
+            .web_module
+            .iter()
+            .map(|spec| perry_codegen_wasm::ModuleLibrary::parse(spec))
+            .collect(),
+    };
+
+    let output_path = if args.web_layout == super::WebLayout::Split {
+        write_split_layout(
+            &modules,
+            title,
+            minify,
+            args.output.as_deref(),
+            format,
+            &libs,
+        )?
+    } else if output_path.extension().is_some_and(|e| e == "wasm") {
+        if !libs.is_empty() {
+            return Err(anyhow!(
+                "--web-css, --web-script and --web-module go into the HTML page; a .wasm output has none"
+            ));
+        }
         // Raw WASM binary output
         let wasm = perry_codegen_wasm::compile_modules_to_wasm(&modules)?;
         fs::write(&output_path, &wasm)?;
+        output_path
     } else {
         // HTML with embedded WASM
-        let html = perry_codegen_wasm::compile_modules_to_wasm_html(&modules, title, minify)?;
+        let html =
+            perry_codegen_wasm::compile_modules_to_wasm_html_with(&modules, title, minify, &libs)?;
         fs::write(&output_path, &html)?;
-    }
+        output_path
+    };
 
     let file_size = fs::metadata(&output_path).map(|m| m.len()).unwrap_or(0);
     match format {
@@ -1560,5 +1647,37 @@ mod wasm_init_order_tests {
             ),
             ["/p/y.ts", "/p/z.ts", "/p/a.ts"]
         );
+    }
+}
+
+#[cfg(test)]
+mod split_layout_location_tests {
+    use super::*;
+
+    fn location(output: Option<&str>) -> Result<(PathBuf, String)> {
+        split_layout_location(output.map(Path::new), "demo")
+    }
+
+    #[test]
+    fn output_names_the_directory_and_stem() {
+        let dir = std::env::temp_dir();
+        let cases = [
+            (None, ".", "demo"),
+            (Some("app"), ".", "app"),
+            (Some("dist/app"), "dist", "app"),
+            (Some("dist/app.html"), "dist", "app"),
+            (Some("dist/app.v2"), "dist", "app.v2"),
+            (Some("dist/"), "dist/", "demo"),
+            (Some(dir.to_str().unwrap()), dir.to_str().unwrap(), "demo"),
+        ];
+        for (output, want_dir, want_stem) in cases {
+            let (got_dir, got_stem) = location(output).unwrap();
+            assert_eq!(
+                (got_dir, got_stem.as_str()),
+                (PathBuf::from(want_dir), want_stem),
+                "{output:?}"
+            );
+        }
+        assert!(location(Some("dist/app.wasm")).is_err());
     }
 }
