@@ -4163,6 +4163,15 @@
    ],
    "verdict": "no_heap_address",
    "why": "Invalid-box warning counters. Each is passed by reference (`&NAME`, which is what defeats the counter-only rule) to warn_invalid_box, whose only use of it is `count.fetch_add(1, Ordering::Relaxed)` to cap the PERRY_DEBUG report at three per accessor; nothing else names them. A count, never an address."
+  },
+  {
+   "file": "crates/perry-runtime/src/process.rs",
+   "names": [
+    "MAIN_ARGC",
+    "MAIN_ARGV"
+   ],
+   "verdict": "no_heap_address",
+   "why": "The C runtime's argc and argv as the generated main received them (js_set_process_args). argv points into the process's initial argument block, set up before main and alive until exit; it is never a GC heap or arena address, and no thread owns it."
   }
  ]
 }
