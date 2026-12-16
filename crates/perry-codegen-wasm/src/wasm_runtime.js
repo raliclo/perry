@@ -117,9 +117,11 @@ let __madeHostView = false;
 // Each `__hostCallback` function mapped to its closure, which the program reads back
 // from a host object it stored the closure on.
 const hostCallbackClosures = new WeakMap();
+// Set once a callback was made: until then allocHandle does no extra lookup for a function.
+let __madeHostCallback = false;
 
 function allocHandle(obj) {
-  if (typeof obj === 'function') obj = hostCallbackClosures.get(obj) ?? obj;
+  if (__madeHostCallback && typeof obj === 'function') obj = hostCallbackClosures.get(obj) ?? obj;
   else if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
   const reference = __holdsProperties(obj);
   const primitive = typeof obj === 'symbol' || typeof obj === 'bigint';
@@ -8033,6 +8035,7 @@ function __hostCallback(value) {
     }, __PerryClosure.protoKindOf(value));
     hostCallbacks.set(value, fn);
     hostCallbackClosures.set(fn, value);
+    __madeHostCallback = true;
   }
   return hostCallbacks.get(value);
 }
