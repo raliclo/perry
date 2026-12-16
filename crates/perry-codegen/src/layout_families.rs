@@ -68,6 +68,10 @@ pub enum FamilyKey {
     /// the layout. A store compiled for the layout reads the byte
     /// ([`FamilyKey::plain`]).
     Defined(String, u8),
+    /// A symbol of node's own library the runtime binds
+    /// (`perry_runtime_symbol_atom_<n>`), a plain data property when
+    /// present: the symbol keys a native parent's constructor adds.
+    RuntimeSymbol(u32),
 }
 
 impl FamilyKey {
@@ -75,15 +79,17 @@ impl FamilyKey {
     pub fn name(&self) -> Option<&str> {
         match self {
             FamilyKey::Name(n) | FamilyKey::Defined(n, _) => Some(n),
-            FamilyKey::Private(_) => None,
+            FamilyKey::Private(_) | FamilyKey::RuntimeSymbol(_) => None,
         }
     }
 
-    /// The key's atom spelling: the property name, or the private field's
-    /// qualified storage name.
-    pub fn spelling(&self) -> &str {
+    /// The key's string atom spelling: the property name, or the private
+    /// field's qualified storage name. `None` for a runtime symbol, whose
+    /// atom the runtime defines.
+    pub fn spelling(&self) -> Option<&str> {
         match self {
-            FamilyKey::Name(n) | FamilyKey::Private(n) | FamilyKey::Defined(n, _) => n,
+            FamilyKey::Name(n) | FamilyKey::Private(n) | FamilyKey::Defined(n, _) => Some(n),
+            FamilyKey::RuntimeSymbol(_) => None,
         }
     }
 
@@ -139,7 +145,10 @@ impl From<String> for FamilyKey {
 
 impl std::fmt::Display for FamilyKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.spelling())
+        match self {
+            FamilyKey::RuntimeSymbol(n) => write!(f, "@@runtime_symbol_{n}"),
+            k => f.write_str(k.spelling().unwrap_or_default()),
+        }
     }
 }
 
@@ -1631,12 +1640,9 @@ fn program_families(
         // the constructor bodies from the root. The initialization is open
         // while nothing that may run code has been evaluated since the birth.
         let mut owns = Vec::with_capacity(chain.len() + 1);
-        if let Some((_, native_keys)) = native {
+        if let Some((_, native_keys)) = &native {
             owns.push(OwnKeys {
-                keys: native_keys
-                    .iter()
-                    .map(|k| (FamilyKey::Name(k.to_string()), false))
-                    .collect(),
+                keys: native_keys.iter().map(|k| (k.clone(), false)).collect(),
                 super_inert: false,
                 leaks: false,
             });
@@ -1693,7 +1699,7 @@ fn program_families(
         let parent = chain
             .get(1)
             .map(|p| p.id)
-            .or(native.map(|(id, _)| id))
+            .or(native.as_ref().map(|(id, _)| *id))
             .unwrap_or(0);
         if explain() {
             eprintln!(
