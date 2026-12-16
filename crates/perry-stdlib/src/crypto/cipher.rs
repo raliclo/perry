@@ -738,7 +738,7 @@ fn block_crypt(
 pub struct CipherState {
     kind: CipherKind,
     encrypt: bool,
-    key: Vec<u8>,
+    key: Zeroizing<Vec<u8>>,
     iv: Vec<u8>,
     auth_tag_len: usize,
     buffer: Vec<u8>,
@@ -845,7 +845,7 @@ pub(super) unsafe fn create_cipher_handle(
             "ERR_CRYPTO_UNKNOWN_CIPHER",
         );
     };
-    let key = bytes_from_ptr(key_ptr);
+    let key = secret_bytes_from_ptr(key_ptr);
     let iv = bytes_from_ptr(iv_ptr);
     // node validates the IV before the key. GCM accepts any non-empty IV,
     // ChaCha20-Poly1305 a 96-bit nonce (RFC 8439), ECB none, key wrap 8
@@ -1882,6 +1882,17 @@ unsafe fn cipher_step(
 }
 
 #[cfg(test)]
+mod zeroize_tests {
+    use super::*;
+
+    /// #15740: the cipher's copy of the key clears when the payload drops.
+    #[test]
+    fn cipher_key_copy_is_cleared_on_drop() {
+        let _: fn(&CipherState) -> &Zeroizing<Vec<u8>> = |state| &state.key;
+    }
+}
+
+#[cfg(test)]
 mod ecb_tests {
     use super::*;
 
@@ -1976,7 +1987,7 @@ mod stream_step_tests {
         CipherState {
             kind: CipherKind::Aes256Gcm,
             encrypt,
-            key: vec![0; 32],
+            key: Zeroizing::new(vec![0; 32]),
             iv: vec![0; 12],
             auth_tag_len: 16,
             buffer: Vec::new(),
