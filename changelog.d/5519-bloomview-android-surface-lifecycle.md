@@ -1,0 +1,1 @@
+Android `BloomView` now follows its `SurfaceView` surface lifecycle (#5519): a `SurfaceHolder.Callback` releases the cached `ANativeWindow*` on `surfaceDestroyed`, so `bloomViewGetNativeHandle` returns 0 while the surface is gone and a live window once it is recreated, instead of a window on a dead buffer queue. The cached reference no longer leaks for the view's lifetime.
