@@ -343,7 +343,10 @@ pub struct CompileArgs {
     pub web_layout: WebLayout,
 
     /// `--target web-legacy`: a stylesheet the page links before the app starts. Repeatable.
-    #[arg(long = "web-css", value_name = "URL")]
+    /// A local file is copied beside the page under a hashed name (split layout) or
+    /// inlined (single file); a remote URL stays a link. Page stylesheets override the
+    /// runtime's reset.
+    #[arg(long = "web-css", value_name = "URL|FILE")]
     pub web_css: Vec<String>,
 
     /// `--target web-legacy`: a classic script the page runs before the app starts, in the
