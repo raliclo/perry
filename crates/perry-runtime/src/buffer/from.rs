@@ -671,8 +671,10 @@ pub extern "C" fn js_uint8array_new(val: f64) -> *mut BufferHeader {
     }
     // Plain IEEE double (upper16 < 0x7FFC or > 0x7FFF) — numeric length.
     // Node applies ToIndex (NaN → 0, truncate toward zero) and throws a
-    // RangeError on a negative / out-of-range length (#3662).
-    if !(0x7FFC..=0x7FFF).contains(&top16) {
+    // RangeError on a negative / out-of-range length (#3662). An inline
+    // (SSO) string carries its own tag below that band and takes ToNumber.
+    let short_string = crate::value::JSValue::from_bits(bits).is_short_string();
+    if !(0x7FFC..=0x7FFF).contains(&top16) && !short_string {
         // `uint8array_length_or_throw` already throws for lengths above
         // `i32::MAX` (#5067), so the cast is in range here.
         let len = uint8array_length_or_throw(val);
@@ -1299,3 +1301,7 @@ pub extern "C" fn js_buffer_concat_with_length(
     super::validate::validate_concat_length(total_length);
     js_buffer_concat_impl(arr_ptr, normalize_buffer_concat_total_length(total_length))
 }
+
+#[cfg(test)]
+#[path = "from_tests.rs"]
+mod tests;
