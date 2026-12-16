@@ -283,6 +283,15 @@ impl<'a> FuncEmitCtx<'a> {
         self.emit_number_or_bridge(func, bridge, &operands, fast);
     }
 
+    /// `bridge(args...)` through mem_call: the operation without a `NUM_IMPORTS` entry.
+    fn emit_bridge_call(&mut self, func: &mut Function, bridge: &str, args: &[&Expr]) {
+        self.emit_frame_begin(func, args.len() as u32);
+        for (i, arg) in args.iter().enumerate() {
+            self.emit_store_arg(func, i as u32, arg);
+        }
+        self.emit_memcall(func, bridge, args.len() as u32);
+    }
+
     pub(super) fn emit_number_unary_import(
         &mut self,
         func: &mut Function,
@@ -290,7 +299,10 @@ impl<'a> FuncEmitCtx<'a> {
         bridge: &str,
         import: &str,
     ) {
-        let idx = self.rt().num(import);
+        let Some(idx) = self.rt().num(import) else {
+            self.emit_bridge_call(func, bridge, &[x]);
+            return;
+        };
         self.emit_number_unary(func, x, bridge, |ctx, func| {
             ctx.emit_number_operand(func, ctx.temp_local);
             func.instruction(&Instruction::Call(idx));
@@ -305,7 +317,10 @@ impl<'a> FuncEmitCtx<'a> {
         bridge: &str,
         import: &str,
     ) {
-        let idx = self.rt().num(import);
+        let Some(idx) = self.rt().num(import) else {
+            self.emit_bridge_call(func, bridge, &[a, b]);
+            return;
+        };
         self.emit_number_binary(func, a, b, bridge, |ctx, func| {
             ctx.emit_number_operand(func, ctx.temp_local);
             ctx.emit_number_operand(func, ctx.temp_store_local);
@@ -317,7 +332,10 @@ impl<'a> FuncEmitCtx<'a> {
     /// which is exact (and gives 0 for -2³¹ % -1); copysign then gives a zero remainder
     /// the dividend's sign. Any other pair of numbers takes the imported `%`.
     pub(super) fn emit_number_mod(&mut self, func: &mut Function, a: &Expr, b: &Expr) {
-        let num_mod = self.rt().num("num_mod");
+        let Some(num_mod) = self.rt().num("num_mod") else {
+            self.emit_bridge_call(func, "js_mod", &[a, b]);
+            return;
+        };
         self.emit_number_binary(func, a, b, "js_mod", |ctx, func| {
             let (a, b, tb) = (ctx.temp_local, ctx.temp_store_local, ctx.temp_local_i32);
             for local in [a, b] {

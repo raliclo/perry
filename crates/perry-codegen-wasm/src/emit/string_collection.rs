@@ -240,6 +240,15 @@ impl WasmModuleEmitter {
     }
 
     pub(super) fn collect_strings_in_expr(&mut self, expr: &Expr) {
+        // A hint for `NUM_IMPORTS` only: an operation the emitter meets without them takes
+        // its bridge (see `RuntimeImports::num`).
+        if !self.uses_num_imports {
+            self.uses_num_imports = match expr {
+                Expr::Binary { op, .. } => matches!(op, BinaryOp::Mod | BinaryOp::Pow),
+                Expr::NativeMethodCall { module, .. } => module == "Math",
+                _ => expr_is_math(expr),
+            };
+        }
         match expr {
             Expr::ScopedTemp { value, body, .. } => {
                 self.collect_strings_in_expr(value);
@@ -884,4 +893,35 @@ impl WasmModuleEmitter {
             }),
         }
     }
+}
+
+/// An `Expr::Math*` node: the ones `try_emit_expr_math` lowers.
+fn expr_is_math(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::MathPow(..)
+            | Expr::MathAtan2(..)
+            | Expr::MathHypot(..)
+            | Expr::MathImul(..)
+            | Expr::MathLog(..)
+            | Expr::MathLog2(..)
+            | Expr::MathLog10(..)
+            | Expr::MathLog1p(..)
+            | Expr::MathExp(..)
+            | Expr::MathExpm1(..)
+            | Expr::MathSin(..)
+            | Expr::MathCos(..)
+            | Expr::MathTan(..)
+            | Expr::MathAsin(..)
+            | Expr::MathAcos(..)
+            | Expr::MathAtan(..)
+            | Expr::MathSinh(..)
+            | Expr::MathCosh(..)
+            | Expr::MathTanh(..)
+            | Expr::MathAsinh(..)
+            | Expr::MathAcosh(..)
+            | Expr::MathAtanh(..)
+            | Expr::MathCbrt(..)
+            | Expr::MathClz32(..)
+    )
 }
