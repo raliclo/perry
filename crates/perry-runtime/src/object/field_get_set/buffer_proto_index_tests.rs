@@ -119,3 +119,23 @@ fn node_buffer_reads_inherited_typed_array_methods() {
     let bare = bare as *const crate::ObjectHeader;
     assert!(object::js_object_get_field_by_name(bare, key("join")).is_undefined());
 }
+
+/// A `Buffer`'s chain runs through `Uint8Array.prototype`, so a key added
+/// there is `in` every Buffer (node: `Uint8Array.prototype.zz = 1;
+/// "zz" in Buffer.alloc(8)` is `true`), exactly as for a plain `Uint8Array`.
+#[test]
+fn node_buffer_in_sees_a_uint8array_prototype_key() {
+    let _no_gc = crate::gc::GcSuppressScope::new();
+    let proto = object::builtin_prototype_value("Uint8Array");
+    object::js_get_global_this_builtin_value(b"Buffer".as_ptr(), 6);
+    let proto = value::js_nanbox_get_pointer(proto) as *mut crate::ObjectHeader;
+    object::js_object_set_field_by_name(proto, key("zz9347"), 1.0);
+    let name = value::js_nanbox_string(key("zz9347") as i64);
+    let buf = buffer::js_buffer_alloc(8, 0);
+    assert!(buffer::is_node_buffer(buf as usize));
+    let u8 = buffer::js_uint8array_alloc(8);
+    for (what, addr) in [("Uint8Array", u8 as i64), ("Buffer", buf as i64)] {
+        let present = object::js_in_operator(value::js_nanbox_pointer(addr), name);
+        assert_eq!(present.to_bits(), crate::value::TAG_TRUE, "{what}");
+    }
+}

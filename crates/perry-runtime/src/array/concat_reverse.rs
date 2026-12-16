@@ -255,6 +255,9 @@ pub extern "C" fn js_array_reverse(arr: *mut ArrayHeader) -> *mut ArrayHeader {
     if let Some(ta) = typed_array_receiver(arr) {
         return crate::typedarray_hook_slots::js_typed_array_reverse(ta) as *mut ArrayHeader;
     }
+    if let Some(buf) = crate::array::header::node_buffer_in_place(arr, "reverse", &[]) {
+        return buf;
+    }
     let arr = clean_arr_ptr_mut(arr);
     if arr.is_null() {
         return arr;
