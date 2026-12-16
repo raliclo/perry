@@ -291,3 +291,55 @@ console.log([c["#x@y"].name, (C as any)["#s@t"].name, c.q(), c["#x@y"](), (C as 
         "#x@y,#s@t,#p3,1,2"
     );
 }
+
+// A private name belongs to one evaluation of its class: two evaluations of one class
+// expression, and two classes that both spell `#y`, do not share it. An instance holds a
+// private method or accessor because its constructor installed it, so an object that
+// only inherits from an instance does not, and an instance whose prototype changes
+// still does. Expected output is Node 26.12.1's.
+#[test]
+fn a_private_brand_belongs_to_one_class_evaluation_and_its_instances() {
+    assert_eq!(
+        run_web_source(
+            r#"
+const make = () => class {
+  static #s = 1;
+  static #sm() { return 1; }
+  #x = 1;
+  #m() { return 2; }
+  get #g() { return 3; }
+  static has(o: any) { return [#s in o, #sm in o, #x in o, #m in o, #g in o].join("/"); }
+  static read(o: any) { try { return o.#x; } catch (e: any) { return e.constructor.name; } }
+  static call(o: any) { try { return o.#m(); } catch (e: any) { return e.constructor.name; } }
+  static sread(o: any) { try { return o.#s; } catch (e: any) { return e.constructor.name; } }
+};
+const A = make(), B = make();
+const a = new A(), b = new B();
+console.log(A.has(A), A.has(B), A.has(a), A.has(b), B.has(b));
+console.log(A.read(a), A.read(b), A.call(a), A.call(b), A.sread(A), A.sread(B));
+class P { #x = 1; static has(o: any) { return #x in o; } }
+class Q { #x = 2; }
+function f() { return class C { #y = 1; #n() { return 0; } static has(o: any) { return (#y in o) + "/" + (#n in o); } }; }
+function g() { return class C { #y = 1; #n() { return 0; } }; }
+const C1 = f(), C2 = g();
+console.log(P.has(new P()), P.has(new Q()), C1.has(new C1()), C1.has(new C2()));
+class R {
+  #m() { return 7; }
+  get #g() { return 8; }
+  static has(o: any) { return (#m in o) + "/" + (#g in o); }
+  static call(o: any) { try { return o.#m() + o.#g; } catch (e: any) { return e.constructor.name; } }
+}
+const r = new R();
+const child = Object.create(r);
+console.log(R.has(r), R.has(child), R.call(r), R.call(child));
+Object.setPrototypeOf(r, null);
+console.log(R.has(r));
+"#
+        ),
+        "true/true/false/false/false false/false/false/false/false false/false/true/true/true false/false/false/false/false false/false/true/true/true\n\
+1 TypeError 2 TypeError 1 TypeError\n\
+true false true/true false/false\n\
+true/true false/false 15 TypeError\n\
+true/true"
+    );
+}
