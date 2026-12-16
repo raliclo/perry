@@ -399,6 +399,8 @@ mod exprs_more;
 mod helpers;
 mod native;
 #[cfg(test)]
+mod object_rest_tests;
+#[cfg(test)]
 mod scoped_temp_tests;
 mod stmts;
 
