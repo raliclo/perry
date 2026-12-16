@@ -1,0 +1,1 @@
+`execFile` / `execFileSync` with a file name of at most five bytes (`execFileSync("echo", ...)`) no longer crashes with a segfault. The literal is an inline short string, and the native call received its tag bits as a pointer; the file argument is now read as a string, as `exec`'s command already is.

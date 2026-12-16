@@ -73,6 +73,7 @@ const SPAWN_BELOW: &[&str] = &[
 const EXEC_FILE_BELOW: &[&str] = &[
     "js_child_process_validate_command",
     "js_child_process_validate_args",
+    "js_ffi_arg_ptr",
 ];
 
 /// Lower one `child_process` argument list into `group`, rooting each operand
@@ -499,7 +500,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 let args_v = slot_box(ctx, g, at[1], &undef)?;
                 let opts_v = slot_box(ctx, g, at[2], &undef)?;
                 let cb_v = slot_box(ctx, g, at[3], &undef)?;
-                let file_str = slot_ptr(ctx, g, at[0])?;
+                let file_str = slot_str_ptr(ctx, g, at[0])?;
                 Ok(ctx.block().call(
                     DOUBLE,
                     "js_child_process_exec_file",
@@ -535,7 +536,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 }
                 let args_v = slot_box(ctx, g, at[1], &undef)?;
                 let opts_v = slot_box(ctx, g, at[2], &undef)?;
-                let file_str = slot_ptr(ctx, g, at[0])?;
+                let file_str = slot_str_ptr(ctx, g, at[0])?;
                 Ok(ctx.block().call(
                     DOUBLE,
                     "js_child_process_exec_file_sync",
