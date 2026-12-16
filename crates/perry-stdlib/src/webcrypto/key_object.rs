@@ -221,6 +221,16 @@ pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64) -> f64 {
     }
 }
 
+/// node's `export({ format: "pem" })` of an Ed25519 / X25519 KeyObject: the
+/// PKCS#8 or SPKI PEM, not the surrogate string the KeyObject holds.
+pub(super) unsafe fn js_webcrypto_key_object_export_pem(key_bits: f64) -> f64 {
+    let pem = string_from_jsvalue(key_bits.to_bits())
+        .and_then(|key| crate::crypto::util::curve25519_pem_from_surrogate(&key))
+        .unwrap_or_else(|| throw_type_error("KeyObject.export receiver is not a KeyObject"));
+    let ptr = perry_runtime::js_string_from_bytes(pem.as_ptr(), pem.len() as u32);
+    f64::from_bits(JSValue::string_ptr(ptr).bits())
+}
+
 /// Read a registered CryptoKey's raw material straight out of its BufferHeader.
 ///
 /// SAFETY: callers must have resolved `addr` through `lookup_crypto_key` first,
