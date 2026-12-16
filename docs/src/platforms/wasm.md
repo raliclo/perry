@@ -284,6 +284,33 @@ a native symbol image, and `widgetSetWidth` / `widgetSetHeight` size it (1em by 
 ships one SVG per symbol name it uses, typically from an openly licensed icon set; Apple's SF
 Symbols may not be redistributed. A name without a file leaves the space empty.
 
+### DOM interop
+
+A JavaScript library the page loads, such as three.js, GSAP or reveal.js, meets
+the widget tree through the DOM:
+
+| Function | Web | Native targets |
+|----------|-----|----------------|
+| `widgetSetClass(w, name)` | Sets the element's `className` | No-op |
+| `widgetSetId(w, id)` | Sets the element's `id` | No-op |
+| `widgetElement(w)` | The widget's element, e.g. the `<canvas>` of a `Canvas` | `undefined` |
+| `HostView(elementOrTag)` | A widget whose element is the given element, or a new element with that tag name, mounted where the widget is added | `undefined` |
+
+```typescript,no-test
+import { App, Canvas, VStack, widgetElement } from "perry/ui";
+declare const THREE: any;
+
+const view = Canvas(320, 240);
+const renderer = new THREE.WebGLRenderer({ canvas: widgetElement(view) });
+App({ title: "cube", width: 320, height: 240, body: VStack(0, [view]) });
+```
+
+Perry lays widgets out with flexbox inside `#perry-root`, so an element a
+library expects to own the whole page (reveal.js's `.reveal`) needs a size from
+the widget (`widgetSetWidth`/`widgetSetHeight`) or from its CSS. `examples/web-libs/`
+has a three.js, a GSAP and a reveal.js app, each beside the same page written in
+plain JavaScript.
+
 ## FFI Support
 
 The WASM target supports external FFI functions declared with `declare function`. They become WASM imports under the `"ffi"` namespace:
