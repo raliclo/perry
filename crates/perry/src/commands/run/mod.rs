@@ -229,6 +229,7 @@ pub fn run(args: RunArgs, format: OutputFormat, use_color: bool, verbose: u8) ->
         source_root: None,
         source_root_target: None,
         macro_import_stack: Vec::new(),
+        quiet: false,
         input: input.clone(),
         output: Some(match &page_dir {
             Some(dir) => dir.path().to_path_buf(),
