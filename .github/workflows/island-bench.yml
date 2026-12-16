@@ -12,7 +12,10 @@ run-name: ${{ format('Island bench / {0}', inputs.perry_ref || github.ref_name) 
 
 on:
   push:
-    branches: ['integ/**']
+    # A push to the bench branch itself only registers the workflow with
+    # GitHub (a file off the default branch is unknown until an event runs
+    # it); the job below skips it, so dispatch can target that branch.
+    branches: ['integ/**', 'ci/island-bench']
   workflow_dispatch:
     inputs:
       perry_ref:
@@ -50,6 +53,7 @@ jobs:
         # with `--features target-wasi` (setup-llvm22 `static-lld: true`) and a
         # React hand-off that does not rely on --web-module.
         backend: [web-legacy]
+    if: github.event_name != 'push' || startsWith(github.ref, 'refs/heads/integ/')
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
