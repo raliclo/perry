@@ -8,3 +8,6 @@
   still name it. A churn of 1M objects ends with 5 live handles instead of 2.4M, and
   the page heap at 1.3 MB instead of 255 MB. Collection waits while an async body is
   suspended.
+  A dropped string's id is reused rather than deleted from the table, because a sparse
+  table becomes a V8 dictionary that made every string operation slower and doubled
+  the DOM time per update.

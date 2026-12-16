@@ -61,7 +61,7 @@ function __padBigintArgs(fn, prefix, bigintArgs, caps = 0) {
 
 // NaN-box helpers
 function nanboxString(id) {
-  if (stringTable.length - __stringScanFrom >= __handleGcMin && !__handleGcQueued) __scheduleHandleGc();
+  if (stringTable.length - __stringScanFrom >= __stringGcAt && !__handleGcQueued) __scheduleHandleGc();
   return u64ToF64((STRING_TAG << 48n) | BigInt(id));
 }
 function nanboxPointer(id) {
@@ -113,10 +113,15 @@ function allocHandle(obj) {
 // the WASM globals, the frames of running WASM or JS (none at the start of a macrotask,
 // which is the only place a collection runs), suspended async bodies (whose f64 locals
 // are invisible, so none may be suspended), closure captures, the pending exception,
-// and ids handed to foreign code (pinned). Ids are never reused. String literals, whose
-// ids the module embeds as constants, are never dropped.
+// and ids handed to foreign code (pinned). Handle ids are never reused; a string id is
+// reused only once no holder names it (see __newString). String literals, whose ids the
+// module embeds as constants, are never dropped.
+// A collection costs time in proportion to what it keeps plus what it scans, so the next
+// one waits until at least as much again has been allocated: the cost per allocation
+// stays constant however much the page keeps alive.
 let __handleGcMin = 8192;
 let __handleGcAt = __handleGcMin;
+let __stringGcAt = __handleGcMin;
 let __handleGcQueued = false;
 let __asyncBodiesRunning = 0;
 let __wasmGlobalExports = null;
@@ -128,7 +133,28 @@ const __pinnedStrings = new Set();
 let __stringLiterals = 0;
 let __stringScanFrom = 0;
 let __liveStrings = new Set();
+// Dead dynamic ids, and the ids reused from that list since the last collection.
+const __freeStrings = [];
+let __reusedStrings = [];
 const __gcSetTimeout = setTimeout;
+// A new dynamic string takes a dead id when there is one. Deleting dead entries instead
+// left the table sparse, and V8 turned it into a dictionary, which made every push and
+// lookup on it several times slower and doubled the DOM time per update (#16588).
+function __newString(s) {
+  let id;
+  if (__freeStrings.length === 0) {
+    id = stringTable.length;
+    stringTable.push(s);
+  } else {
+    id = __freeStrings.pop();
+    stringTable[id] = s;
+    __reusedStrings.push(id);
+  }
+  if (stringTable.length - __stringScanFrom + __reusedStrings.length >= __stringGcAt && !__handleGcQueued) {
+    __scheduleHandleGc();
+  }
+  return id;
+}
 function __scheduleHandleGc() {
   __handleGcQueued = true;
   __gcSetTimeout(__collectHandles, 0);
@@ -167,13 +193,20 @@ function __collectHandles() {
   const kept = new Set();
   const sweepString = (id) => {
     if (live.strings.has(id)) kept.add(id);
-    else delete stringTable[id];
+    else {
+      // `undefined`, not `delete`: the table must stay dense (see __newString).
+      stringTable[id] = undefined;
+      __freeStrings.push(id);
+    }
   };
   for (const id of __liveStrings) sweepString(id);
+  for (const id of __reusedStrings) sweepString(id);
   for (let id = __Math.max(__stringLiterals, __stringScanFrom), end = stringTable.length; id < end; id++) sweepString(id);
   __liveStrings = kept;
+  __reusedStrings = [];
   __stringScanFrom = stringTable.length;
   __handleGcAt = __Math.max(__handleGcMin, handleStore.size * 2);
+  __stringGcAt = __Math.max(__handleGcMin, kept.size);
 }
 function __asyncBodyEnded() {
   if (--__asyncBodiesRunning === 0 && handleStore.size >= __handleGcAt && !__handleGcQueued) {
@@ -215,11 +248,7 @@ function fromJsValue(v) {
   if (v === true) return u64ToF64(TAG_TRUE);
   if (v === false) return u64ToF64(TAG_FALSE);
   if (typeof v === 'number') return v;
-  if (typeof v === 'string') {
-    const id = stringTable.length;
-    stringTable.push(v);
-    return nanboxString(id);
-  }
+  if (typeof v === 'string') return nanboxString(__newString(v));
   // Object/Array/Function — store as handle
   const id = allocHandle(v);
   return nanboxPointer(id);
@@ -276,8 +305,7 @@ function buildImports() {
 
       string_concat: (a, b) => {
         const s = stringTable[getStringId(a)] + stringTable[getStringId(b)];
-        stringTable.push(s);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s));
       },
       js_add: (a, b) => fromJsValue(toJsValue(a) + toJsValue(b)),
       string_eq: (a, b) => stringTable[getStringId(a)] === stringTable[getStringId(b)] ? 1 : 0,
@@ -289,12 +317,10 @@ function buildImports() {
         return 0;
       },
       jsvalue_to_string: (val) => {
-        stringTable.push(String(toJsValue(val)));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(String(toJsValue(val))));
       },
       jsvalue_to_template_string: (val) => {
-        stringTable.push(`${toJsValue(val)}`);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(`${toJsValue(val)}`));
       },
       is_truthy: (val) => {
         const bits = f64ToU64(val);
@@ -319,8 +345,7 @@ function buildImports() {
       date_now: () => Date.now(),
       js_typeof: (val) => {
         const t = __typeOf(toJsValue(val));
-        stringTable.push(t);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(t));
       },
       math_min: (a, b) => Math.min(a, b),
       math_max: (a, b) => Math.max(a, b),
@@ -473,8 +498,7 @@ function buildImports() {
         if (!arr) return nanboxString(allocHandle(''));
         const sep = getString(separator);
         const result = arr.map(v => typeof v === 'object' && v !== null ? __JSON.stringify(v) : String(v)).join(sep);
-        stringTable.push(result);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(result));
       },
       array_index_of: (handle, value) => {
         const arr = getHandle(handle);
@@ -521,33 +545,27 @@ function buildImports() {
 
       string_charAt: (str, idx) => {
         const s = stringTable[getStringId(str)];
-        stringTable.push(s.charAt(idx));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.charAt(idx)));
       },
       string_substring: (str, start, end) => {
         const s = stringTable[getStringId(str)];
-        stringTable.push(s.substring(start, end));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.substring(start, end)));
       },
       string_indexOf: (str, search) => {
         return stringTable[getStringId(str)].indexOf(stringTable[getStringId(search)]);
       },
       string_slice: (str, start, end) => {
         const s = stringTable[getStringId(str)];
-        stringTable.push(s.slice(start, end));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.slice(start, end)));
       },
       string_toLowerCase: (str) => {
-        stringTable.push(stringTable[getStringId(str)].toLowerCase());
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(stringTable[getStringId(str)].toLowerCase()));
       },
       string_toUpperCase: (str) => {
-        stringTable.push(stringTable[getStringId(str)].toUpperCase());
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(stringTable[getStringId(str)].toUpperCase()));
       },
       string_trim: (str) => {
-        stringTable.push(stringTable[getStringId(str)].trim());
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(stringTable[getStringId(str)].trim()));
       },
       string_includes: (str, search) => {
         return stringTable[getStringId(str)].includes(stringTable[getStringId(search)]) ? 1 : 0;
@@ -568,8 +586,7 @@ function buildImports() {
           p = getString(pattern);
         }
         r = getString(replacement);
-        stringTable.push(s.replace(p, r));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.replace(p, r)));
       },
       string_split: (str, delim) => {
         const s = stringTable[getStringId(str)];
@@ -577,22 +594,18 @@ function buildImports() {
         return nanboxPointer(allocHandle(s.split(d)));
       },
       string_fromCharCode: (code) => {
-        stringTable.push(String.fromCharCode(code));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(String.fromCharCode(code)));
       },
       string_padStart: (str, len, fill) => {
         const s = stringTable[getStringId(str)];
-        stringTable.push(s.padStart(len, getString(fill)));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.padStart(len, getString(fill))));
       },
       string_padEnd: (str, len, fill) => {
         const s = stringTable[getStringId(str)];
-        stringTable.push(s.padEnd(len, getString(fill)));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(s.padEnd(len, getString(fill))));
       },
       string_repeat: (str, count) => {
-        stringTable.push(stringTable[getStringId(str)].repeat(count));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(stringTable[getStringId(str)].repeat(count)));
       },
       string_match: (str, regex) => {
         const s = stringTable[getStringId(str)];
@@ -929,8 +942,7 @@ function buildImports() {
       },
       json_stringify: (val) => {
         const js = toJsValue(val);
-        stringTable.push(JSON.stringify(js));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(JSON.stringify(js)));
       },
 
       // ===== Phase 4: Map =====
@@ -1019,8 +1031,7 @@ function buildImports() {
       date_to_iso_string: (handle) => {
         const d = getHandle(handle);
         if (!(d instanceof Date)) return u64ToF64(TAG_UNDEFINED);
-        stringTable.push(d.toISOString());
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(d.toISOString()));
       },
       date_get_full_year: (h) => { const d = getHandle(h); return d instanceof Date ? d.getFullYear() : 0; },
       date_get_month: (h) => { const d = getHandle(h); return d instanceof Date ? d.getMonth() : 0; },
@@ -1040,8 +1051,7 @@ function buildImports() {
       error_message: (handle) => {
         const e = getHandle(handle);
         const msg = e instanceof Error ? e.message : '';
-        stringTable.push(msg);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(msg));
       },
 
       // ===== Phase 4: RegExp =====
@@ -1110,42 +1120,42 @@ function buildImports() {
       },
       url_get_href: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.href); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.href)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_pathname: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.pathname); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.pathname)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_hostname: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.hostname); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.hostname)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_port: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.port); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.port)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_search: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.search); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.search)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_hash: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.hash); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.hash)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_origin: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.origin); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.origin)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_protocol: (handle) => {
         const u = getHandle(handle);
-        if (u instanceof URL) { stringTable.push(u.protocol); return nanboxString(stringTable.length - 1); }
+        if (u instanceof URL) { return nanboxString(__newString(u.protocol)); }
         return u64ToF64(TAG_UNDEFINED);
       },
       url_get_search_params: (handle) => {
@@ -1158,8 +1168,7 @@ function buildImports() {
         if (!sp || typeof sp.get !== 'function') return u64ToF64(TAG_NULL);
         const v = sp.get(getString(key));
         if (v === null) return u64ToF64(TAG_NULL);
-        stringTable.push(v);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(v));
       },
       searchparams_has: (handle, key) => {
         const sp = getHandle(handle);
@@ -1179,15 +1188,13 @@ function buildImports() {
       },
       searchparams_to_string: (handle) => {
         const sp = getHandle(handle);
-        stringTable.push(sp ? sp.toString() : '');
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(sp ? sp.toString() : ''));
       },
 
       // ===== Phase 4: Crypto =====
 
       crypto_random_uuid: () => {
-        stringTable.push(crypto.randomUUID());
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(crypto.randomUUID()));
       },
       crypto_random_bytes: (n) => {
         return nanboxPointer(allocHandle(crypto.getRandomValues(new Uint8Array(n))));
@@ -1198,43 +1205,36 @@ function buildImports() {
       path_join: (a, b) => {
         const sa = getString(a), sb = getString(b);
         const joined = (sa + '/' + sb).replace(/\/+/g, '/');
-        stringTable.push(joined);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(joined));
       },
       path_dirname: (str) => {
         const s = getString(str);
         const idx = s.lastIndexOf('/');
-        stringTable.push(idx >= 0 ? (s.substring(0, idx) || '/') : '.');
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(idx >= 0 ? (s.substring(0, idx) || '/') : '.'));
       },
       path_basename: (str) => {
         const s = getString(str);
         const idx = s.lastIndexOf('/');
-        stringTable.push(idx >= 0 ? s.substring(idx + 1) : s);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(idx >= 0 ? s.substring(idx + 1) : s));
       },
       path_extname: (str) => {
         const s = getString(str);
         const base = s.substring(s.lastIndexOf('/') + 1);
         const idx = base.lastIndexOf('.');
-        stringTable.push(idx > 0 ? base.substring(idx) : '');
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(idx > 0 ? base.substring(idx) : ''));
       },
       path_resolve: (str) => {
-        stringTable.push(getString(str));
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(getString(str)));
       },
 
       // ===== Phase 4: Process/OS =====
 
       os_platform: () => {
-        stringTable.push('wasm');
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString('wasm'));
       },
       process_argv: () => nanboxPointer(allocHandle([])),
       process_cwd: () => {
-        stringTable.push('/');
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString('/'));
       },
 
       // ===== Phase 6: Buffer/Uint8Array =====
@@ -1246,9 +1246,8 @@ function buildImports() {
       },
       buffer_to_string: (handle, encoding) => {
         const buf = getHandle(handle);
-        if (!buf) { stringTable.push(''); return nanboxString(stringTable.length - 1); }
-        stringTable.push(new TextDecoder().decode(buf));
-        return nanboxString(stringTable.length - 1);
+        if (!buf) { return nanboxString(__newString('')); }
+        return nanboxString(__newString(new TextDecoder().decode(buf)));
       },
       buffer_get: (handle, idx) => {
         const buf = getHandle(handle);
@@ -1337,14 +1336,12 @@ function buildImports() {
         if (!r || !r.headers) return u64ToF64(TAG_NULL);
         const v = r.headers.get(getString(name));
         if (v === null) return u64ToF64(TAG_NULL);
-        stringTable.push(v);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(v));
       },
       response_url: (handle) => {
         const r = getHandle(handle);
         if (!r || typeof r.url !== 'string') return u64ToF64(TAG_UNDEFINED);
-        stringTable.push(r.url);
-        return nanboxString(stringTable.length - 1);
+        return nanboxString(__newString(r.url));
       },
 
       // ===== Buffer extras =====
@@ -1406,7 +1403,7 @@ function buildImports() {
         const str = getString(data);
         const p = (typeof crypto !== 'undefined' && crypto.subtle)
           ? crypto.subtle.digest('SHA-256', new TextEncoder().encode(str))
-              .then(buf => { const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); stringTable.push(hex); return nanboxString(stringTable.length - 1); })
+              .then(buf => { const hex = [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join(''); return nanboxString(__newString(hex)); })
           : Promise.resolve(u64ToF64(TAG_UNDEFINED));
         return nanboxPointer(allocHandle(p));
       },
@@ -6978,12 +6975,7 @@ function __jsValueToBits(v) {
   if (v === true) return TAG_TRUE;
   if (v === false) return TAG_FALSE;
   if (typeof v === 'number') { _f64[0] = v; return _u64[0]; }
-  if (typeof v === 'string') {
-    const id = stringTable.length;
-    stringTable.push(v);
-    if (id - __stringScanFrom >= __handleGcMin && !__handleGcQueued) __scheduleHandleGc();
-    return (STRING_TAG << 48n) | BigInt(id);
-  }
+  if (typeof v === 'string') return (STRING_TAG << 48n) | BigInt(__newString(v));
   // Object/Array/Function → store as handle
   const id = allocHandle(v);
   return (POINTER_TAG << 48n) | BigInt(id);

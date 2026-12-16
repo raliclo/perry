@@ -163,6 +163,8 @@ afterProgram(() => {
 // Strings share the handles' lifetime model: each one that crosses into WASM takes a
 // string-table slot. Churned strings leave the table; a string a global, a closure's
 // captures, an object, a Map or a suspended async body still names keeps its text.
+// The program makes about 140k strings: dead ids are reused, so the table stays short,
+// and it has no holes, since a sparse table turns into a slow dictionary in V8.
 #[test]
 fn churned_strings_leave_the_string_table_and_named_ones_survive() {
     let out = run_web_source_with_dom(
@@ -198,9 +200,9 @@ later().then((v) => { console.log(v); setTimeout(step, 1); });
         HOST_DELAY_DOM,
         &after(
             r#"
-afterProgram(() => console.log("strings " + (Object.keys(stringTable).length < 20000) + " " + (stringTable.length > 60000)));
+afterProgram(() => console.log("strings " + (stringTable.filter((s) => s !== undefined).length < 20000) + " " + (stringTable.length < 70000) + " " + (Object.keys(stringTable).length === stringTable.length)));
 "#,
         ),
     );
-    assert_eq!(out, "async-5\nkeep-42 obj-7 v-1 cap-3!\nstrings true true");
+    assert_eq!(out, "async-5\nkeep-42 obj-7 v-1 cap-3!\nstrings true true true");
 }
