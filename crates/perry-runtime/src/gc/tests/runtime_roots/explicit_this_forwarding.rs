@@ -1,7 +1,7 @@
 //! Forwarding with an explicit `this` (`call` / `apply`, bound functions,
 //! `bind`) holds the callee, the receiver and every argument across the steps
-//! that can collect: boxing the receiver, cloning a `this`-capturing method,
-//! running a `name` getter, allocating the bound-arguments array.
+//! that can collect: boxing the receiver, running a `name` getter, allocating
+//! the bound-arguments array.
 //!
 //! Each test arms the named collection point that stands for one of those
 //! steps, so a copying minor runs exactly there, then asserts the callee saw
@@ -107,96 +107,6 @@ fn call_with_a_primitive_receiver_forwards_post_collection_arguments() {
             b.get_nanbox_f64().to_bits()
         ],
         "call must forward the arguments' post-collection addresses"
-    );
-}
-
-/// `call` on an object-literal method that keeps `this` in a capture: the
-/// rebind clones it, and a collection after the clone moves the receiver, the
-/// clone and the arguments.
-#[test]
-fn call_on_a_this_capturing_method_forwards_post_collection_values() {
-    let _fixture = Fixture::new();
-    let target = tenured_closure(
-        crate::fn_info!(record_this_and_two, 2),
-        crate::closure::CAPTURES_THIS_FLAG | 1,
-    );
-    let call = tenured_closure(crate::object::function_prototype_call_thunk_for_test(), 0);
-    let scope = RuntimeHandleScope::new();
-    let receiver = scope.root_nanbox_f64(f64::from_bits(ptr_bits(crate::object::js_object_alloc(
-        0, 0,
-    ) as usize)));
-    let a = scope.root_nanbox_f64(test_string_value(b"captured-this-first"));
-    let b = scope.root_nanbox_f64(test_string_value(b"captured-this-second"));
-    let receiver_before = addr(receiver.get_nanbox_f64());
-    let a_before = addr(a.get_nanbox_f64());
-
-    collect_at("explicit_this.rebound", || unsafe {
-        let args = [
-            receiver.get_nanbox_f64(),
-            a.get_nanbox_f64(),
-            b.get_nanbox_f64(),
-        ];
-        crate::closure::native_call_value_this(
-            value_of(call),
-            crate::closure::JsThis::from_f64(value_of(target)),
-            args.as_ptr(),
-            args.len(),
-        );
-    });
-
-    assert_moved(receiver.get_nanbox_f64(), receiver_before, "the receiver");
-    assert_moved(a.get_nanbox_f64(), a_before, "the first argument");
-    assert_eq!(
-        seen(),
-        vec![
-            receiver.get_nanbox_f64().to_bits(),
-            a.get_nanbox_f64().to_bits(),
-            b.get_nanbox_f64().to_bits()
-        ],
-        "the rebound method must see the post-collection receiver and arguments"
-    );
-}
-
-/// A bound function over a `this`-capturing method: the bound arguments and
-/// the call-time arguments both cross the clone's collection.
-#[test]
-fn bound_function_forwards_post_collection_values() {
-    let _fixture = Fixture::new();
-    let target = tenured_closure(
-        crate::fn_info!(record_this_and_two, 2),
-        crate::closure::CAPTURES_THIS_FLAG | 1,
-    );
-    let scope = RuntimeHandleScope::new();
-    let receiver = scope.root_nanbox_f64(f64::from_bits(ptr_bits(crate::object::js_object_alloc(
-        0, 0,
-    ) as usize)));
-    let a = scope.root_nanbox_f64(test_string_value(b"bound-partial-argument"));
-    let b = scope.root_nanbox_f64(test_string_value(b"bound-call-time-argument"));
-    let bound = scope.root_nanbox_f64(unsafe {
-        let bind_args = [receiver.get_nanbox_f64(), a.get_nanbox_f64()];
-        crate::closure::js_function_bind(value_of(target), bind_args.as_ptr(), bind_args.len())
-    });
-    let b_before = addr(b.get_nanbox_f64());
-
-    collect_at("explicit_this.rebound", || unsafe {
-        let args = [b.get_nanbox_f64()];
-        crate::closure::native_call_value_this(
-            bound.get_nanbox_f64(),
-            crate::closure::JsThis::UNDEFINED,
-            args.as_ptr(),
-            args.len(),
-        );
-    });
-
-    assert_moved(b.get_nanbox_f64(), b_before, "the call-time argument");
-    assert_eq!(
-        seen(),
-        vec![
-            receiver.get_nanbox_f64().to_bits(),
-            a.get_nanbox_f64().to_bits(),
-            b.get_nanbox_f64().to_bits()
-        ],
-        "a bound function must forward post-collection bound and call-time arguments"
     );
 }
 

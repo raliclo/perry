@@ -126,18 +126,7 @@ unsafe fn class_receiver_arm(
         if (prop_bits & crate::value::TAG_MASK) == crate::value::POINTER_TAG
             && crate::closure::is_closure_ptr(raw)
         {
-            // Rebind the closure's reserved `this` slot to the class ref, as
-            // the prototype/field method-dispatch arms above do. A static
-            // data property holding an object-literal method (`captures_this`)
-            // bakes `this` into a capture slot that the `this` argument alone
-            // can't override; `clone_closure_rebind_this` is a no-op for
-            // closures that don't capture `this`, so plain functions and
-            // arrows are unaffected.
-            let bound = crate::closure::clone_closure_rebind_this(
-                prop_bits,
-                object_handle.get_nanbox_f64(),
-            );
-            let prop_handle = root_scope.root_nanbox_f64(f64::from_bits(bound));
+            let prop_handle = root_scope.root_nanbox_f64(f64::from_bits(prop_bits));
             let args = refreshed_args();
             let result = crate::closure::native_call_value_this(
                 prop_handle.get_nanbox_f64(),
@@ -421,12 +410,9 @@ pub(super) unsafe fn dispatch_primitive(
                 ) as usize)
             {
                 let method = root_scope.root_nanbox_u64(method.bits());
-                let receiver = object_handle.get_nanbox_f64();
-                let bound =
-                    crate::closure::clone_closure_rebind_this(method.get_nanbox_u64(), receiver);
                 let args = refreshed_args();
                 return Some(crate::closure::native_call_value_this(
-                    f64::from_bits(bound),
+                    method.get_nanbox_f64(),
                     crate::closure::JsThis::from_f64(object_handle.get_nanbox_f64()),
                     args.as_ptr(),
                     args.len(),
@@ -460,13 +446,9 @@ pub(super) unsafe fn dispatch_primitive(
                 ) as usize)
             {
                 let method = root_scope.root_nanbox_u64(method.bits());
-                let receiver = object_handle.get_nanbox_f64();
-                let bound =
-                    crate::closure::clone_closure_rebind_this(method.get_nanbox_u64(), receiver);
-                // Re-read: the clone above allocated (#10490).
                 let args = refreshed_args();
                 return Some(crate::closure::native_call_value_this(
-                    f64::from_bits(bound),
+                    method.get_nanbox_f64(),
                     crate::closure::JsThis::from_f64(object_handle.get_nanbox_f64()),
                     args.as_ptr(),
                     args.len(),

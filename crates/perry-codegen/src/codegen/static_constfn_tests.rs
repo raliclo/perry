@@ -82,7 +82,7 @@ fn default_and_explicit_constfn_modes_discover_and_emit_only_executable_final_sh
 }
 
 #[test]
-fn final_literal_seed_and_birth_share_symbols_and_patch_after_publication() {
+fn final_literal_seed_and_birth_share_symbols_and_publish_without_patches() {
     let m = fixture();
     let births = crate::module_birth_shapes(&m, opts("executable")).unwrap();
     assert_eq!(
@@ -126,10 +126,9 @@ fn final_literal_seed_and_birth_share_symbols_and_patch_after_publication() {
         "no slot of the birth has a barrier of its own"
     );
     assert!(
-        body.rfind("call void @js_closure_set_capture_bits")
-            .unwrap()
-            > stamp,
-        "rebindable methods are patched on the rooted born object"
+        !body[stamp..].contains("call void @js_closure_set_capture_bits"),
+        "a `this`-capturing value keeps its lexical `this`: the born object is \
+         never written into it (#12209)"
     );
     assert!(
         !body[stamp..].contains("call i64 @js_object_finalize_constfn_static"),

@@ -80,11 +80,8 @@ pub(crate) unsafe fn array_prototype_to_string_override(value: f64) -> ArrayToSt
     if (*closure).code() == crate::object::global_this_builtin_noop_thunk as *const u8 {
         return ArrayToStringOutcome::UseDefaultJoin;
     }
-    let receiver = value_handle.get_nanbox_f64();
-    let bound = crate::closure::clone_closure_rebind_this(method_bits, receiver);
-    let bound_handle = scope.root_nanbox_u64(bound);
     let ret = crate::closure::native_call_value_this(
-        bound_handle.get_nanbox_f64(),
+        f64::from_bits(method_bits),
         crate::closure::JsThis::from_f64(value_handle.get_nanbox_f64()),
         std::ptr::null(),
         0,

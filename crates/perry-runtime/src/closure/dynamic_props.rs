@@ -1,5 +1,4 @@
-//! A function object's own properties, `this`-rebind/unbind helpers, and the
-//! closure kind predicate.
+//! A function object's own properties and the closure kind predicate.
 //!
 //! Own properties live IN the function object (D1, the every-receiver-shape
 //! lane): `ClosureHeader::props` points at a runtime-internal null-prototype
@@ -560,7 +559,7 @@ fn closure_proto_chain_get(
                     };
                     return Some(f64::from_bits(value));
                 }
-                let getter_bits = clone_closure_rebind_this(acc.get, receiver.get_nanbox_f64());
+                let getter_bits = acc.get;
                 let getter = (getter_bits & crate::value::POINTER_MASK)
                     as *const crate::closure::ClosureHeader;
                 if getter.is_null() {
@@ -617,7 +616,7 @@ fn closure_proto_chain_get(
                 };
                 return Some(f64::from_bits(value));
             }
-            let getter_bits = clone_closure_rebind_this(acc.get, receiver.get_nanbox_f64());
+            let getter_bits = acc.get;
             let getter =
                 (getter_bits & crate::value::POINTER_MASK) as *const crate::closure::ClosureHeader;
             if getter.is_null() {
@@ -1099,111 +1098,6 @@ mod tests_1802 {
                 "property lookup must reach Error handling, not the closure path",
             );
         }
-    }
-}
-
-/// Does `header`'s body read `this` from its reserved last capture slot, so
-/// that calling it with a receiver other than the one captured needs
-/// [`clone_closure_rebind_this`]? When this is false the body binds `this`
-/// from the call's receiver parameter (or lexically, or never reads it), and
-/// a call through the closure ABI with the receiver as `this` is the whole
-/// [[Call]].
-///
-/// # Safety
-/// `header` passed `is_closure_ptr`.
-#[inline]
-pub(crate) unsafe fn closure_reads_this_from_capture(header: *const ClosureHeader) -> bool {
-    // Arrow functions bind `this` lexically: their `this` capture slot holds
-    // the enclosing instance and must NEVER be overwritten with a call-time
-    // receiver (proxy handler, getter receiver, method-call object, …).
-    // They still carry CAPTURES_THIS_FLAG (the body reads `this`), so the
-    // flag check below does not exclude them — guard explicitly. Without this,
-    // an arrow used as a proxy trap / accessor would observe the rebind
-    // receiver and lose its captured instance's data fields (#wall11).
-    if crate::closure::closure_is_arrow(header) {
-        return false;
-    }
-    let raw_count = (*header).capture_count;
-    // No CAPTURES_THIS_FLAG → the closure body doesn't read `this`, no rebind needed.
-    if raw_count & CAPTURES_THIS_FLAG == 0 {
-        return false;
-    }
-    // Generator state-machine step closures (`next`/`return`/`throw`) capture
-    // the generator BODY's `this` lexically — it is fixed at generator
-    // creation and must NOT be re-bound by `.call`/method dispatch. The
-    // `yield* gen` desugar calls `next.call(iter, v)`; rebinding here would
-    // clobber the captured body-`this` with the iterator object. The flag is
-    // stamped on the closure header (per-closure, no global table) by
-    // `js_generator_attach_prototype` when it wires the generator instance.
-    if raw_count & NO_THIS_REBIND_FLAG != 0 {
-        return false;
-    }
-    real_capture_count(raw_count) != 0
-}
-
-/// Issue #450: clone an accessor closure (from `Object.defineProperty(obj, k, { get, set })`)
-/// and patch its reserved `this` slot with `recv_box` (the NaN-boxed target object pointer).
-///
-/// The user's descriptor object literal's `{ get() {...}, set() {...} }` methods are codegen'd
-/// with `captures_this: true` — at object-literal construction the codegen patches their
-/// reserved `this` slot to point to the *descriptor* object. But spec says the getter/setter
-/// runs with `this === obj` (the property access target, NOT the descriptor). So we clone
-/// the closure once at defineProperty time and rebind `this` to `obj`. The original
-/// descriptor closure is untouched (in case the user reuses it).
-///
-/// `closure_bits` is the NaN-boxed closure value (POINTER_TAG | ptr); `recv_box` is the
-/// NaN-boxed target receiver (POINTER_TAG | obj). Returns the new closure as NaN-boxed bits,
-/// or returns `closure_bits` unchanged if the input isn't a CAPTURES_THIS closure.
-///
-/// Reserved `this` slot index is `auto_captures.len()` per the codegen convention
-/// (`crates/perry-codegen/src/expr.rs::lower_object_literal` and
-/// `crates/perry-runtime/src/symbol.rs::js_object_set_symbol_method` — both use the LAST
-/// capture slot, i.e. `real_count - 1`, as the `this` slot for `captures_this` closures).
-pub(crate) fn clone_closure_rebind_this(closure_bits: u64, recv_box: f64) -> u64 {
-    let tag = closure_bits & 0xFFFF_0000_0000_0000;
-    if tag != 0x7FFD_0000_0000_0000 {
-        return closure_bits;
-    }
-    let ptr = (closure_bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-    // Validate the payload is a real heap closure BEFORE any header read.
-    // `is_closure_ptr` rejects the native/fetch/proxy small-handle band, any
-    // address outside the platform heap range, misaligned pointers, AND
-    // confirms CLOSURE_MAGIC — so a mis-boxed POINTER_TAG value (a fetch handle,
-    // or an `i32 << 32` style value above the band) can't SIGSEGV the probe
-    // (#4740, #wall2). This subsumes the old hand-rolled band + magic checks.
-    if !is_closure_ptr(ptr) {
-        return closure_bits;
-    }
-    unsafe {
-        let header = ptr as *const ClosureHeader;
-        if !closure_reads_this_from_capture(header) {
-            return closure_bits;
-        }
-        let raw_count = (*header).capture_count;
-        let count = real_capture_count(raw_count) as usize;
-        // Allocate a fresh closure of the same body + capture_count (preserving the flag).
-        let scope = crate::gc::RuntimeHandleScope::new();
-        let closure_handle = scope.root_nanbox_u64(closure_bits);
-        let recv_handle = scope.root_nanbox_f64(recv_box);
-        let new_closure = js_closure_alloc((*header).info, raw_count);
-        let source_bits = closure_handle.get_nanbox_u64();
-        let source_ptr = (source_bits & 0x0000_FFFF_FFFF_FFFF) as usize;
-        if !closure_kind_probe(source_ptr) {
-            return source_bits;
-        }
-        let src_captures = closure_capture_slots_mut(source_ptr as *mut ClosureHeader);
-        let dst_captures = closure_capture_slots_mut(new_closure);
-        // Copy every capture verbatim, then overwrite the `this` slot (last) with recv_box.
-        // GC_STORE_AUDIT(BARRIERED): rebound closure captures are followed by layout/barrier rebuild.
-        for i in 0..count {
-            *dst_captures.add(i) = *src_captures.add(i);
-        }
-        let this_slot = count - 1;
-        // GC_STORE_AUDIT(BARRIERED): rebound this capture is included in the layout/barrier rebuild.
-        *dst_captures.add(this_slot) = recv_handle.get_nanbox_f64().to_bits();
-        rebuild_closure_layout_and_barriers(new_closure, count);
-        let new_ptr = new_closure as u64;
-        0x7FFD_0000_0000_0000 | (new_ptr & 0x0000_FFFF_FFFF_FFFF)
     }
 }
 

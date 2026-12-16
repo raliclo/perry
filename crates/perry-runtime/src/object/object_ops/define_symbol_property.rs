@@ -5,12 +5,11 @@ use super::*;
 pub(super) unsafe fn define_symbol_property(
     scope: &crate::gc::RuntimeHandleScope,
     obj_value: f64,
-    receiver_value: f64,
+    _receiver_value: f64,
     key_value: f64,
     descriptor: &DescView<'_>,
 ) -> bool {
     let obj_value_handle = scope.root_nanbox_u64(obj_value.to_bits());
-    let receiver_handle = scope.root_nanbox_u64(receiver_value.to_bits());
     let key_handle = scope.root_nanbox_f64(key_value);
     let current_obj = &obj_value_handle;
     let current_key = &key_handle;
@@ -71,27 +70,13 @@ pub(super) unsafe fn define_symbol_property(
     if has_get || has_set {
         let get = scope.root_nanbox_u64(if has_get {
             let field = descriptor.read_named(b"get");
-            (!field.is_undefined())
-                .then(|| {
-                    crate::closure::clone_closure_rebind_this(
-                        field.bits(),
-                        f64::from_bits(receiver_handle.get_nanbox_u64()),
-                    )
-                })
-                .unwrap_or(0)
+            (!field.is_undefined()).then(|| field.bits()).unwrap_or(0)
         } else {
             existing_get.get_nanbox_u64()
         });
         let set = if has_set {
             let field = descriptor.read_named(b"set");
-            (!field.is_undefined())
-                .then(|| {
-                    crate::closure::clone_closure_rebind_this(
-                        field.bits(),
-                        f64::from_bits(receiver_handle.get_nanbox_u64()),
-                    )
-                })
-                .unwrap_or(0)
+            (!field.is_undefined()).then(|| field.bits()).unwrap_or(0)
         } else {
             existing_set.get_nanbox_u64()
         };

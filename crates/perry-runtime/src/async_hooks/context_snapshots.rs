@@ -44,12 +44,7 @@ pub(super) fn call_callback_with_rest(callback_value: f64, this_arg: f64, rest: 
     let scope = crate::gc::RuntimeHandleScope::new();
     let callback_handle = scope.root_nanbox_f64(callback_value);
     let this_arg_handle = scope.root_nanbox_f64(this_arg);
-    let rebound_bits = crate::closure::clone_closure_rebind_this(
-        callback_handle.get_nanbox_f64().to_bits(),
-        this_arg_handle.get_nanbox_f64(),
-    );
-    let rebound_handle = scope.root_nanbox_f64(f64::from_bits(rebound_bits));
-    let callback = crate::fs::extract_closure_ptr(rebound_handle.get_nanbox_f64());
+    let callback = crate::fs::extract_closure_ptr(callback_handle.get_nanbox_f64());
     if callback.is_null() {
         throw_apply_not_function(callback_handle.get_nanbox_f64());
     }

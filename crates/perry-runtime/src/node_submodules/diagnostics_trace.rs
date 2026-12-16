@@ -91,15 +91,11 @@ pub(crate) fn call_fn_value(fn_value: f64, this_arg: f64, args: &[f64]) -> f64 {
     if !valid_closure_value(fn_value) {
         crate::closure::throw_not_callable();
     }
-    let scope = crate::gc::RuntimeHandleScope::new();
-    // The rebind clone allocates, so the receiver is re-read from a root.
-    let this_arg_handle = scope.root_nanbox_f64(this_arg);
-    let rebound = crate::closure::clone_closure_rebind_this(fn_value.to_bits(), this_arg);
-    let cb = (rebound & crate::value::POINTER_MASK) as *const ClosureHeader;
+    let cb = (fn_value.to_bits() & crate::value::POINTER_MASK) as *const ClosureHeader;
     unsafe {
         crate::closure::js_closure_call_array(
             cb as i64,
-            crate::closure::JsThis::from_f64(this_arg_handle.get_nanbox_f64()),
+            crate::closure::JsThis::from_f64(this_arg),
             args.as_ptr(),
             args.len() as i64,
         )

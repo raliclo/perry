@@ -989,28 +989,6 @@ pub(crate) fn birth_literal(
         "@{}",
         crate::layout_desc::literal_desc_symbol(ctx.strings.module_prefix(), id)
     );
-    let patches: Vec<_> = props
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, (_, expr))| {
-            if let Expr::Closure {
-                params,
-                body,
-                captures,
-                captures_this: true,
-                is_arrow: false,
-                ..
-            } = expr
-            {
-                Some((
-                    slot,
-                    crate::type_analysis::compute_auto_captures(ctx, params, body, captures).len(),
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
     let exprs: Vec<_> = props.iter().map(|(_, expr)| expr).collect();
     Some(crate::rooting::with_operands_rooted_across_call(
         ctx,
@@ -1073,36 +1051,7 @@ pub(crate) fn birth_literal(
                 "literal_birth",
             );
             // Reserved slots are absent until written.
-            // The born object must survive every patch helper and be re-read
-            // below it. The operand scope still owns all evaluated values.
-            let mut group = crate::rooting::open_rooted_group(1);
-            let owner =
-                group.adopt_emitted(ctx, crate::rooting::Repr::Ptr, &object, !patches.is_empty());
-            for (slot, capture) in &patches {
-                let current = group.reread_emitted(ctx, owner);
-                let bits = ctx.block().call(
-                    I64,
-                    "js_object_get_field",
-                    &[(I64, &current), (I32, &slot.to_string())],
-                );
-                let closure = ctx.block().and(I64, &bits, crate::nanbox::POINTER_MASK_I64);
-                let current = group.reread_emitted(ctx, owner);
-                let boxed_bits = ctx
-                    .block()
-                    .or(I64, &current, crate::nanbox::POINTER_TAG_I64);
-                ctx.block().call_void(
-                    "js_closure_set_capture_bits",
-                    &[
-                        (I64, &closure),
-                        (I32, &capture.to_string()),
-                        (I64, &boxed_bits),
-                    ],
-                );
-            }
-            let current = group.reread_emitted(ctx, owner);
-            let boxed = crate::expr::nanbox_pointer_inline(ctx.block(), &current);
-            group.release(ctx);
-            Ok(boxed)
+            Ok(crate::expr::nanbox_pointer_inline(ctx.block(), &object))
         },
     ))
 }

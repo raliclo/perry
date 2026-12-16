@@ -40,9 +40,7 @@ pub(super) unsafe fn resolve(
         return None;
     }
     let operand = operand_value.as_pointer::<ClosureHeader>();
-    if !crate::closure::is_closure_ptr(operand as usize)
-        || crate::closure::closure_reads_this_from_capture(operand)
-    {
+    if !crate::closure::is_closure_ptr(operand as usize) {
         return None;
     }
     let body = (*operand).info.as_ref()?;
@@ -169,7 +167,6 @@ pub(crate) unsafe fn try_native_apply(target: f64, this: f64, list: f64) -> Opti
         || body.code == BOUND_METHOD_FUNC_PTR
         || body.code == crate::object::global_this_builtin_noop_thunk as *const u8
         || body.code == crate::object::global_this_array_thunk as *const u8
-        || crate::closure::closure_reads_this_from_capture(operand)
     {
         return None;
     }
@@ -183,9 +180,8 @@ pub(crate) unsafe fn try_native_apply(target: f64, this: f64, list: f64) -> Opti
     ))
 }
 
-/// Bind birth proved that this operand needs no captured-receiver rebind.
-/// Keep its direct entry within this layout; general ConstFn callers use the
-/// existing forwarding path and may still carry a captured receiver.
+/// Bind birth proved this operand's direct entry. Keep it within this layout;
+/// general ConstFn callers use the existing forwarding path.
 #[inline]
 unsafe fn call_resolved_body(
     closure: *const ClosureHeader,

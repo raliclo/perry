@@ -799,10 +799,6 @@ pub extern "C" fn js_generator_create(
         // be scalar. Subsequent writes need only the exact write barrier,
         // rather than per-operation dynamic capture-mask maintenance.
         crate::gc::layout_mark_unknown(state.cast());
-        if (*state).capture_count & crate::closure::CAPTURES_THIS_FLAG != 0 {
-            // GC_STORE_AUDIT(POINTER_FREE): lexical receiver is never rebound.
-            (*state).capture_count |= crate::closure::NO_THIS_REBIND_FLAG;
-        }
         // The prototype control: a barriered store into the record.
         js_generator_set_slot(state, PROTO_SLOT as u32, holder_bits.get_nanbox_u64());
     }

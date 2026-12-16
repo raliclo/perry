@@ -1,16 +1,16 @@
 //! An async method's step closure captures the method's receiver in its
-//! reserved `this` slot. That receiver is lexical (the async call's own
-//! `this`), so the closure is born with `NO_THIS_REBIND_FLAG` next to
-//! `CAPTURES_THIS_FLAG`: an explicit receiver handed to the step (a native host
-//! job entering it through `perry_host_function_rebind_this_v1` with the plain
-//! call receiver `undefined`) leaves the captured `this` in place.
+//! reserved `this` slot (`CAPTURES_THIS_FLAG`). That receiver is lexical (the
+//! async call's own `this`): no call path rewrites the slot, so an explicit
+//! receiver handed to the step (a native host job entering it through
+//! `perry_host_function_rebind_this_v1` with the plain call receiver
+//! `undefined`) leaves it in place. An object-literal method captures no
+//! `this` at all: it binds the receiver of each activation (#12209).
 //!
 //! An IR census of the capture words the closure births carry.
 
 use perry_codegen::{compile_module, CompileOptions};
 
 const CAPTURES_THIS: u64 = 0x8000_0000;
-const NO_THIS_REBIND: u64 = 0x4000_0000;
 
 fn ir_of(source: &str) -> String {
     let ast = perry_parser::parse_typescript(source, "async_this.ts").unwrap();
@@ -72,20 +72,12 @@ viaCall.call({ n: 1 }).then((v: any) => console.log(v));
         !words.is_empty(),
         "the async methods' step closures capture `this`:\n{ir}"
     );
-    for word in &words {
-        assert_eq!(
-            word & NO_THIS_REBIND,
-            NO_THIS_REBIND,
-            "every `this`-capturing closure here is an async step closure, whose \
-             receiver is lexical; capture word {word:#x} lacks NO_THIS_REBIND_FLAG"
-        );
-    }
 }
 
 #[test]
-fn other_this_capturing_closures_stay_rebindable() {
-    // No async activation: the object-literal method's `this` and the arrow's
-    // lexical `this` keep their existing capture words.
+fn an_object_literal_method_captures_no_this() {
+    // The method binds the receiver of each activation; only the arrow it
+    // returns captures `this`, lexically, from that activation.
     let ir = ir_of(
         r#"
 const o: any = { n: 1, m() { return () => this.n; } };
@@ -94,8 +86,9 @@ console.log(o.m.call(other)());
 "#,
     );
     let words = this_capturing_words(&ir);
-    assert!(
-        words.iter().all(|w| w & NO_THIS_REBIND == 0),
-        "only an async step closure is born with NO_THIS_REBIND_FLAG: {words:x?}"
+    assert_eq!(
+        words.len(),
+        1,
+        "only the arrow captures `this`, not the method: {words:x?}\n{ir}"
     );
 }

@@ -23,6 +23,7 @@ thread_local! {
     static READABLE_DATA_STRING_FLAGS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     pub(super) static READABLE_READ_CAPTURED: RefCell<Vec<Option<Vec<u8>>>> = const { RefCell::new(Vec::new()) };
     pub(super) static READABLE_THIS_MATCHES: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    static READ_CALLBACK_THIS_BITS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     pub(super) static READABLE_END_COUNT: RefCell<usize> = const { RefCell::new(0) };
     static ERROR_COUNT: RefCell<usize> = const { RefCell::new(0) };
     pub(super) static STREAM_EVENT_ARG_MATCHES: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
@@ -544,11 +545,12 @@ pub(super) extern "C" fn capture_drain_listener(
 }
 
 extern "C" fn read_records_this(
-    closure: *const ClosureHeader,
-    _this: crate::closure::JsThis,
+    _closure: *const ClosureHeader,
+    receiver: crate::closure::JsThis,
 ) -> f64 {
-    let stream = crate::closure::js_closure_get_capture_f64(closure, 0);
-    set_hidden_value(stream, hidden_error_key(), string_value("from-read"));
+    let this = receiver.as_f64();
+    READ_CALLBACK_THIS_BITS.with(|bits| bits.borrow_mut().push(this.to_bits()));
+    set_hidden_value(this, hidden_error_key(), string_value("from-read"));
     f64::from_bits(TAG_UNDEFINED)
 }
 
@@ -1245,14 +1247,11 @@ fn transform_callback_can_push_multiple_outputs_per_input() {
 }
 
 #[test]
-fn readable_options_read_callback_this_is_rebound_to_stream() {
+fn readable_options_read_callback_receives_the_stream_as_this() {
+    READ_CALLBACK_THIS_BITS.with(|bits| bits.borrow_mut().clear());
     let opts = crate::object::js_object_alloc(0, 1);
-    let closure = js_closure_alloc(
-        declared_fn!(read_records_this, 0),
-        crate::closure::CAPTURES_THIS_FLAG | 1,
-    );
+    let closure = js_closure_alloc(declared_fn!(read_records_this, 0), 0);
 
-    crate::closure::js_closure_set_capture_f64(closure, 0, box_pointer(opts as *const u8));
     js_object_set_field_by_name(
         opts,
         hidden_key(b"read"),
@@ -1264,6 +1263,9 @@ fn readable_options_read_callback_this_is_rebound_to_stream() {
     let err = js_node_stream_hidden_error_after_read(readable).expect("stream error");
     assert!(string_value_eq(err, b"from-read"));
     assert!(readable_hidden_error(box_pointer(opts as *const u8)).is_none());
+    READ_CALLBACK_THIS_BITS.with(|bits| {
+        assert_eq!(bits.borrow().as_slice(), &[readable.to_bits()]);
+    });
 }
 
 #[test]

@@ -324,15 +324,10 @@ fn helper_next_rejects_a_non_helper_iterator_receiver() {
         // This is the runtime equivalent of `helper.next.call(arrayIter)`. The
         // canonical helper method must enforce the Iterator Helper brand; it
         // cannot fall through to the array iterator's own `next` algorithm.
-        let rebound = crate::closure::clone_closure_rebind_this(
-            next_h.get_nanbox_u64(),
-            array_iter_h.get_nanbox_f64(),
-        );
-        let rebound_h = scope.root_nanbox_f64(f64::from_bits(rebound));
         let result = crate::exception::js_call_catching(|| {
             crate::closure::js_native_call_value(
-                rebound_h.get_nanbox_f64(),
-                crate::closure::plain_call_receiver(),
+                next_h.get_nanbox_f64(),
+                crate::closure::JsThis::from_f64(array_iter_h.get_nanbox_f64()),
                 std::ptr::null(),
                 0,
             )

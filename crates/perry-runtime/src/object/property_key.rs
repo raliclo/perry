@@ -151,11 +151,10 @@ unsafe fn ordinary_to_primitive_string_key(value: f64) -> Option<f64> {
         if !crate::closure::is_closure_ptr(method_ptr) {
             continue;
         }
-        let bound = crate::closure::clone_closure_rebind_this(method_bits, receiver);
-        // Re-read: the key allocation, the method read and the clone can all
-        // move the receiver.
+        // Re-read: the key allocation and the method read can move the
+        // receiver.
         let result = crate::closure::native_call_value_this(
-            f64::from_bits(bound),
+            f64::from_bits(method_bits),
             crate::closure::JsThis::from_f64(value_handle.get_nanbox_f64()),
             std::ptr::null(),
             0,
@@ -476,22 +475,17 @@ pub unsafe extern "C" fn js_object_super_call(
     args_ptr: *const f64,
     args_len: usize,
 ) -> f64 {
-    // #6935: `js_object_super_get` performs the GC-capable `ToPropertyKey`, and
-    // `clone_closure_rebind_this` allocates the bound copy. `receiver` — the
-    // `this` the bound method runs with — was raw across both.
+    // #6935: `js_object_super_get` performs the GC-capable `ToPropertyKey`.
+    // `receiver` — the `this` the method runs with — was raw across it.
     let scope = crate::gc::RuntimeHandleScope::new();
     let receiver_handle = scope.root_nanbox_u64(receiver.to_bits());
     let callee = js_object_super_get(home, key_value, receiver);
     if callee.to_bits() == crate::value::TAG_UNDEFINED {
         return callee;
     }
-    let callee_handle = scope.root_nanbox_f64(callee);
-    let receiver = f64::from_bits(receiver_handle.get_nanbox_u64());
-    let bound = crate::closure::clone_closure_rebind_this(callee_handle.get_nanbox_u64(), receiver);
-    let bound_handle = scope.root_nanbox_u64(bound);
     let receiver = f64::from_bits(receiver_handle.get_nanbox_u64());
     crate::closure::native_call_value_this(
-        f64::from_bits(bound_handle.get_nanbox_u64()),
+        callee,
         crate::closure::JsThis::from_f64(receiver),
         args_ptr,
         args_len,
