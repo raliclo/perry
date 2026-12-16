@@ -54,162 +54,91 @@ impl<'a> FuncEmitCtx<'a> {
                         }
                         _ => {}
                     },
-                    "Math" => {
-                        match method.as_str() {
-                            "floor" => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Floor);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "ceil" => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Ceil);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "round" => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Nearest);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "abs" => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Abs);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "sqrt" => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Sqrt);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "pow" if args.len() >= 2 => {
-                                self.emit_frame_begin(func, 2);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_store_arg(func, 1, &args[1]);
-                                self.emit_memcall(func, "math_pow", 2);
-                            }
-                            "min" if args.len() >= 2 => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                self.emit_expr(func, &args[1]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Min);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "max" if args.len() >= 2 => {
-                                self.emit_expr(func, &args[0]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                self.emit_expr(func, &args[1]);
-                                func.instruction(&Instruction::F64ReinterpretI64);
-                                func.instruction(&Instruction::F64Max);
-                                func.instruction(&Instruction::I64ReinterpretF64);
-                            }
-                            "random" => {
-                                self.emit_frame_begin(func, 0);
-                                self.emit_memcall(func, "math_random", 0);
-                            }
-                            "log" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_log", 1);
-                            }
-                            "log2" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_log2", 1);
-                            }
-                            "log10" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_log10", 1);
-                            }
-                            // Trig / exp / sign / trunc / cbrt / hypot (Issue #133 item 4)
-                            "sin" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_sin", 1);
-                            }
-                            "cos" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_cos", 1);
-                            }
-                            "tan" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_tan", 1);
-                            }
-                            "asin" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_asin", 1);
-                            }
-                            "acos" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_acos", 1);
-                            }
-                            "atan" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_atan", 1);
-                            }
-                            "atan2" if args.len() >= 2 => {
-                                self.emit_frame_begin(func, 2);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_store_arg(func, 1, &args[1]);
-                                self.emit_memcall(func, "math_atan2", 2);
-                            }
-                            "sinh" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_sinh", 1);
-                            }
-                            "cosh" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_cosh", 1);
-                            }
-                            "tanh" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_tanh", 1);
-                            }
-                            "exp" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_exp", 1);
-                            }
-                            "sign" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_sign", 1);
-                            }
-                            "trunc" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_trunc", 1);
-                            }
-                            "cbrt" if !args.is_empty() => {
-                                self.emit_frame_begin(func, 1);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_memcall(func, "math_cbrt", 1);
-                            }
-                            "hypot" if args.len() >= 2 => {
-                                self.emit_frame_begin(func, 2);
-                                self.emit_store_arg(func, 0, &args[0]);
-                                self.emit_store_arg(func, 1, &args[1]);
-                                self.emit_memcall(func, "math_hypot", 2);
-                            }
-                            _ => {
-                                func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
-                            }
+                    "Math" => match method.as_str() {
+                        "floor" => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Floor);
+                            func.instruction(&Instruction::I64ReinterpretF64);
                         }
-                    }
+                        "ceil" => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Ceil);
+                            func.instruction(&Instruction::I64ReinterpretF64);
+                        }
+                        "round" => {
+                            self.try_emit_expr_math(
+                                func,
+                                &Expr::MathRound(Box::new(args[0].clone())),
+                            );
+                        }
+                        "abs" => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Abs);
+                            func.instruction(&Instruction::I64ReinterpretF64);
+                        }
+                        "sqrt" => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Sqrt);
+                            func.instruction(&Instruction::I64ReinterpretF64);
+                        }
+                        "pow" if args.len() >= 2 => self.emit_number_binary_import(
+                            func, &args[0], &args[1], "math_pow", "num_pow",
+                        ),
+                        "min" if args.len() >= 2 => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            self.emit_expr(func, &args[1]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Min);
+                            func.instruction(&Instruction::I64ReinterpretF64);
+                        }
+                        "max" if args.len() >= 2 => {
+                            self.emit_expr(func, &args[0]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            self.emit_expr(func, &args[1]);
+                            func.instruction(&Instruction::F64ReinterpretI64);
+                            func.instruction(&Instruction::F64Max);
+                            func.instruction(&Instruction::I64ReinterpretF64);
+                        }
+                        "random" => {
+                            self.emit_frame_begin(func, 0);
+                            self.emit_memcall(func, "math_random", 0);
+                        }
+                        "atan2" | "hypot" if args.len() >= 2 => {
+                            let (bridge, import) =
+                                (format!("math_{method}"), format!("num_{method}"));
+                            self.emit_number_binary_import(
+                                func, &args[0], &args[1], &bridge, &import,
+                            )
+                        }
+                        "sign" if !args.is_empty() => {
+                            self.try_emit_expr_math(
+                                func,
+                                &Expr::MathSign(Box::new(args[0].clone())),
+                            );
+                        }
+                        "trunc" if !args.is_empty() => {
+                            self.try_emit_expr_math(
+                                func,
+                                &Expr::MathTrunc(Box::new(args[0].clone())),
+                            );
+                        }
+                        "log" | "log2" | "log10" | "sin" | "cos" | "tan" | "asin" | "acos"
+                        | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "cbrt"
+                            if !args.is_empty() =>
+                        {
+                            let (bridge, import) =
+                                (format!("math_{method}"), format!("num_{method}"));
+                            self.emit_number_unary_import(func, &args[0], &bridge, &import)
+                        }
+                        _ => {
+                            func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
+                        }
+                    },
                     "perry/audio" => {
                         // perry/audio (issue #1867) — same memory-based
                         // dispatch as perry/ui, but with explicit table
