@@ -1,0 +1,1 @@
+`keyObject.export({ format: "jwk" })` on an Ed25519 or X25519 KeyObject returns node's RFC 8037 OKP JWK (`kty`, `crv`, `x`, and `d` for a private key) instead of throwing "not supported for this key type"; this covers generated keys, PEM-imported keys and `X509Certificate.publicKey` (#15733).
