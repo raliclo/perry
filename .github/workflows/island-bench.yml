@@ -78,7 +78,8 @@ jobs:
           git -c http.https://github.com/.extraheader="$auth_header" fetch --no-tags --force --depth 1 origin "$GITHUB_SHA"
           bench="$RUNNER_TEMP/island"
           mkdir -p "$bench"
-          git archive FETCH_HEAD benchmarks/island-bench | tar -x -C "$bench"
+          # tar -C would read the drive colon of a Windows path as a remote host.
+          git archive FETCH_HEAD benchmarks/island-bench | (cd "$bench" && tar -x)
           echo "BENCH_DIR=$bench/benchmarks/island-bench" >> "$GITHUB_ENV"
 
       - name: Install Rust toolchain
