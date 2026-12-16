@@ -37,6 +37,7 @@ pub(super) fn map_ui_method(method: &str, class_name: Option<&str>) -> &'static 
         "TextArea" | "textarea_create" => "perry_ui_textarea_create",
         "VStackWithInsets" => "perry_ui_vstack_create_with_insets",
         "HStackWithInsets" => "perry_ui_hstack_create_with_insets",
+        "WebView" => "perry_ui_webview_create",
         // Child management
         "addChild" | "widget_add_child" => "perry_ui_widget_add_child",
         "removeAllChildren" | "widget_remove_all_children" => "perry_ui_widget_remove_all_children",
