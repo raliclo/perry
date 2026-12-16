@@ -59,6 +59,10 @@ static NPIO2_HW: [i32; 32] = [
     0x4043A28C, 0x40446B9C, 0x404534AC, 0x4045FDBB, 0x4046C6CB, 0x40478FDB, 0x404858EB, 0x404921FB,
 ];
 
+#[allow(
+    clippy::eq_op,
+    reason = "fdlibm's `x - x` deliberately yields NaN for an Inf or NaN argument"
+)]
 fn ieee754_rem_pio2(x: f64, y: &mut [f64; 2]) -> i32 {
     const ZERO: f64 = 0.00000000000000000000e+00;
     const HALF: f64 = 5.00000000000000000000e-01;
@@ -967,6 +971,10 @@ pub fn atan2(y: f64, x: f64) -> f64 {
 }
 
 /// `Math.cos`.
+#[allow(
+    clippy::eq_op,
+    reason = "fdlibm's `x - x` deliberately yields NaN for an Inf or NaN argument"
+)]
 pub fn cos(x: f64) -> f64 {
     let mut y = [0.0f64; 2];
     let z = 0.0;
@@ -1632,6 +1640,10 @@ pub fn cbrt(x: f64) -> f64 {
 }
 
 /// `Math.sin`.
+#[allow(
+    clippy::eq_op,
+    reason = "fdlibm's `x - x` deliberately yields NaN for an Inf or NaN argument"
+)]
 pub fn sin(x: f64) -> f64 {
     let mut y = [0.0f64; 2];
     let z = 0.0;
@@ -1655,6 +1667,10 @@ pub fn sin(x: f64) -> f64 {
 }
 
 /// `Math.tan`.
+#[allow(
+    clippy::eq_op,
+    reason = "fdlibm's `x - x` deliberately yields NaN for an Inf or NaN argument"
+)]
 pub fn tan(x: f64) -> f64 {
     let mut y = [0.0f64; 2];
     let z = 0.0;

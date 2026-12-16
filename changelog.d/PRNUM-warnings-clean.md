@@ -1,0 +1,1 @@
+- perry-hir builds with `-D warnings` again.
