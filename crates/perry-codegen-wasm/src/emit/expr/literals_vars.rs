@@ -138,19 +138,11 @@ impl<'a> FuncEmitCtx<'a> {
                         func.instruction(&Instruction::Call(self.emitter.inline_ops.js_add));
                         self.emit_exception_guard(func);
                     }
-                    // Mod and Pow go through JS bridge (no native WASM instruction)
-                    // — use emit_store_arg to keep values as i64, like Add
-                    BinaryOp::Mod => {
-                        self.emit_frame_begin(func, 2);
-                        self.emit_store_arg(func, 0, left);
-                        self.emit_store_arg(func, 1, right);
-                        self.emit_memcall(func, "js_mod", 2);
-                    }
+                    // Two numbers stay in wasm; any other operand (a BigInt, a string) takes
+                    // the bridge.
+                    BinaryOp::Mod => self.emit_number_mod(func, left, right),
                     BinaryOp::Pow => {
-                        self.emit_frame_begin(func, 2);
-                        self.emit_store_arg(func, 0, left);
-                        self.emit_store_arg(func, 1, right);
-                        self.emit_memcall(func, "js_pow", 2);
+                        self.emit_number_binary_import(func, left, right, "js_pow", "num_pow")
                     }
                     _ => {
                         let (bridge, numeric) = match op {
