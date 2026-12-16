@@ -84,6 +84,11 @@ pub(crate) struct InterpFn {
 pub(crate) enum InterpBody {
     Block(Vec<ast::Stmt>),
     Expr(Box<ast::Expr>),
+    /// The implicit `constructor(...args) { super(...args); }` of a class
+    /// expression with `extends`: constructs the parent bound in the defining
+    /// environment under [`interp::DERIVED_PARENT_BINDING`] with the
+    /// activation's `new.target`.
+    DerivedDefaultConstructor,
 }
 
 thread_local! {
@@ -681,7 +686,9 @@ fn register_script(statements: Vec<ast::Stmt>) -> (f64, function_owner::Function
 fn script_statements(script: &InterpFn) -> &[ast::Stmt] {
     match &script.body {
         InterpBody::Block(statements) => statements,
-        InterpBody::Expr(_) => unreachable!("scripts register a block body"),
+        InterpBody::Expr(_) | InterpBody::DerivedDefaultConstructor => {
+            unreachable!("scripts register a block body")
+        }
     }
 }
 

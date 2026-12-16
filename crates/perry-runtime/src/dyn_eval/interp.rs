@@ -300,6 +300,7 @@ fn interp_thunk_impl(
     closure: *const crate::closure::ClosureHeader,
     raw_args: f64,
 ) -> f64 {
+    let new_target = crate::object::own_new_target(closure);
     let fn_id = crate::closure::js_closure_get_capture_f64(closure, 0);
     let def_env = f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, 1));
     let this_bits = crate::closure::js_closure_get_capture_bits(closure, 2);
@@ -331,6 +332,7 @@ fn interp_thunk_impl(
         strings_allowed,
         wasm_allowed,
         is_arrow,
+        new_target,
         &args,
     )
 }
@@ -349,6 +351,7 @@ pub(crate) fn invoke_interp_fn(
     strings_allowed: bool,
     wasm_allowed: bool,
     is_arrow: bool,
+    new_target: f64,
     args: &[f64],
 ) -> f64 {
     super::interp_entry(|| {
@@ -361,6 +364,7 @@ pub(crate) fn invoke_interp_fn(
             strings_allowed,
             wasm_allowed,
             is_arrow,
+            new_target,
             args,
         )
     })
@@ -376,6 +380,7 @@ fn invoke_interp_fn_entered(
     strings_allowed: bool,
     wasm_allowed: bool,
     is_arrow: bool,
+    new_target: f64,
     args: &[f64],
 ) -> f64 {
     let fun = match super::function_owner::pin_function(fn_id) {
@@ -401,6 +406,7 @@ fn invoke_interp_fn_entered(
     let global_idx = root_push(global);
     let intrinsics_idx = root_push(intrinsics);
     let def_env_idx = root_push(def_env);
+    let new_target_idx = root_push(new_target);
     let arg_idxs = args.iter().copied().map(root_push).collect::<Vec<_>>();
     let nargs = fun.params.len().min(arg_idxs.len());
     let call_env = env::env_new(root_get(def_env_idx));
@@ -469,6 +475,24 @@ fn invoke_interp_fn_entered(
         InterpBody::Block(stmts) => {
             hoist_fn_decls(&ctx, stmts, env_idx, true);
             let _ = exec_stmts(&ctx, stmts, env_idx);
+        }
+        InterpBody::DerivedDefaultConstructor => {
+            if bridge::is_undefined(root_get(new_target_idx)) {
+                bridge::throw_type_error("Class constructor cannot be invoked without 'new'");
+            }
+            let parent = env::lookup(root_get(def_env_idx), DERIVED_PARENT_BINDING)
+                .expect("derived class environment binds its parent");
+            let parent_idx = root_push(parent);
+            let args_array_idx = root_push(bridge::array_new());
+            for &arg_idx in &arg_idxs {
+                bridge::array_push_rooted(args_array_idx, root_get(arg_idx));
+            }
+            let instance = crate::proxy::js_reflect_construct(
+                root_get(parent_idx),
+                root_get(args_array_idx),
+                root_get(new_target_idx),
+            );
+            root_set(ret_idx, instance);
         }
     }
 
@@ -1205,6 +1229,10 @@ fn protected_block(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
 
 // ── class expressions (#10661) ──────────────────────────────────────────────
 
+/// The class-scope binding holding a derived class's parent. Not an
+/// identifier, so no interpreted source can read or shadow it.
+pub(crate) const DERIVED_PARENT_BINDING: &str = "%parent";
+
 /// `class [Name] { constructor(...) { ... } method(...) { ... } ... }` as a
 /// standalone expression — the shape `generate-function` emits (mysql2's row
 /// parsers: `return class TextRow { constructor(fields) {...} next(...) {...} }`).
@@ -1212,8 +1240,11 @@ fn protected_block(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
 /// **Supported subset, deliberately narrow** (matches what the schema/codegen
 /// corpus behind #6559 actually emits, not general ES2022 class syntax):
 ///   * an optional `constructor`; missing one synthesizes an empty no-op
-///     constructor (there is no `extends`, so there is nothing to forward to
-///     a super constructor);
+///     constructor;
+///   * `extends` a constructor without a written `constructor`: the implicit
+///     derived constructor constructs the parent with the activation's
+///     `new.target`, so `class MyUint8Array extends Uint8Array {}` builds real
+///     typed arrays whose prototype is the subclass's;
 ///   * regular (non-getter/setter, non-generator/async) methods, instance or
 ///     `static`, keyed by identifier / string / numeric literal;
 ///   * a named class expression sees its own name inside its body, exactly
@@ -1221,9 +1252,9 @@ fn protected_block(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
 ///
 /// **Explicitly unsupported** (throws the #6559 diagnostic naming the
 /// construct, same as every other out-of-subset form in this interpreter):
-/// `extends` (no superclass chain — no `super()`/`super.foo` machinery
-/// exists here), decorators, getters/setters, generator/async methods,
-/// class fields (public or private), private methods, static blocks,
+/// a written `constructor` or `extends null` in a derived class (no
+/// `super()`/`super.foo` machinery exists here), decorators, getters/setters,
+/// generator/async methods, class fields (public or private), private methods, static blocks,
 /// auto-accessors, TS index signatures, TS parameter properties, and
 /// computed member keys.
 ///
@@ -1245,32 +1276,70 @@ fn protected_block(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
 /// same prototype-chain walk any plain object uses.
 pub(crate) fn eval_class_expr(ctx: &Ctx, class_expr: &ast::ClassExpr, env_idx: usize) -> f64 {
     let class = class_expr.class.as_ref();
-    if class.super_class.is_some() {
-        throw_unsupported("class expression with `extends`");
-    }
     if !class.decorators.is_empty() {
         throw_unsupported("class decorator");
     }
-
-    let base = roots_len();
-
-    // Named class expressions see their own name inside constructor AND
-    // method bodies — same pattern `make_function_value` uses for named
-    // function expressions: chain a one-binding scope, alloc the closure
-    // over it, then backfill the binding once the closure value exists.
-    let name = class_expr.ident.as_ref().map(|i| i.sym.to_string());
-    let body_env_idx = if name.is_some() {
-        let name_env = env::env_new(root_get(env_idx));
-        root_push(name_env)
-    } else {
-        env_idx
-    };
-
     let ctor_member = class.body.iter().find_map(|m| match m {
         ast::ClassMember::Constructor(c) => Some(c),
         _ => None,
     });
+    if class.super_class.is_some() && ctor_member.is_some() {
+        throw_unsupported("constructor in a class expression with `extends`");
+    }
+
+    let base = roots_len();
+
+    let parent_idx = class.super_class.as_ref().map(|heritage| {
+        let parent = eval_expr(ctx, heritage, env_idx);
+        if parent.to_bits() == crate::value::TAG_NULL {
+            throw_unsupported("class expression with `extends null`");
+        }
+        if !crate::proxy::is_constructor_function(parent) {
+            bridge::throw_type_error(&format!(
+                "Class extends value {} is not a constructor or null",
+                crate::object::property_ops::value_display_string(parent)
+            ));
+        }
+        root_push(parent)
+    });
+    let parent_prototype_idx = parent_idx.map(|parent_idx| {
+        let prototype = bridge::get_member(root_get(parent_idx), "prototype");
+        let kind = bridge::to_rust_string(bridge::typeof_value(prototype));
+        if prototype.to_bits() != crate::value::TAG_NULL && kind != "object" && kind != "function" {
+            bridge::throw_type_error(&format!(
+                "Class extends value does not have valid prototype property {}",
+                crate::object::property_ops::value_display_string(prototype)
+            ));
+        }
+        root_push(prototype)
+    });
+
+    // Named class expressions see their own name inside constructor AND
+    // method bodies — same pattern `make_function_value` uses for named
+    // function expressions: chain a one-binding scope, alloc the closure
+    // over it, then backfill the binding once the closure value exists. A
+    // derived class's scope also holds its parent for the implicit constructor.
+    let name = class_expr.ident.as_ref().map(|i| i.sym.to_string());
+    let body_env_idx = if name.is_some() || parent_idx.is_some() {
+        let class_env = env::env_new(root_get(env_idx));
+        root_push(class_env)
+    } else {
+        env_idx
+    };
+    if let Some(parent_idx) = parent_idx {
+        env::define(
+            root_get(body_env_idx),
+            DERIVED_PARENT_BINDING,
+            root_get(parent_idx),
+        );
+    }
+
     let ctor_fn_id = match ctor_member {
+        _ if parent_idx.is_some() => {
+            fn_id_for_node(ctx, class as *const ast::Class as usize, || {
+                build_interp_fn(Vec::new(), InterpBody::DerivedDefaultConstructor, true)
+            })
+        }
         Some(c) => {
             let mut params = Vec::with_capacity(c.params.len());
             for p in &c.params {
@@ -1318,13 +1387,22 @@ pub(crate) fn eval_class_expr(ctx: &Ctx, class_expr: &ast::ClassExpr, env_idx: u
         env::define(root_get(body_env_idx), name, root_get(ctor_idx));
     }
 
-    // Plain object, `Object.prototype`-rooted — same as any object literal.
+    // Plain object, `Object.prototype`-rooted — same as any object literal —
+    // unless the class derives, when it inherits the parent's prototype and
+    // the constructor inherits the parent's statics.
     let prototype = bridge::attach_intrinsic_prototype(
         bridge::object_new(),
         root_get(ctx.intrinsics_idx),
         "Object",
     );
     let proto_idx = root_push(prototype);
+    if let (Some(parent_idx), Some(parent_prototype_idx)) = (parent_idx, parent_prototype_idx) {
+        crate::object::js_object_set_prototype_of(
+            root_get(proto_idx),
+            root_get(parent_prototype_idx),
+        );
+        crate::object::js_object_set_prototype_of(root_get(ctor_idx), root_get(parent_idx));
+    }
     bridge::set_member(root_get(proto_idx), "constructor", root_get(ctor_idx));
 
     for member in &class.body {
