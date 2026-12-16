@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Once;
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 const EXPECTED: &str = "5\n6\n7\n8\n9\n10\n11\nab\n";
 
 const GC_ENV_OVERRIDES: &[&str] = &[
@@ -136,6 +139,7 @@ fn compile(dir: &Path, entry: &Path, label: &str) -> PathBuf {
         .arg("--no-auto-optimize")
         .env("PERRY_RUNTIME_DIR", runtime_dir());
     remove_gc_env_overrides(&mut command);
+    command.envs(gc_verify::COMPILE_ENV);
     let compile = command.output().expect("compile static compound fixture");
     assert!(
         compile.status.success(),
@@ -154,7 +158,7 @@ fn run(binary: &Path, force_evacuation: bool) -> Output {
             .env("PERRY_GC_SCAVENGE", "1")
             .env("PERRY_GC_SCAVENGE_NURSERY_MB", "1")
             .env("PERRY_GC_FORCE_EVACUATE", "1")
-            .env("PERRY_GC_VERIFY_EVACUATION", "1")
+            .envs(gc_verify::RUN_ENV)
             .env("PERRY_GC_INCREMENTAL", "0");
     }
     command.output().expect("run static compound fixture")
@@ -183,6 +187,9 @@ fn declared_static_compound_writes_share_the_direct_read_cell_in_both_modes() {
                 EXPECTED,
                 "{label} output differed (force_evacuation={force_evacuation})"
             );
+            if force_evacuation {
+                gc_verify::assert_output_verified(&result, label);
+            }
         }
     }
 }
