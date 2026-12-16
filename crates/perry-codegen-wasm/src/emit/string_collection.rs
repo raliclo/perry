@@ -249,6 +249,21 @@ impl WasmModuleEmitter {
                 _ => expr_is_math(expr),
             };
         }
+        // A hint for `map_call` only: a Map call the emitter meets without it takes the
+        // call's own bridges (see `emit_map_method`).
+        if !self.uses_map_call {
+            self.uses_map_call = match expr {
+                Expr::MapGet { .. }
+                | Expr::MapSet { .. }
+                | Expr::MapHas { .. }
+                | Expr::MapDelete { .. } => true,
+                Expr::Call { callee, .. } => {
+                    matches!(callee.as_ref(), Expr::PropertyGet { property, .. }
+                    if matches!(property.as_str(), "get" | "set" | "has" | "delete"))
+                }
+                _ => false,
+            };
+        }
         match expr {
             Expr::ScopedTemp { value, body, .. } => {
                 self.collect_strings_in_expr(value);

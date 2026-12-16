@@ -128,6 +128,8 @@ pub(super) struct WasmModuleEmitter {
     /// A `%`, `**` or `Math.*` occurs in the program: only then are the f64 `NUM_IMPORTS`
     /// imported, so a module without one keeps the minimal import list.
     pub(super) uses_num_imports: bool,
+    /// Whether the program may call Map get/set/has/delete, so `map_call` is imported.
+    pub(super) uses_map_call: bool,
     /// `(module index, local)` for every name a module imports: a `new` of one is the
     /// imported class, never the host global of that name.
     pub(super) imported_bindings: std::collections::BTreeSet<(usize, String)>,
@@ -268,6 +270,7 @@ impl WasmModuleEmitter {
             class_parent_map: BTreeMap::new(),
             user_classes: std::collections::BTreeSet::new(),
             uses_num_imports: false,
+            uses_map_call: false,
             imported_bindings: std::collections::BTreeSet::new(),
             implicit_ctor_classes: std::collections::BTreeSet::new(),
             forwarding_ctor_classes: std::collections::BTreeSet::new(),
