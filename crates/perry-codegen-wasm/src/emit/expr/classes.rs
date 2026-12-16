@@ -407,8 +407,7 @@ impl<'a> FuncEmitCtx<'a> {
                             func.instruction(&Instruction::Drop);
                         }
                     }
-                    func.instruction(&Instruction::Call(ctor_idx));
-                    self.emit_exception_guard(func);
+                    self.emit_wasm_call(func, ctor_idx);
                 }
                 // If no compiled constructor, just leave the instance handle on stack
             }
@@ -499,8 +498,7 @@ impl<'a> FuncEmitCtx<'a> {
                                     func.instruction(&Instruction::Drop);
                                 }
                             }
-                            func.instruction(&Instruction::Call(ctor_idx));
-                            self.emit_exception_guard(func);
+                            self.emit_wasm_call(func, ctor_idx);
                             func.instruction(&Instruction::Drop); // parent ctor returns this, discard
                             called = true;
                         }
@@ -843,8 +841,7 @@ impl<'a> FuncEmitCtx<'a> {
                                 func.instruction(&Instruction::Drop);
                             }
                         }
-                        func.instruction(&Instruction::Call(static_idx));
-                        self.emit_exception_guard(func);
+                        self.emit_wasm_call(func, static_idx);
                         return true;
                     }
                 }

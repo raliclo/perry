@@ -153,7 +153,13 @@ impl WasmModuleEmitter {
         // unconditionally — see compile_function_with_signature's doc-comment.
         let wasm_returns_i64 =
             force_returning || hir_func.body.iter().any(has_return) || hir_func.name == "main";
-        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+        let mut ctx = FuncEmitCtx::new(
+            self,
+            &local_map,
+            temp_local_idx,
+            temp_i32_idx,
+            hir_func.is_strict || static_class.is_some(),
+        );
         ctx.returns_value = wasm_returns_i64;
         ctx.static_class = static_class.map(str::to_string);
         ctx.emit_box_params(&mut func, &hir_func.params);
@@ -192,7 +198,7 @@ impl WasmModuleEmitter {
         body: &[Stmt],
         captures: &[LocalId],
         mutable_captures: &[LocalId],
-        this: ClosureThis,
+        (this, is_strict): (ClosureThis, bool),
         home_class: Option<&str>,
     ) -> Function {
         // Closure parameters: captures, the captured `this`, then declared params
@@ -227,7 +233,13 @@ impl WasmModuleEmitter {
         let locals = vec![(extra_locals + 3, ValType::I64), (1, ValType::I32)];
         let mut func = Function::new(locals);
 
-        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+        let mut ctx = FuncEmitCtx::new(
+            self,
+            &local_map,
+            temp_local_idx,
+            temp_i32_idx,
+            is_strict || home_class.is_some(),
+        );
         ctx.current_class = home_class.map(str::to_string);
         ctx.this_local = captured_this;
         if this == ClosureThis::Receiver {
@@ -306,7 +318,8 @@ impl WasmModuleEmitter {
                     None if private && field.origin.is_definition() => &Expr::Undefined,
                     None => continue,
                 };
-                let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+                let mut ctx =
+                    FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
                 // A computed field is named by the key its class definition resolved
                 // into the hidden slot `field.name`.
                 if field.key_expr.is_some() {
@@ -385,7 +398,7 @@ impl WasmModuleEmitter {
         // instruction. Without this, an early `return` produced a bare `return`
         // with empty stack, failing V8 validation with
         // "expected i64 but nothing on stack" (#1081 sibling instance, constructor case).
-        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
         ctx.current_class = Some(class.name.clone());
         ctx.this_local = Some(0);
         ctx.emit_box_params(&mut func, &ctor.params);
@@ -433,7 +446,7 @@ impl WasmModuleEmitter {
         let locals = vec![(extra_locals + 3, ValType::I64), (1, ValType::I32)];
         let mut func = Function::new(locals);
         let _has_ret = method.body.iter().any(has_return);
-        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx);
+        let mut ctx = FuncEmitCtx::new(self, &local_map, temp_local_idx, temp_i32_idx, true);
         ctx.current_class = home_class.map(str::to_string);
         ctx.this_local = Some(0);
         ctx.emit_box_params(&mut func, &method.params);
