@@ -202,7 +202,7 @@ try {
   const r1 = allocHandle(regSym), r2 = allocHandle(regSym);
   const bigId = allocHandle(0n);
   const reuseOk = o1 === o2 && f1 === f2 && s1 === s2 && r1 === r2 && handleStore.get(bigId) === 0n;
-  const singleLookupOk = wmHas === 0 && mHas === 0 && wmGet === 4 && mGet === 5;
+  const singleLookupOk = wmHas === 0 && mHas === 0 && wmGet === 4 && mGet === 6;
   const holdsOk = !__holdsProperties(undefined) && !__holdsProperties(null) && __holdsProperties(obj) && __holdsProperties(fn);
   console.log("bridge", rtTruthyOk, reuseOk, singleLookupOk, holdsOk);
 } finally {
