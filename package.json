@@ -58,5 +58,8 @@
   },
   "dependencies": {
     "ethers": "^6.17.0"
+  },
+  "overrides": {
+    "minimatch": "11.0.10"
   }
 }
