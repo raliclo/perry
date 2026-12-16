@@ -71,8 +71,6 @@ pub(crate) use registry::{
     info_trusted_direct, info_versioned_loop_direct, plain_admits,
 };
 
-#[cfg(feature = "native-host-objects")]
-pub(crate) use dispatch::rebind_explicit_this;
 pub(crate) use dispatch::{
     bound_function_args, bound_function_lazy_name, bound_function_length, bound_length_of,
     bound_method_source_func_ptr, coerce_call_this, reify_function_method_value,
@@ -97,11 +95,6 @@ pub use unbox::{
 };
 
 pub(crate) use dynamic_props::{
-    clone_closure_rebind_this, closure_get_dynamic_prop_keyed, closure_reads_this_from_capture,
-    closure_set_via_function_prototype_descriptor, closure_static_prototype_proven,
-    function_prototype_inherited_get,
-};
-pub(crate) use dynamic_props::{
     closure_chain_ends_in_null, closure_define_data_with_attrs,
     closure_define_data_with_attrs_bytes, closure_define_first_props_with_attrs,
     closure_install_born_bag,
@@ -112,6 +105,10 @@ pub use dynamic_props::{
     closure_has_own_dynamic_prop, closure_is_key_deleted, closure_mark_key_deleted,
     closure_set_dynamic_prop, closure_set_static_prototype, closure_static_prototype,
     is_closure_bits, is_closure_ptr,
+};
+pub(crate) use dynamic_props::{
+    closure_get_dynamic_prop_keyed, closure_set_via_function_prototype_descriptor,
+    closure_static_prototype_proven, function_prototype_inherited_get,
 };
 pub(crate) use props::bag_own_key_names_bytes;
 

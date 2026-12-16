@@ -260,13 +260,6 @@ pub extern "C" fn js_async_generator_create(step: f64, owner: *const ClosureHead
         }
         crate::object::store_object_field_slot_layout_deferred(obj, 0, record.0.get_nanbox_u64());
     });
-    unsafe {
-        let state = js_nanbox_get_pointer(step.get_nanbox_f64()) as *mut ClosureHeader;
-        if (*state).capture_count & crate::closure::CAPTURES_THIS_FLAG != 0 {
-            // GC_STORE_AUDIT(POINTER_FREE): the lexical receiver is never rebound.
-            (*state).capture_count |= crate::closure::NO_THIS_REBIND_FLAG;
-        }
-    }
     obj.with_mut_ptr::<ObjectHeader, _>(|obj| js_nanbox_pointer(obj as i64))
 }
 

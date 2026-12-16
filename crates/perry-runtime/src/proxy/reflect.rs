@@ -72,9 +72,7 @@ pub(crate) fn proxy_get_own_property_descriptor(
         return throw_type_error("proxy getOwnPropertyDescriptor trap is not a function");
     }
 
-    let rebound =
-        crate::closure::clone_closure_rebind_this(trap_bits, handler_handle.get_nanbox_f64());
-    let closure = closure_from(f64::from_bits(rebound));
+    let closure = closure_from(f64::from_bits(trap_bits));
     if closure.is_null() {
         return throw_type_error("proxy getOwnPropertyDescriptor trap is not a function");
     }

@@ -96,7 +96,7 @@ fn cached_constfn_key_add_uses_current_factory_captures() {
 }
 
 #[test]
-fn cached_constfn_key_add_refuses_wrong_body_unsafe_this_and_deprecation() {
+fn cached_constfn_key_add_refuses_wrong_body_unloadable_and_deprecation() {
     let _lock = gc::global_side_table_test_lock();
     let _no_move = gc::GcSuppressScope::new();
     let scope = gc::RuntimeHandleScope::new();
@@ -126,17 +126,12 @@ fn cached_constfn_key_add_refuses_wrong_body_unsafe_this_and_deprecation() {
             crate::fn_info!(other_body, 0; with_flags(crate::codegen_abi::FN_PERMANENT_IMAGE)),
             0,
         ));
-        let unsafe_this = scope.root_raw_mut_ptr(closure::js_closure_alloc(
-            info(),
-            closure::CAPTURES_THIS_FLAG,
-        ));
         let unloadable = scope.root_raw_mut_ptr(closure::js_closure_alloc(
             crate::fn_info!(capture_body, 0),
             1,
         ));
         for value in [
             wrong.with_mut_ptr(|wrong_ptr| bits(wrong_ptr)),
-            unsafe_this.with_mut_ptr(|unsafe_this_ptr| bits(unsafe_this_ptr)),
             unloadable.with_mut_ptr(|unloadable_ptr| bits(unloadable_ptr)),
             9.0f64.to_bits(),
             value::TAG_UNDEFINED,

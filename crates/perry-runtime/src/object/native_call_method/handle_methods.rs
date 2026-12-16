@@ -32,16 +32,8 @@ unsafe fn dispatch_handle_proto_method(
     if closure_ptr == 0 || !crate::closure::is_closure_ptr(closure_ptr) {
         return None;
     }
-    // An inherited prototype method may be a closure that BAKED `this` into a
-    // capture slot at definition time (object-literal methods are lowered with
-    // `captures_this`). Passing `this` alone can't override that slot, so
-    // rebind the closure's `this` to the handle receiver first —
-    // `clone_closure_rebind_this` is a no-op for closures that don't capture
-    // `this` and for non-closure values. Mirrors the class-prototype fallback.
-    let _ = closure_ptr;
-    let bound = crate::closure::clone_closure_rebind_this(resolved_bits, object);
     Some(crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(resolved_bits),
         crate::closure::JsThis::from_f64(object),
         args_ptr,
         args_len,
@@ -71,9 +63,8 @@ unsafe fn dispatch_handle_own_method(
     if closure_ptr == 0 || !crate::closure::is_closure_ptr(closure_ptr) {
         return None;
     }
-    let bound = crate::closure::clone_closure_rebind_this(bits, object);
     Some(crate::closure::native_call_value_this(
-        f64::from_bits(bound),
+        f64::from_bits(bits),
         crate::closure::JsThis::from_f64(object),
         args_ptr,
         args_len,
