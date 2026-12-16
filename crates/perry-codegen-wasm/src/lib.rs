@@ -163,6 +163,20 @@ impl PageLibraries {
         tags
     }
 
+    /// `<link rel="modulepreload">` for each module, so the browser fetches and parses it
+    /// while the classic scripts load instead of after the app script asks for it.
+    fn module_preload_tags(&self) -> String {
+        self.modules
+            .iter()
+            .map(|m| {
+                format!(
+                    "\n  <link rel=\"modulepreload\" href=\"{}\">",
+                    html_escape(&m.url)
+                )
+            })
+            .collect()
+    }
+
     /// The split layout's copy: each local stylesheet becomes a hashed file the page links.
     fn with_style_files(&self) -> (Self, Vec<WebFile>) {
         let mut files = Vec::new();
@@ -310,12 +324,13 @@ pub fn compile_modules_to_wasm_split(
         url_path_segment(&wasm.name)
     );
     // `document.currentScript` is null once the script yields, so the module's URL is
-    // resolved before the libraries are awaited.
+    // resolved before the libraries are awaited. The module's fetch starts beside the
+    // imports rather than after them; the program still starts only once both settle.
     let boot = match libs.modules_ready() {
         None => format!("bootPerryWasmFrom({wasm_url})"),
-        Some(ready) => {
-            format!("((wasm) => {ready}.then(() => bootPerryWasmFrom(wasm)))({wasm_url})")
-        }
+        Some(ready) => format!(
+            "((wasm) => Promise.all([fetch(wasm), {ready}]).then(([response]) => bootPerryWasmFrom(response)))({wasm_url})"
+        ),
     };
     let app_js = format!(
         r#"{async_inject}{ffi_comment}
@@ -339,7 +354,7 @@ pub fn compile_modules_to_wasm_split(
             &format!(
                 "<link rel=\"stylesheet\" href=\"{}\">{}",
                 html_escape(&url_path_segment(&css.name)),
-                libs.head_tags()
+                libs.head_tags() + &libs.module_preload_tags()
             )
         ),
         runtime = html_escape(&url_path_segment(&runtime.name)),
