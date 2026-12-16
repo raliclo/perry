@@ -64,7 +64,11 @@ impl WasmModuleEmitter {
             // (ref, arg_count, base_addr, is_spread) -> i64 result
             method_invoke_ref: add_import("method_invoke_ref", t_method_invoke_ref),
             num_base: None,
+            map_call: None,
         };
+        if self.uses_map_call {
+            rt.map_call = Some(add_import("map_call", t_i32_i32_i32));
+        }
         // Number operations imported with f64 parameters and result (NUM_IMPORTS), after
         // the bridge imports; `rt.num(name)` is the function index of one.
         let t_num1 = self.get_type_idx(vec![ValType::F64], vec![ValType::F64]);
