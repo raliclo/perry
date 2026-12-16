@@ -45,6 +45,11 @@ pub(in crate::emit) fn reflection_bridge(expr: &Expr) -> Option<(&'static str, V
         Expr::ReflectSetPrototypeOf { target, proto } => {
             ("reflect_set_prototype_of", vec![target, proto])
         }
+        Expr::ReflectConstruct {
+            target,
+            args,
+            new_target,
+        } => ("reflect_construct", vec![target, args, new_target]),
         _ => return None,
     })
 }
