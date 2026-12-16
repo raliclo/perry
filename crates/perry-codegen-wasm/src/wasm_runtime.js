@@ -7785,7 +7785,7 @@ const __hostViewHandler = {
 };
 // An object a library or the platform made, which calls a closure stored on it
 // (`mesh.onBeforeRender = () => ...`) as a function. The global object is the
-// program's own: what it stores there stays the closure.
+// program's own: an object it stores there is not given a view (see __setProp).
 function __isHostObject(obj) {
   return obj !== null && typeof obj === 'object' && obj !== __hostGlobal && !__isProgramObject(obj)
     && !__isPerryClosure(obj) && !__PerryProxy.is(obj) && !hostViewTargets.has(obj);
@@ -7793,7 +7793,21 @@ function __isHostObject(obj) {
 // What a store of `value` on `obj` writes: a host object gets a closure as `__hostArg`
 // gives it to a host call.
 function __hostStoredValue(obj, value) {
-  return __holdsProperties(value) && __isHostObject(obj) ? __hostArg(value) : value;
+  if (__holdsProperties(value) && __isHostObject(obj)) return __hostArg(value);
+  return obj === __hostGlobal && __isPerryClosure(value) ? __globalClosureFn(value) : value;
+}
+// A closure stored on the global object, as a page script reads it: its host function,
+// so `globalThis.f()` works there. The program reads back its own closure (allocHandle).
+// The function also answers `funcIdx` / `captures` as the closure does, for host code
+// that reads them from the global (the runtime's own tests do).
+function __globalClosureFn(closure) {
+  const fn = __hostCallback(closure);
+  if (!Object.hasOwn(fn, 'funcIdx')) {
+    for (const key of ['funcIdx', 'captures']) {
+      Object.defineProperty(fn, key, { get: () => closure[key], configurable: true });
+    }
+  }
+  return fn;
 }
 // A literal, an array or a class instance the program made, not a host object.
 function __isProgramObject(v) {
@@ -7850,10 +7864,11 @@ function __hostArgFor(fn) {
 function __hostCallback(value) {
   if (!__isPerryClosure(value)) return value;
   if (!hostCallbacks.has(value)) {
-    // Strict, so a host call without a receiver has an undefined `this`.
+    // Strict, so a host call without a receiver has an undefined `this`. A closure it
+    // returns (a React effect's cleanup) reaches the host as its function too.
     const fn = __withKindProto(function () {
       'use strict';
-      return __runWasmBoundary(() => __callClosureMethod(value, this, [...arguments]));
+      return __hostCallback(__runWasmBoundary(() => __callClosureMethod(value, this, [...arguments])));
     }, __PerryClosure.protoKindOf(value));
     hostCallbacks.set(value, fn);
     hostCallbackClosures.set(fn, value);
