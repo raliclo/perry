@@ -343,6 +343,17 @@ impl WasmModuleEmitter {
             self.module_func_maps.push(module_fm);
         }
 
+        for (mod_idx, (_, module)) in modules.iter().enumerate() {
+            for import in &module.imports {
+                for spec in &import.specifiers {
+                    let (perry_hir::ir::ImportSpecifier::Named { local, .. }
+                    | perry_hir::ir::ImportSpecifier::Default { local }
+                    | perry_hir::ir::ImportSpecifier::Namespace { local }) = spec;
+                    self.imported_bindings.insert((mod_idx, local.clone()));
+                }
+            }
+        }
+
         // Register class constructors, methods, and static methods
         for (_, module) in modules {
             for class in &module.classes {
