@@ -7,6 +7,20 @@
       "added": "2026-11-03",
       "category": "untriaged",
       "reason": ""
+    },
+    "node-suite/console/test_gap_console_deleted_by_indirect_eval": {
+      "status": "skipped",
+      "issue": "15817",
+      "added": "2026-12-11",
+      "category": "known-gap",
+      "reason": "owner rule 2026-11-29: interpreted code writes no builtin namespace member; an indirect eval here deletes one"
+    },
+    "node-suite/console/test_gap_console_patched_by_indirect_eval": {
+      "status": "skipped",
+      "issue": "15817",
+      "added": "2026-12-11",
+      "category": "known-gap",
+      "reason": "owner rule 2026-11-29: interpreted code writes no builtin namespace member; an indirect eval here writes one"
     }
   }
 }
