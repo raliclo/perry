@@ -221,10 +221,15 @@ def strip_cfg_test(text: str) -> str:
                 break
             if not opened and line.rstrip().endswith(";"):
                 break
-            # A unit enum variant is a complete cfg-gated item too. Do not
-            # consume its enum's closing brace and the next TLS macro while
-            # searching for a semicolon (ContextGuardAction::TestNoop).
+            # A unit enum variant or a struct field is a complete cfg-gated
+            # item too. Do not consume its type's closing brace and the next
+            # TLS macro while searching for a semicolon
+            # (ContextGuardAction::TestNoop, IdleReclaimState::work_window_start_ms).
             if not opened and re.fullmatch(r"\s*(?:r#)?[A-Za-z_]\w*\s*,\s*", line):
+                break
+            if not opened and re.fullmatch(
+                r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:r#)?[A-Za-z_]\w*\s*:[^;{}]*,\s*", line
+            ):
                 break
         for blank in range(start, index):
             out[blank] = ""

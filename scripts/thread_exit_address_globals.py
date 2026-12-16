@@ -659,6 +659,24 @@ static LIVE_AFTER_VARIANT: Mutex<Vec<usize>> = Mutex::new(Vec::new());
     expect(not any(c["name"] == "CONTEXT_GUARDS" for c in cands), "test enum variant must not erase the next TLS macro")
     expect(any(c["name"] == "LIVE_AFTER_VARIANT" for c in unclassified), "production neighbor after enum variant must still fail")
 
+    # A test-only struct field ends at its comma, as a variant does.
+    (unclassified, _, _), cands = _run_fixture(
+        {"crates/perry-runtime/src/field.rs": """
+struct State {
+    live: u64,
+    #[cfg(test)]
+    window_ms: u64,
+}
+crate::perry_thread_local! {
+    static FIELD_STATE: RefCell<State> = RefCell::new(State::default());
+}
+static LIVE_AFTER_FIELD: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+"""},
+        SELF_TEST_INVENTORY,
+    )
+    expect(not any(c["name"] == "FIELD_STATE" for c in cands), "test struct field must not erase the next TLS macro")
+    expect(any(c["name"] == "LIVE_AFTER_FIELD" for c in unclassified), "production neighbor after struct field must still fail")
+
     # 1. A new address-keyed table with no verdict fails.
     (unclassified, _, _), _ = _run_fixture(
         {"crates/perry-stdlib/src/new.rs": "static BY_ADDR: OnceLock<Mutex<HashMap<usize, String>>> = OnceLock::new();\n"},
