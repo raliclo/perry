@@ -45,14 +45,15 @@ pub(crate) fn lower_destructuring_assignment(
                     match elem_pat {
                         ast::Pat::Ident(ident) => {
                             let name = ident.id.sym.to_string();
-                            if let Some(id) = ctx.lookup_local(&name) {
-                                exprs.push(Expr::LocalSet(id, Box::new(index_expr)));
-                            } else {
-                                return Err(anyhow!(
-                                    "Assignment to undeclared variable in destructuring: {}",
-                                    name
-                                ));
-                            }
+                            let ident_offset = ident.id.span.lo.0;
+                            // #16804/#16805: the one identifier-store path (const, sloppy global,
+                            // strict ReferenceError, `with`).
+                            exprs.push(crate::lower::expr_assign::lower_ident_assignment(
+                                ctx,
+                                name,
+                                Box::new(index_expr),
+                                ident_offset,
+                            )?);
                         }
                         ast::Pat::Expr(inner_expr) => {
                             // Expression pattern like [obj.prop] = arr
@@ -215,14 +216,15 @@ pub(crate) fn lower_destructuring_assignment(
                         match &*kv.value {
                             ast::Pat::Ident(ident) => {
                                 let name = ident.id.sym.to_string();
-                                if let Some(id) = ctx.lookup_local(&name) {
-                                    exprs.push(Expr::LocalSet(id, Box::new(prop_expr)));
-                                } else {
-                                    return Err(anyhow!(
-                                        "Assignment to undeclared variable in destructuring: {}",
-                                        name
-                                    ));
-                                }
+                                let ident_offset = ident.id.span.lo.0;
+                                // #16804/#16805: the one identifier-store path (const, sloppy global,
+                                // strict ReferenceError, `with`).
+                                exprs.push(crate::lower::expr_assign::lower_ident_assignment(
+                                    ctx,
+                                    name,
+                                    Box::new(prop_expr),
+                                    ident_offset,
+                                )?);
                             }
                             ast::Pat::Array(nested_arr) => {
                                 let nested_target = ast::AssignTargetPat::Array(nested_arr.clone());
@@ -251,6 +253,7 @@ pub(crate) fn lower_destructuring_assignment(
                     ast::ObjectPatProp::Assign(assign) => {
                         // Shorthand: { a } means { a: a }
                         let name = assign.key.sym.to_string();
+                        let ident_offset = assign.key.span.lo.0;
                         let prop_expr = Expr::PropertyGet {
                             byte_end: 0,
                             byte_offset: assign.span.lo.0,
@@ -258,14 +261,14 @@ pub(crate) fn lower_destructuring_assignment(
                             property: name.clone(),
                         };
 
-                        if let Some(id) = ctx.lookup_local(&name) {
-                            exprs.push(Expr::LocalSet(id, Box::new(prop_expr)));
-                        } else {
-                            return Err(anyhow!(
-                                "Assignment to undeclared variable in destructuring: {}",
-                                name
-                            ));
-                        }
+                        // #16804/#16805: the one identifier-store path (const, sloppy global,
+                        // strict ReferenceError, `with`).
+                        exprs.push(crate::lower::expr_assign::lower_ident_assignment(
+                            ctx,
+                            name,
+                            Box::new(prop_expr),
+                            ident_offset,
+                        )?);
                     }
                     ast::ObjectPatProp::Rest(rest) => {
                         // `({ a, b, ...rest } = obj)` → rest = ObjectRest(obj, ["a","b"]).
@@ -283,14 +286,15 @@ pub(crate) fn lower_destructuring_assignment(
                         match &*rest.arg {
                             ast::Pat::Ident(ident) => {
                                 let name = ident.id.sym.to_string();
-                                if let Some(id) = ctx.lookup_local(&name) {
-                                    exprs.push(Expr::LocalSet(id, Box::new(rest_expr)));
-                                } else {
-                                    return Err(anyhow!(
-                                        "Assignment to undeclared variable in destructuring rest: {}",
-                                        name
-                                    ));
-                                }
+                                let ident_offset = ident.id.span.lo.0;
+                                // #16804/#16805: the one identifier-store path (const, sloppy global,
+                                // strict ReferenceError, `with`).
+                                exprs.push(crate::lower::expr_assign::lower_ident_assignment(
+                                    ctx,
+                                    name,
+                                    Box::new(rest_expr),
+                                    ident_offset,
+                                )?);
                             }
                             // A non-identifier object-rest target (e.g. `({...a.b} = q)`)
                             // is legal JS but not emitted by real codegen (the React
