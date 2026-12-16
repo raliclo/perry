@@ -9,28 +9,20 @@ impl<'a> FuncEmitCtx<'a> {
     pub(super) fn try_emit_expr_math(&mut self, func: &mut Function, expr: &Expr) -> bool {
         match expr {
             Expr::MathFloor(x) => {
-                self.emit_expr(func, x);
-                func.instruction(&Instruction::F64ReinterpretI64);
-                func.instruction(&Instruction::F64Floor);
-                func.instruction(&Instruction::I64ReinterpretF64);
+                let op = NumericOp::f64(Instruction::F64Floor);
+                self.emit_guarded_numeric(func, &[x], "math_floor", op);
             }
             Expr::MathCeil(x) => {
-                self.emit_expr(func, x);
-                func.instruction(&Instruction::F64ReinterpretI64);
-                func.instruction(&Instruction::F64Ceil);
-                func.instruction(&Instruction::I64ReinterpretF64);
+                let op = NumericOp::f64(Instruction::F64Ceil);
+                self.emit_guarded_numeric(func, &[x], "math_ceil", op);
             }
             Expr::MathAbs(x) => {
-                self.emit_expr(func, x);
-                func.instruction(&Instruction::F64ReinterpretI64);
-                func.instruction(&Instruction::F64Abs);
-                func.instruction(&Instruction::I64ReinterpretF64);
+                let op = NumericOp::f64(Instruction::F64Abs);
+                self.emit_guarded_numeric(func, &[x], "math_abs", op);
             }
             Expr::MathSqrt(x) => {
-                self.emit_expr(func, x);
-                func.instruction(&Instruction::F64ReinterpretI64);
-                func.instruction(&Instruction::F64Sqrt);
-                func.instruction(&Instruction::I64ReinterpretF64);
+                let op = NumericOp::f64(Instruction::F64Sqrt);
+                self.emit_guarded_numeric(func, &[x], "math_sqrt", op);
             }
             Expr::MathRound(x) => {
                 // Not `f64.nearest`: that rounds a tie to even (2.5 → 2), and

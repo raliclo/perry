@@ -1664,3 +1664,6 @@ mod runtime_value;
 
 #[path = "new_target_tests.rs"]
 mod new_target;
+
+#[path = "bigint_tests.rs"]
+mod bigint;
