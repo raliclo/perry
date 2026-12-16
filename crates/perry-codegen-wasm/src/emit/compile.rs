@@ -1494,29 +1494,14 @@ impl WasmModuleEmitter {
         for idx in self.num_imports..start_idx {
             export_section.export(&format!("__wasm_func_{}", idx), ExportKind::Func, idx);
         }
-        // Issue #1071: export the globals that back cross-module imported
-        // variables so the async/JS-context emission path (which can't issue
-        // a `global.get` instruction) can read them via
-        // `wasmInstance.exports.__wasm_global_<idx>.value`. We export ALL
-        // module-let globals since they're already named by index and the
-        // export cost is negligible; future asynchrony work that needs the
-        // same boundary read won't have to wire a separate index.
-        {
-            let mut exported_globals: std::collections::BTreeSet<u32> =
-                std::collections::BTreeSet::new();
-            for &gidx in self.module_let_globals.values() {
-                exported_globals.insert(gidx);
-            }
-            for &gidx in self.global_map.values() {
-                exported_globals.insert(gidx);
-            }
-            // An async body (JS) passes a function's `__FnInfo` from its global.
-            for &gidx in self.fn_info_globals.values() {
-                exported_globals.insert(gidx);
-            }
-            for gidx in exported_globals {
-                export_section.export(&format!("__wasm_global_{}", gidx), ExportKind::Global, gidx);
-            }
+        // Every NaN-boxed global is exported as `__wasm_global_<idx>`: an async body (JS)
+        // reads module lets and `__FnInfo` records through them (#1071), and the handle
+        // collector reads them all as roots (#16588).
+        // The i32 globals (arg stack pointer, exception flag, WASM depth) are not values.
+        for gidx in (0..self.num_globals).filter(|&g| {
+            g != self.nan_temp_global && g != self.has_exc_global && g != self.wasm_depth_global
+        }) {
+            export_section.export(&format!("__wasm_global_{}", gidx), ExportKind::Global, gidx);
         }
         // `__wasm_rest_slot_<table_idx>`: the rest parameter's slot of the function at
         // `__indirect_function_table[table_idx]`. Keyed by table slot rather than raw
