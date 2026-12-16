@@ -3037,6 +3037,12 @@ function __arrayIterationPatched() {
   return __lookupData(Array.prototype, Symbol.iterator) !== __intrinsicArrayValues
     || __lookupData(__ArrayIteratorPrototype, "next") !== __intrinsicArrayIteratorNext;
 }
+// Whether `value` must use the iterator protocol instead of its indices.
+function __arrayRecordNeedsIterator(value) {
+  return !(Array.isArray(value) && Object.getPrototypeOf(value) === Array.prototype
+    && __lookupData(value, Symbol.iterator) === __intrinsicArrayValues
+    && __lookupData(__ArrayIteratorPrototype, "next") === __intrinsicArrayIteratorNext);
+}
 function __isObject(v) {
   return v !== null && (typeof v === "object" || typeof v === "function");
 }
@@ -3129,9 +3135,31 @@ const __memDispatch = {
   // `value` must use the iterator protocol instead of its indices.
   rt_arrayRecordNeedsIterator: (...args) => args.length === 0
     ? __arrayIterationPatched()
-    : !(Array.isArray(args[0]) && Object.getPrototypeOf(args[0]) === Array.prototype
-      && __lookupData(args[0], Symbol.iterator) === __intrinsicArrayValues
-      && __lookupData(__ArrayIteratorPrototype, "next") === __intrinsicArrayIteratorNext),
+    : __arrayRecordNeedsIterator(args[0]),
+  // A whole array pattern of `count` positions, then a rest element when `rest`: 0 when
+  // `src` needs the iterator protocol. Otherwise the record's steps, Gets and close run
+  // here in their order, and each position's value, then the rest array, is written to
+  // the frame at `addr`.
+  rt_arrayRecordTake: (src, count, rest, addr) => {
+    if (__arrayRecordNeedsIterator(src)) return 0;
+    const values = [];
+    let done = false;
+    for (let i = 0; i < count; i++) {
+      done = done || i >= src.length;
+      values.push(done ? undefined : src[i]);
+    }
+    if (rest) {
+      const tail = [];
+      if (!done) for (let i = count; i < src.length; i++) tail.push(src[i]);
+      values.push(tail);
+    } else if (!done && "return" in __ArrayIteratorPrototype) {
+      __iteratorClose(__reflectApply(__intrinsicArrayValues, src, []));
+    }
+    const bits = values.map(__jsValueToBits);
+    // A getter or a conversion may have grown the memory, which detaches an earlier view.
+    new BigUint64Array(wasmMemory.buffer, addr, bits.length).set(bits);
+    return 1;
+  },
   rt_arrayRecordLength: (array) => array.length,
   // A numeric typed array may be walked by index (HIR `typedArrayForOfAdmits`).
   rt_typedArrayForOfAdmits: (v) => ArrayBuffer.isView(v) && !(v instanceof DataView)
