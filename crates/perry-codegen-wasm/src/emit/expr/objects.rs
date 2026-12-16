@@ -89,8 +89,8 @@ impl<'a> FuncEmitCtx<'a> {
                 args,
                 ..
             } if self.current_class.is_none() => {
-                // Call frame: 0 the callee read below, 1 receiver, 2 key, 3 args.
-                self.emit_frame_begin(func, 4);
+                // Call frame: 0 the callee read below, 1 receiver, 2 key, 3.. the arguments.
+                self.emit_frame_begin(func, 3 + args.len() as u32);
                 self.emit_store_arg(func, 1, receiver);
                 self.emit_frame_begin(func, 3);
                 self.emit_store_arg(func, 0, home);
@@ -110,8 +110,10 @@ impl<'a> FuncEmitCtx<'a> {
                     Expr::String(_) => self.emit_store_arg(func, 2, key),
                     _ => self.emit_store_const(func, 2, f64::from_bits(TAG_UNDEFINED)),
                 }
-                self.emit_store_arg(func, 3, &Expr::Array(args.clone(), None));
-                self.emit_memcall(func, "class_super_call", 4);
+                for (i, arg) in args.iter().enumerate() {
+                    self.emit_store_arg(func, 3 + i as u32, arg);
+                }
+                self.emit_memcall(func, "class_super_call", 3 + args.len() as u32);
             }
             // `super[key]` read; `home` is an object literal or a class method's home.
             Expr::ObjectSuperPropertyGet {
