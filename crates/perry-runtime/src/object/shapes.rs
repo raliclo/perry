@@ -29,12 +29,12 @@ use crate::array::ArrayHeader;
 use std::cell::RefCell;
 #[path = "shapes_layout_registration.rs"]
 mod layout_registration;
+#[cfg(test)]
+pub(crate) use layout_registration::DESC_ROW_SABOTAGE;
 pub(crate) use layout_registration::{
     allocate_declared_layout_for_kind, allocate_declared_layout_id, birth_declared_row,
     born_declared_row_differs, fresh_semantic_generation, install_declared_layout,
 };
-#[cfg(test)]
-pub(crate) use layout_registration::DESC_ROW_SABOTAGE;
 
 #[path = "shapes_spread.rs"]
 mod shapes_spread;
@@ -115,9 +115,9 @@ pub(crate) use shapes_evaluation_brand::{
 mod shapes_seed_records;
 #[path = "shapes_worker_seed.rs"]
 mod shapes_worker_seed;
+pub(crate) use shapes_prototype::adopt_program_proto_pages;
 #[cfg(test)]
 pub(crate) use shapes_prototype::clear_class_identity_words;
-pub(crate) use shapes_prototype::adopt_program_proto_pages;
 #[cfg(any(test, debug_assertions))]
 pub(crate) use shapes_prototype::prototype_word_rooted_by_minor;
 pub(crate) use shapes_prototype::{
@@ -8047,7 +8047,14 @@ pub(crate) fn reloadleak_facts_audit() -> [usize; 6] {
         .iter()
         .map(|n| n.load(std::sync::atomic::Ordering::Relaxed) - STATIC_SHAPE_ID_END)
         .sum::<u32>() as usize;
-    [inner.by_facts.len(), ids, dead, mismatch, minted, inner.by_facts.iter().count()]
+    [
+        inner.by_facts.len(),
+        ids,
+        dead,
+        mismatch,
+        minted,
+        inner.by_facts.iter().count(),
+    ]
 }
 
 /// RELOADLEAK2 fixture: retirements whose facts entry was not found.

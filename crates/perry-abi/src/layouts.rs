@@ -607,7 +607,11 @@ pub const fn canonical_array_index_bytes(bytes: &[u8]) -> Option<u32> {
         };
         i += 1;
     }
-    if index == u32::MAX { None } else { Some(index) }
+    if index == u32::MAX {
+        None
+    } else {
+        Some(index)
+    }
 }
 
 /// Does key enumeration decode a name that starts with `first` (an index or

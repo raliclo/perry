@@ -43,7 +43,13 @@ fn compile_typed(method: &str, args: Vec<Expr>, proven: bool, view_ty: Type) -> 
 
 /// `function access(view, p, le, v) { while (le) view.<method>(args); }` when
 /// `looped`, else [`compile_typed`]'s single `return view.<method>(args)`.
-fn compile_with(method: &str, args: Vec<Expr>, proven: bool, view_ty: Type, looped: bool) -> String {
+fn compile_with(
+    method: &str,
+    args: Vec<Expr>,
+    proven: bool,
+    view_ty: Type,
+    looped: bool,
+) -> String {
     let mut hir = HirModule::new("dataview_intrinsic");
     let call = Expr::Call {
         byte_end: 0,
@@ -324,7 +330,10 @@ fn a_proven_integer_read_merges_its_lane_as_an_i32() {
         proven.contains("fptoui double") && proven.contains("freeze i32"),
         "the runtime answer's bits, frozen:\n{proven}"
     );
-    assert!(proven.contains("uitofp i32"), "one unsigned conversion:\n{proven}");
+    assert!(
+        proven.contains("uitofp i32"),
+        "one unsigned conversion:\n{proven}"
+    );
     // A declared site's runtime arm may reach a user method: its answer
     // merges as the Number it is.
     let declared = body(&compile(
@@ -415,15 +424,30 @@ fn block_text(ir: &str, label: &str) -> String {
 #[test]
 fn a_data_view_parameter_read_in_a_loop_resolves_its_cell_once_per_entry() {
     let ty = Type::Named("DataView".to_string());
-    let ir = body(&compile_with("getUint32", get("getUint32", Some(Expr::Bool(true))), false, ty, true));
-    assert!(ir.contains("bytes.hoist.roots"), "the entry proof is installed:\n{ir}");
-    assert!(ir.contains("dv.hoisted"), "the access reads the proof:\n{ir}");
+    let ir = body(&compile_with(
+        "getUint32",
+        get("getUint32", Some(Expr::Bool(true))),
+        false,
+        ty,
+        true,
+    ));
+    assert!(
+        ir.contains("bytes.hoist.roots"),
+        "the entry proof is installed:\n{ir}"
+    );
+    assert!(
+        ir.contains("dv.hoisted"),
+        "the access reads the proof:\n{ir}"
+    );
     let access = block_text(&ir, "dv.hoisted");
     assert!(
         !access.contains(&format!(", {}", brand_test())),
         "no per-access cell test:\n{access}"
     );
-    assert!(!has_shadow_test(&access), "no per-access prototype test:\n{access}");
+    assert!(
+        !has_shadow_test(&access),
+        "no per-access prototype test:\n{access}"
+    );
     assert!(
         has_shadow_test(&block_text(&ir, "bytes.access.revalidate")),
         "the refresh tests the prototype:\n{ir}"
@@ -438,15 +462,30 @@ fn a_data_view_parameter_read_in_a_loop_resolves_its_cell_once_per_entry() {
 #[test]
 fn a_data_view_parameter_outside_any_loop_resolves_per_access() {
     let ty = Type::Named("DataView".to_string());
-    let ir = body(&compile_with("getUint32", get("getUint32", Some(Expr::Bool(true))), false, ty, false));
-    assert!(!ir.contains("dv.hoisted"), "no proof for a single access:\n{ir}");
+    let ir = body(&compile_with(
+        "getUint32",
+        get("getUint32", Some(Expr::Bool(true))),
+        false,
+        ty,
+        false,
+    ));
+    assert!(
+        !ir.contains("dv.hoisted"),
+        "no proof for a single access:\n{ir}"
+    );
     assert!(!ir.contains("bytes.hoist.roots"), "{ir}");
 }
 
 #[test]
 fn a_nullable_data_view_parameter_in_a_loop_gets_the_proof_and_null_takes_the_runtime_arm() {
     let ty = Type::Union(vec![Type::Named("DataView".to_string()), Type::Null]);
-    let ir = body(&compile_with("getUint32", get("getUint32", Some(Expr::Bool(true))), false, ty, true));
+    let ir = body(&compile_with(
+        "getUint32",
+        get("getUint32", Some(Expr::Bool(true))),
+        false,
+        ty,
+        true,
+    ));
     assert!(ir.contains("dv.hoisted"), "{ir}");
     assert_eq!(ir.matches("@js_data_view_get_direct").count(), 1, "{ir}");
 }

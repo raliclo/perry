@@ -89,8 +89,8 @@ pub use derive::native_calls::{
     url_getter_reads_of,
 };
 pub use derive::{
-    Access, ClassTarget, DispatchObligation, ElementFacts, ElementKey, ElementOp, FieldFacts, KindFact,
-    ReceiverValue, SiteFacts, TemplateFacts, Verdict,
+    Access, ClassTarget, DispatchObligation, ElementFacts, ElementKey, ElementOp, FieldFacts,
+    KindFact, ReceiverValue, SiteFacts, TemplateFacts, Verdict,
 };
 pub use family_reach::{FamilyReach, FamilyVerdict, NativeDispatch};
 pub use field_read_calls::{FieldReadCall, FieldReadDefault};
@@ -674,8 +674,10 @@ fn generate<'a>(
         || std::env::var("PERRY_FACTS_SYMDEF").is_ok_and(|v| v == "0");
     g.m.obsbirth_off = matches!(cfg.sabotage.as_deref(), Some("obsbirth" | "sharedalone"))
         || std::env::var("PERRY_FACTS_OBS_BIRTH").is_ok_and(|v| v == "0");
-    g.m.obsall_off = matches!(cfg.sabotage.as_deref(), Some("obsall" | "obsbirth" | "sharedalone"))
-        || std::env::var("PERRY_FACTS_OBS_ALL").is_ok_and(|v| v == "0");
+    g.m.obsall_off = matches!(
+        cfg.sabotage.as_deref(),
+        Some("obsall" | "obsbirth" | "sharedalone")
+    ) || std::env::var("PERRY_FACTS_OBS_ALL").is_ok_and(|v| v == "0");
     g.m.mixed_key_sabotage = cfg.sabotage.as_deref() == Some("mixedkey");
     g.m.acc_bfn_sabotage = cfg.sabotage.as_deref() == Some("accbfn");
     g.m.groups_arg_sabotage = cfg.sabotage.as_deref() == Some("groupsarg");

@@ -189,7 +189,8 @@ mod page_global_tests {
     use super::declares_page_global;
 
     fn declares(source: &str) -> bool {
-        let path = std::env::temp_dir().join(format!("perry-page-global-{}.ts", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("perry-page-global-{}.ts", std::process::id()));
         std::fs::write(&path, source).unwrap();
         let answer = declares_page_global(&path);
         std::fs::remove_file(&path).unwrap();
@@ -201,6 +202,8 @@ mod page_global_tests {
         assert!(declares("declare const React: any;\nReact.version;\n"));
         assert!(declares("  export declare let x: number;\n"));
         assert!(!declares("declare const __platform__: number;\n"));
-        assert!(!declares("const declared = 1;\n// declare const R in a comment is not at the start\n"));
+        assert!(!declares(
+            "const declared = 1;\n// declare const R in a comment is not at the start\n"
+        ));
     }
 }

@@ -357,12 +357,16 @@ impl Class {
     /// instance's [[Get]] / [[Set]] meets these; a static accessor is a key
     /// of the class object, another object (15.7.14 step 27-28).
     pub fn proto_getters(&self) -> impl Iterator<Item = &(String, Function)> {
-        self.getters.iter().filter(|(_, f)| !self.is_static_accessor(f))
+        self.getters
+            .iter()
+            .filter(|(_, f)| !self.is_static_accessor(f))
     }
 
     /// The setters on the prototype (`proto_getters`).
     pub fn proto_setters(&self) -> impl Iterator<Item = &(String, Function)> {
-        self.setters.iter().filter(|(_, f)| !self.is_static_accessor(f))
+        self.setters
+            .iter()
+            .filter(|(_, f)| !self.is_static_accessor(f))
     }
 
     /// Some member's key is evaluated by ClassDefinitionEvaluation: the one

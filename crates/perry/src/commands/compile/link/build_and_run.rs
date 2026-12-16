@@ -1863,8 +1863,11 @@ pub(crate) fn build_and_run_link(
     // before `main`. After the link-cache key: the stubs follow from the
     // inputs the key covers.
     let mut lazy_stubs_to_clean: Option<PathBuf> = None;
-    if cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))
-        && is_native_glibc_executable(is_linux, is_musl, is_android, is_harmonyos, target)
+    if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) && is_native_glibc_executable(is_linux, is_musl, is_android, is_harmonyos, target)
     {
         let names = super::lazy_imports::wrapped_functions(lazy_import_candidates, cmd.get_args());
         if !names.is_empty() {
@@ -2019,7 +2022,13 @@ mod native_glibc_link_tests {
         assert!(!native(true, false, true, false, None));
         assert!(!native(true, false, false, true, None));
         assert!(!native(false, false, false, false, None));
-        assert!(!native(true, false, false, false, Some("aarch64-linux-android")));
+        assert!(!native(
+            true,
+            false,
+            false,
+            false,
+            Some("aarch64-linux-android")
+        ));
     }
 }
 

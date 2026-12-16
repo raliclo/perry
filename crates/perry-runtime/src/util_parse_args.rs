@@ -47,7 +47,10 @@ struct ParseSpecs<'s> {
 
 impl<'s> ParseSpecs<'s> {
     fn option(&self, name: &str) -> Option<&OptionSpec<'s>> {
-        self.options.iter().find(|(n, _)| n == name).map(|(_, spec)| spec)
+        self.options
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, spec)| spec)
     }
 
     /// The long option `-<short>` names: the first option declaring `short`,
@@ -162,7 +165,16 @@ pub extern "C" fn js_util_parse_args(config_value: f64) -> f64 {
         }
 
         if let Some(long) = arg_text.strip_prefix("--") {
-            parse_long_option(&args, &mut i, long, &specs, allow_negative, strict, &values, tokens);
+            parse_long_option(
+                &args,
+                &mut i,
+                long,
+                &specs,
+                allow_negative,
+                strict,
+                &values,
+                tokens,
+            );
             i += 1;
             continue;
         }
@@ -424,14 +436,20 @@ fn parse_short_option(
 /// CopyDataProperties proof of object spread) the entries are read by one
 /// walk of its key list; any other `options` takes `Object.keys` + a by-name
 /// get per key.
-fn specs_from_value<'s>(scope: &'s RuntimeHandleScope, options: &RuntimeHandle<'s>) -> ParseSpecs<'s> {
+fn specs_from_value<'s>(
+    scope: &'s RuntimeHandleScope,
+    options: &RuntimeHandle<'s>,
+) -> ParseSpecs<'s> {
     let mut specs = ParseSpecs::default();
     let options_value = options.get_nanbox_f64();
     if is_nullish(options_value) {
         return specs;
     };
     if object_ptr(options_value).is_none() {
-        throw_invalid_arg_type("The \"options\" argument must be of type object", options_value);
+        throw_invalid_arg_type(
+            "The \"options\" argument must be of type object",
+            options_value,
+        );
     }
 
     let mut entries: Vec<(String, RuntimeHandle<'s>)> = Vec::new();
@@ -440,8 +458,9 @@ fn specs_from_value<'s>(scope: &'s RuntimeHandleScope, options: &RuntimeHandle<'
         // handle, and each descriptor is rooted before the next push.
         entries.reserve(count as usize);
         for pos in 0..count {
-            let (key, desc) = unsafe { crate::object::plain_data_entry(options.get_nanbox_f64(), pos) }
-                .expect("a plain options record keeps its keys during the walk");
+            let (key, desc) =
+                unsafe { crate::object::plain_data_entry(options.get_nanbox_f64(), pos) }
+                    .expect("a plain options record keeps its keys during the walk");
             let Some(name) = string_from_value(f64::from_bits(key)) else {
                 continue;
             };
@@ -496,7 +515,10 @@ fn specs_from_value<'s>(scope: &'s RuntimeHandleScope, options: &RuntimeHandle<'
             };
             let mut letters = short_string.chars();
             let (Some(short), None) = (letters.next(), letters.next()) else {
-                throw_invalid_arg_value_single_char(&format!("options.{name}.short"), &short_string);
+                throw_invalid_arg_value_single_char(
+                    &format!("options.{name}.short"),
+                    &short_string,
+                );
             };
             specs.shorts.push((short, specs.options.len()));
         }
@@ -606,7 +628,10 @@ impl<'s> DescFields<'s> {
             return (self.present.get() & (1 << field as u8) != 0)
                 .then(|| self.slots[field as usize].get_nanbox_f64());
         }
-        if !has_own(|| object_ptr(desc.get_nanbox_f64()), Name::Fixed(field.name())) {
+        if !has_own(
+            || object_ptr(desc.get_nanbox_f64()),
+            Name::Fixed(field.name()),
+        ) {
             return None;
         }
         Some(get_prop(desc, field.name()))
@@ -652,7 +677,10 @@ fn validate_default_element(name: &str, kind: OptionKind, value: f64) {
     }
 }
 
-fn args_from_value<'s>(scope: &'s RuntimeHandleScope, args: &RuntimeHandle<'s>) -> Vec<ArgValue<'s>> {
+fn args_from_value<'s>(
+    scope: &'s RuntimeHandleScope,
+    args: &RuntimeHandle<'s>,
+) -> Vec<ArgValue<'s>> {
     let args_value = args.get_nanbox_f64();
     let jsvalue = JSValue::from_bits(args_value.to_bits());
     if jsvalue.is_undefined() {
@@ -667,9 +695,16 @@ fn args_from_value<'s>(scope: &'s RuntimeHandleScope, args: &RuntimeHandle<'s>) 
         return Vec::new();
     }
     if array_ptr(args_value).is_none() {
-        throw_invalid_arg_type("The \"args\" argument must be an instance of Array", args_value);
+        throw_invalid_arg_type(
+            "The \"args\" argument must be an instance of Array",
+            args_value,
+        );
     }
-    args_from_array(scope, || array_ptr(args.get_nanbox_f64()).expect("checked above"), 0)
+    args_from_array(
+        scope,
+        || array_ptr(args.get_nanbox_f64()).expect("checked above"),
+        0,
+    )
 }
 
 /// The elements of an array from index `start`, each rooted; `array` reads
@@ -734,7 +769,12 @@ fn push_array_value(arr_handle: &RuntimeHandle<'_>, value: f64) {
     arr_handle.set_raw_mut_ptr(arr);
 }
 
-fn set_option_value(values: &RuntimeHandle<'_>, name: &str, value: &RuntimeHandle<'_>, spec: &OptionSpec<'_>) {
+fn set_option_value(
+    values: &RuntimeHandle<'_>,
+    name: &str,
+    value: &RuntimeHandle<'_>,
+    spec: &OptionSpec<'_>,
+) {
     if !spec.multiple {
         set_prop(values, Name::User(name), value);
         return;
@@ -932,7 +972,9 @@ fn string_ptr_from_value(value: f64) -> Option<*const StringHeader> {
 }
 
 fn string_from_value(value: f64) -> Option<String> {
-    crate::string::with_string_value_bytes(value, |bytes| String::from_utf8_lossy(bytes).into_owned())
+    crate::string::with_string_value_bytes(value, |bytes| {
+        String::from_utf8_lossy(bytes).into_owned()
+    })
 }
 
 fn throw_unknown_option(raw_name: &str) -> ! {

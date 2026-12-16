@@ -352,10 +352,13 @@ pub(crate) unsafe fn birth_unbanded_row(
         || word.kind() != LAYOUT_KIND_PLAIN
         || !crate::object::field_rep::is_valid_with_special(seed.rep, 0)
     {
-        ck::broken_seed_image("an unbanded record is outside the static band, not PLAIN or not plain-rep");
+        ck::broken_seed_image(
+            "an unbanded record is outside the static band, not PLAIN or not plain-rep",
+        );
     }
     let proof = ck::SharedLayout::shape_cache_entry();
-    let keys = ck::seed_image_node_keys(&proof, entry.node, seed.list as *mut ArrayHeader, n, plain);
+    let keys =
+        ck::seed_image_node_keys(&proof, entry.node, seed.list as *mut ArrayHeader, n, plain);
     if ck::seed_image_verifies() {
         verify_unbanded_link(seed, keys);
     }
@@ -420,7 +423,10 @@ pub(crate) unsafe fn birth_unbanded_row(
 /// list its node holds.
 #[cold]
 #[inline(never)]
-unsafe fn verify_unbanded_link(seed: &PerryStaticSeedV1, imaged: crate::object::canonical_keys::CanonicalKeys) {
+unsafe fn verify_unbanded_link(
+    seed: &PerryStaticSeedV1,
+    imaged: crate::object::canonical_keys::CanonicalKeys,
+) {
     use crate::object::canonical_keys as ck;
     let keys = std::slice::from_raw_parts(
         seed.keys as *const crate::object::layout_desc::PerryLayoutKey,

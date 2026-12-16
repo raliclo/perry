@@ -204,5 +204,8 @@ afterProgram(() => console.log("strings " + (stringTable.filter((s) => s !== und
 "#,
         ),
     );
-    assert_eq!(out, "async-5\nkeep-42 obj-7 v-1 cap-3!\nstrings true true true");
+    assert_eq!(
+        out,
+        "async-5\nkeep-42 obj-7 v-1 cap-3!\nstrings true true true"
+    );
 }

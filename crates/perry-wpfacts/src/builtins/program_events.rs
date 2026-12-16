@@ -889,11 +889,27 @@ pub(super) fn capture_rejections(m: &mut Model, call: CallId, target: NodeId, re
     );
     let recv = m.node_l("ee-capture-target");
     for test in [guard::UNDEF, guard::NOT_UNDEF] {
-        m.cons(reason, Cons::Guard { test, from: target, dst: recv });
+        m.cons(
+            reason,
+            Cons::Guard {
+                test,
+                from: target,
+                dst: recv,
+            },
+        );
     }
     let meta = str_node(m, "error");
     let emit = named(m, "emit");
-    step_mcall_named(m, call, 10, recv, emit, vec![meta, reason], Vec::new(), Some("error"));
+    step_mcall_named(
+        m,
+        call,
+        10,
+        recv,
+        emit,
+        vec![meta, reason],
+        Vec::new(),
+        Some("error"),
+    );
     // With a function under `Symbol.for("nodejs.rejection")` node calls it
     // instead: `ee[kRejection](reason, type, ...args)` (both, a superset).
     let c = m.calls[call as usize].clone();

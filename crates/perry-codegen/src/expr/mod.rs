@@ -313,13 +313,15 @@ mod index_append_layout_note_tests;
 #[cfg(test)]
 mod index_set_add_tests;
 #[cfg(test)]
-mod index_set_boxed_tests;
-#[cfg(test)]
 mod index_set_barrier_tests;
+#[cfg(test)]
+mod index_set_boxed_tests;
 #[cfg(test)]
 mod instanceof_imported_rhs_tests;
 #[cfg(test)]
 mod method_value_shape_tests;
+#[cfg(test)]
+mod oob_nan_tests;
 #[cfg(test)]
 mod private_field_site_tests;
 #[cfg(test)]
@@ -331,8 +333,6 @@ mod region_loop_tests;
 mod repsel_gates;
 mod scalar_slot_root;
 pub(crate) mod shadow_inline;
-#[cfg(test)]
-mod oob_nan_tests;
 #[cfg(test)]
 mod typed_element_tests;
 #[cfg(all(test, feature = "target-wasi"))]
@@ -3470,6 +3470,8 @@ mod hit_path_tests;
 pub(crate) mod index_get;
 pub(crate) use index_get::guarded_array::emit_spread_stack_admission;
 pub(crate) mod booleans;
+#[cfg(test)]
+mod const_read_binding_tests;
 pub(crate) mod heal_holder;
 pub(crate) mod held_len;
 #[cfg(test)]
@@ -3478,7 +3480,6 @@ pub(crate) mod index_key;
 pub(crate) mod int32_key;
 pub(crate) mod int32_operand;
 pub(crate) mod int32_shadow;
-pub(crate) mod number_shadow;
 pub(crate) mod int_product;
 #[cfg(test)]
 mod kind_entry_selection_tests;
@@ -3487,22 +3488,21 @@ pub(crate) mod literal_strings;
 mod map_entry_fusion_tests;
 pub(crate) mod masked_window;
 #[cfg(test)]
-mod const_read_binding_tests;
-#[cfg(test)]
 mod null_default_numeric_add_tests;
+pub(crate) mod number_shadow;
 pub(crate) mod string_length;
 pub(crate) mod string_window;
 pub(crate) mod suffix_cursor;
 
 #[cfg(test)]
 mod bigint_bitwise_tests;
-#[cfg(test)]
-mod neg_clz_coerce_tests;
 pub(crate) mod byte_cell;
 pub(crate) mod class_guard_memo;
 pub(crate) mod map_entry_fusion;
-mod ptr_numarray_access;
+#[cfg(test)]
+mod neg_clz_coerce_tests;
 pub(crate) mod oob_nan;
+mod ptr_numarray_access;
 pub(crate) mod ta_element_read;
 mod ta_param_f64_read;
 mod toint32;
@@ -4384,8 +4384,7 @@ fn lower_bitwise_operand_i32_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<O
         operand,
     } = expr
     {
-        return Ok(lower_bitwise_operand_i32(ctx, operand)?
-            .map(|v| ctx.block().sub(I32, "0", &v)));
+        return Ok(lower_bitwise_operand_i32(ctx, operand)?.map(|v| ctx.block().sub(I32, "0", &v)));
     }
     if matches!(expr, Expr::IterResultGetValue) {
         return Ok(Some(

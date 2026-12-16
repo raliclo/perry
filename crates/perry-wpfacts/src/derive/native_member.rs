@@ -74,9 +74,9 @@ pub(crate) fn native_member(
                     } => NativeFamily::TypedArray,
                     // As for a Buffer: the per-unit solve does not replay
                     // every write onto `DataView.prototype`.
-                    TmplKind::BObj { what: "DataView", .. } if !m.unit_mode => {
-                        NativeFamily::DataView
-                    }
+                    TmplKind::BObj {
+                        what: "DataView", ..
+                    } if !m.unit_mode => NativeFamily::DataView,
                     // A `new URL` birth: its [[Prototype]] is `%URL.prototype%`,
                     // a declared realm prototype (whole-program only).
                     TmplKind::BObj { what: "URL", .. }

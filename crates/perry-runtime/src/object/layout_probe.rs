@@ -1173,8 +1173,7 @@ unsafe fn info_value(c: *const crate::closure::ClosureHeader, pos: u32) -> f64 {
             // An anonymous function's `name` is the empty string (the same
             // precedence as reflection: image range, lazy builtin, registry).
             None if crate::builtins::function_name_is_empty(c) => f64::from_bits(
-                STRING_TAG
-                    | crate::object::runtime_layouts::empty_string_atom() as u64,
+                STRING_TAG | crate::object::runtime_layouts::empty_string_atom() as u64,
             ),
             None => hole(),
         }
