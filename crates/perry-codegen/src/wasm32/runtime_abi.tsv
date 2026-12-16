@@ -3672,6 +3672,7 @@ js_register_ext_pump	void	ptr
 js_register_fetch_handle_kind_probe	void	ptr
 js_register_ffi_handle_exists_probe	void	ptr
 js_register_filehandle_readable_web_stream_factory	void	ptr
+js_register_foreach_handlers	void	ptr,ptr
 js_register_foreach_keyed_handler	void	ptr
 js_register_foreach_render_handler	void	ptr
 js_register_foreign_promise_adapter	void	ptr
@@ -3694,6 +3695,7 @@ js_register_handle_property_set_dispatch_extension	void	ptr
 js_register_handle_prototype_dispatch	void	ptr
 js_register_http_agent_handle_probe	void	ptr
 js_register_http_incoming_body_reader	void	ptr
+js_register_http_incoming_read_hook	void	ptr
 js_register_http_server_handle_kind_probe	void	ptr
 js_register_jsx_render_stream	void	ptr
 js_register_native_export_birth_dispatch	void	ptr
