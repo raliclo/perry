@@ -54,6 +54,7 @@ use wasm_encoder::{
 
 // Explicit named re-exports of cross-sibling items. Sub-modules with
 // `use super::*;` see these names at module scope.
+use binary::NumericOp;
 use closures::{
     closure_this, collect_closures_from_expr, collect_closures_from_stmts,
     generator_record_captures, new_target_capture, reads_new_target, ClosureThis, CollectedClosure,
