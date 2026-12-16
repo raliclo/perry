@@ -5158,6 +5158,7 @@ dependencies = [
  "perry-abi",
  "perry-dispatch",
  "perry-hir",
+ "perry-parser",
 ]
 
 [[package]]
