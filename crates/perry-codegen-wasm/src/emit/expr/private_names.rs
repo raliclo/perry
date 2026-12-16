@@ -267,12 +267,15 @@ impl<'a> FuncEmitCtx<'a> {
         let Some((bridge, object, literals)) = private_bridge(expr) else {
             return false;
         };
-        self.emit_frame_begin(func, 4);
+        // The `this` the access runs with names the evaluation of the class whose
+        // private name it is (`__hasPrivate`).
+        let receiver = self.class_env_receiver();
+        self.emit_frame_begin(func, 5);
         self.emit_store_arg(func, 0, object);
-        for (slot, literal) in literals.iter().enumerate() {
+        for (slot, literal) in literals.iter().chain([&receiver]).enumerate() {
             self.emit_store_arg(func, slot as u32 + 1, literal);
         }
-        self.emit_memcall(func, bridge, 4);
+        self.emit_memcall(func, bridge, 5);
         true
     }
 }
