@@ -537,6 +537,14 @@ export function Canvas(width: number, height: number): Canvas;
 export function BloomView(width: number, height: number): Widget;
 
 /**
+ * Web only: a widget whose DOM element is `element`, or a new element with the
+ * tag name given, so a JavaScript library and the widget tree share it.
+ * Read the element back with `widgetElement`. On native targets this returns
+ * `undefined`.
+ */
+export function HostView(element: any): Widget;
+
+/**
  * The `BloomView`'s native render-surface handle as a number — the platform's
  * view/window pointer: `HWND` on Windows, `NSView*`/`UIView*` on Apple,
  * `GtkWidget*` on GTK4, `ANativeWindow*` on Android. Hand this to the Bloom
@@ -966,6 +974,15 @@ export function widgetSetWidth(widget: Widget, width: number): void;
  * Supported on macOS and Web (JS/Wasm). Currently a no-op on other backends.
  */
 export function widgetSetMaxWidth(widget: Widget, maxWidth: number): void;
+/** Web only: set the widget element's `className`. A no-op on native targets. */
+export function widgetSetClass(widget: Widget, className: string): void;
+/** Web only: set the widget element's `id`. A no-op on native targets. */
+export function widgetSetId(widget: Widget, id: string): void;
+/**
+ * Web only: the widget's DOM element (a `<canvas>` for `Canvas`), for handing to
+ * a JavaScript library. `undefined` on native targets.
+ */
+export function widgetElement(widget: Widget): any;
 export function widgetSetHeight(widget: Widget, height: number): void;
 export function widgetSetHugging(widget: Widget, priority: number): void;
 export function widgetSetHidden(widget: Widget, hidden: number): void;

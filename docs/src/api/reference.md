@@ -2,7 +2,7 @@
 
 This page is auto-generated from Perry's compile-time API manifest (`perry-api-manifest::API_MANIFEST`). It is the source of truth for what `perry compile` accepts; references to symbols not listed here produce `R005 UnimplementedApi` (issue #463). Stubs (#464) are flagged ⚠ — they link cleanly but no-op at runtime on the chosen target.
 
-Total: 2932 entries across 107 modules.
+Total: 2936 entries across 107 modules.
 
 ## Modules
 
@@ -2485,6 +2485,7 @@ Total: 2932 entries across 107 modules.
 - `ForEach` — module
 - `HStack` — module
 - `HStackWithInsets` — module
+- `HostView` — module
 - `Image` — module
 - `ImageFile` — module
 - `ImageGallery` — module
@@ -2756,6 +2757,7 @@ Total: 2932 entries across 107 modules.
 - `widgetAnimateOpacity` — module
 - `widgetAnimatePosition` — module
 - `widgetClearChildren` — module
+- `widgetElement` — module
 - `widgetMatchParentHeight` — module
 - `widgetMatchParentWidth` — module
 - `widgetOnDrop` — module
@@ -2771,6 +2773,7 @@ Total: 2932 entries across 107 modules.
 - `widgetSetBackgroundGradient` — module
 - `widgetSetBorderColor` — module
 - `widgetSetBorderWidth` — module
+- `widgetSetClass` — module
 - `widgetSetContextMenu` — module
 - `widgetSetControlSize` — module
 - `widgetSetDragFile` — module
@@ -2783,6 +2786,7 @@ Total: 2932 entries across 107 modules.
 - `widgetSetHeight` — module
 - `widgetSetHidden` — module
 - `widgetSetHugging` — module
+- `widgetSetId` — module
 - `widgetSetMaxWidth` — module
 - `widgetSetOnClick` — module
 - `widgetSetOnDoubleClick` — module

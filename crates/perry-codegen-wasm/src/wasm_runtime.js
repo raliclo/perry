@@ -5379,7 +5379,10 @@ function perry_ui_navigationstack_create() {
 function perry_ui_canvas_create(width, height) {
   const el = document.createElement("canvas");
   el.width = width || 300; el.height = height || 150;
-  el._ctx = el.getContext("2d");
+  // A canvas holds one kind of context for life, so the 2D one is taken on the first
+  // draw: a canvas handed to a WebGL library through widgetElement must not have it.
+  let ctx = null;
+  Object.defineProperty(el, "_ctx", { configurable: true, get() { return ctx ??= el.getContext("2d"); } });
   return uiAlloc(el);
 }
 // BloomView (issue #2395) — a <canvas> render-surface host for an external GPU
@@ -5618,6 +5621,18 @@ function perry_ui_widget_set_background_gradient(h, r1, g1, b1, a1, r2, g2, b2, 
   el.style.background = `linear-gradient(${dir}, ${c1}, ${c2})`;
 }
 // @dom max-width
+
+// DOM interop (perry_dispatch::PERRY_UI_WEB_ONLY). A HostView takes an element or a tag
+// name and becomes a widget whose element is that one, so the page's own code and the
+// widget tree share it.
+function perry_ui_widget_set_class(h, name) { const el = uiGet(h); if (el) el.className = String(name); }
+function perry_ui_widget_set_id(h, id) { const el = uiGet(h); if (el) el.id = String(id); }
+function perry_ui_widget_element(h) { return uiGet(h); }
+function perry_ui_hostview_create(el) {
+  if (typeof el === "string") el = document.createElement(el);
+  if (el === null || typeof el !== "object") throw new TypeError("HostView needs a DOM element or a tag name");
+  return uiAlloc(el);
+}
 
 function perry_ui_widget_set_width(h, w) {
     const el = uiGet(h);
@@ -7425,6 +7440,7 @@ const __perryUiDispatch = {
   perry_ui_widget_set_border_color, perry_ui_widget_set_border_width,
   perry_ui_text_set_decoration,
   perry_ui_textfield_set_borderless, perry_ui_stack_set_alignment,
+  perry_ui_widget_set_class, perry_ui_widget_set_id, perry_ui_widget_element, perry_ui_hostview_create,
   perry_ui_widget_set_max_width, perry_ui_widget_set_width, perry_ui_widget_set_height, perry_ui_widget_set_hugging,
   perry_ui_widget_match_parent_width, perry_ui_widget_match_parent_height,
   perry_ui_widget_set_edge_insets, perry_ui_stack_set_detaches_hidden, perry_ui_stack_set_distribution,

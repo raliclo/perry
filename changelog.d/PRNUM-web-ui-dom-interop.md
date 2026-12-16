@@ -1,0 +1,3 @@
+feat(web): perry/ui `widgetSetClass(w, name)`, `widgetSetId(w, id)`, `widgetElement(w)` and `HostView(elementOrTag)` connect the widget tree to the page's DOM on `--target web`/`--target wasm`: CSS and libraries select widgets by class or id, a library gets a widget's element (three.js the `<canvas>` of a `Canvas`), and markup a library owns mounts as a widget. On native targets the setters are no-ops and the two getters return `undefined`. `Canvas` takes its 2D context on the first draw, so a library can still make it a WebGL canvas.
+
+docs(web): `examples/web-libs/` builds three.js, GSAP and reveal.js apps with these, each beside the same page in plain JavaScript; `fetch-libs.sh` fetches the pinned npm releases and checks their SHA-1.

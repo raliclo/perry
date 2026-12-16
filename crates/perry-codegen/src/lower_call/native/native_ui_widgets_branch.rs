@@ -489,6 +489,11 @@
         if let Some(sig) = perry_ui_table_lookup(method) {
             return lower_perry_ui_table_call(ctx, sig, args);
         }
+        if perry_dispatch::perry_ui_web_only_runtime(method).is_some() {
+            let (_, arg_group) = super::lower_call_args_rooted(ctx, args)?;
+            arg_group.release(ctx);
+            return Ok(double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
+        }
         // The module fails in `compile_module` once lowering has listed
         // every unknown call; the placeholder value is never emitted.
         // Recorded before the arguments lower, so an error inside them cannot
