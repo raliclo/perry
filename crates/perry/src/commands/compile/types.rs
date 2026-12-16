@@ -866,7 +866,8 @@ pub struct CompilationContext {
     pub needs_ui: bool,
     /// Only a complete web HIR proof may discharge UI as a pattern producer.
     pub(crate) web_dom_is_closed: bool,
-    /// `--target web` program that calls a `declare function`.
+    /// `--target web` program that calls a `declare function` or reads a page
+    /// global (`web_ffi::bind_declares`).
     #[cfg_attr(not(feature = "target-wasi"), allow(dead_code))]
     pub(crate) web_ffi: bool,
     /// HarmonyOS Phase 2: ArkUI source harvested from the entry module's

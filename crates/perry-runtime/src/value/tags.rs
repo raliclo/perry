@@ -118,6 +118,14 @@ pub(crate) const BIGINT_TAG: u64 = 0x7FFA_0000_0000_0000;
 pub(crate) const JS_HANDLE_TAG: u64 = 0x7FFB_0000_0000_0000;
 pub(crate) const TAG_MASK: u64 = 0xFFFF_0000_0000_0000;
 
+/// A tag whose payload is an id an outside table owns, not a heap address: a
+/// native handle (`HANDLE_TAG`) or a page value (`JS_HANDLE_TAG`). A full trace
+/// offers such words to its id providers (`gc::full_trace::observe_handle`).
+#[inline(always)]
+pub(crate) const fn is_id_handle_tag(tag: u64) -> bool {
+    tag == HANDLE_TAG || tag == JS_HANDLE_TAG
+}
+
 /// The read-only table x86-64 generated code reads its most frequent 64-bit
 /// NaN-box operands from instead of encoding each as a `movabs` immediate
 /// (`perry-codegen/src/inprocess/nanbox_operands.rs`). Its contents are

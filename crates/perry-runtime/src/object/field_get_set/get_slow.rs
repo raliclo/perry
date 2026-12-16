@@ -167,6 +167,9 @@ pub extern "C-unwind" fn js_object_get_field_nonptr(
     let obj_unmasked = bits as usize as *const ObjectHeader;
     let receiver = crate::value::JSValue::from_bits(bits);
     let key_value = crate::value::js_nanbox_string(key as i64);
+    if let Some(page) = crate::value::page_handle::ops(f64::from_bits(bits)) {
+        return (page.get)(f64::from_bits(bits), key_value);
+    }
     if receiver.is_any_string() {
         return crate::string::string_property_get_canonical(f64::from_bits(bits), key_value);
     }
@@ -251,6 +254,9 @@ pub unsafe extern "C-unwind" fn js_object_get_keyed_slow(
     site_id: u64,
     dynamic: u32,
 ) -> f64 {
+    if let Some(page) = crate::value::page_handle::ops(obj_box) {
+        return (page.get)(obj_box, key);
+    }
     crate::object::layout_probe::verify::check(
         (obj_box.to_bits() & crate::value::POINTER_MASK) as usize,
         key.to_bits(),

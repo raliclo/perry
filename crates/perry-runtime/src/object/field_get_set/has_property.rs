@@ -215,6 +215,9 @@ unsafe fn class_ref_has_inherited_static_data(
 /// ⇒ TypeError).
 #[unsafe(no_mangle)]
 pub extern "C" fn js_in_operator(obj: f64, key: f64) -> f64 {
+    if let Some(page) = crate::value::page_handle::ops(obj) {
+        return f64::from_bits(JSValue::bool((page.has)(obj, key)).bits());
+    }
     // The probe's own-slot answer is a leaf (no frame); everything else is
     // one tail call.
     use crate::object::layout_probe::InLeaf;

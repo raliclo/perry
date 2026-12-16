@@ -224,6 +224,9 @@ pub extern "C" fn js_value_length_property_key_f64(
     value: f64,
     key: *const crate::StringHeader,
 ) -> f64 {
+    if let Some(page) = super::page_handle::ops(value) {
+        return (page.get)(value, crate::value::js_nanbox_string(key as i64));
+    }
     let jsval = JSValue::from_bits(value.to_bits());
     if jsval.is_undefined() || jsval.is_null() {
         crate::error::js_throw_type_error_property_access(
@@ -281,6 +284,10 @@ fn lazy_array_length(value: f64) -> Option<f64> {
 }
 
 fn value_length_property(value: f64) -> f64 {
+    if let Some(page) = super::page_handle::ops(value) {
+        let key = crate::string::js_string_from_bytes(b"length".as_ptr(), 6);
+        return (page.get)(value, crate::value::js_nanbox_string(key as i64));
+    }
     let jsval = JSValue::from_bits(value.to_bits());
     if jsval.is_undefined() || jsval.is_null() {
         crate::error::js_throw_type_error_property_access(

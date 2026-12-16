@@ -65,7 +65,11 @@ async function drainHostTurns(guest, answers, state, idle) {
 function createFfiImports(names, spreadNames, getGuest, answers, state) {
     const view = new DataView(new ArrayBuffer(8));
     const decoder = new TextDecoder("utf-8", { ignoreBOM: true }), encoder = new TextEncoder();
-    const handles = [null], ids = new Map();
+    // A page value the program holds, by id. An id is reused after the sweep that
+    // follows a full trace releases it; `born` keeps ids handed out during that
+    // trace, which it may not have reached (`web_ffi/handles.rs`).
+    const handles = [null], ids = new Map(), born = [0], free = [], RELEASED = Symbol("released");
+    let generation = 0, live = 0, pressureAt = 256;
     const constants = [undefined, undefined, null, false, true];
     // In the order of the runtime's `ERROR_KIND_*`.
     const errors = [Error, TypeError, RangeError, ReferenceError, SyntaxError];
@@ -177,7 +181,11 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
             case 0x7FFE: return low | 0;
             case 0x7FF9: case 0x7FFF: return text(word);
             case 0x7FFD: return parse(text(word));
-            case 0x7FFB: return handles[low];
+            case 0x7FFB: {
+                const value = handles[low];
+                if (value === RELEASED) throw new TypeError("web-runtime: page handle " + low + " was released");
+                return value;
+            }
             case 0x7FFA: throw new TypeError("web-runtime: a declare function cannot take a bigint");
             default: view.setBigUint64(0, word); return view.getFloat64(0);
         }
@@ -207,8 +215,40 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
         if (value === null) return 0x7FFC000000000002n;
         // The program's own function comes back as itself.
         if (functionIds.has(value)) return getGuest().perry_web_ffi_closure(functionIds.get(value));
-        if (!ids.has(value)) ids.set(value, handles.push(value) - 1);
-        return 0x7FFB000000000000n | BigInt(ids.get(value));
+        let id = ids.get(value);
+        if (id === undefined) {
+            id = free.pop() ?? handles.length;
+            handles[id] = value;
+            born[id] = generation;
+            ids.set(value, id);
+            // Enough new ids since the last sweep: ask for the full trace that sweeps.
+            if (++live >= pressureAt) {
+                pressureAt = Infinity;
+                getGuest().perry_web_handle_pressure?.();
+            }
+        }
+        return 0x7FFB000000000000n | BigInt(id);
+    }
+
+    // Phase 0 begins a full trace; phase 1 ends it with the ids it reached.
+    function trace(phase, at, count) {
+        if (phase === 0) return void generation++;
+        const reached = new Set(new Uint32Array(getGuest().memory.buffer, at, count));
+        for (let id = 1; id < handles.length; id++) {
+            if (handles[id] === RELEASED || born[id] >= generation || reached.has(id)) continue;
+            ids.delete(handles[id]);
+            handles[id] = RELEASED;
+            free.push(id);
+            live--;
+        }
+        pressureAt = Math.max(256, live * 2);
+    }
+
+    const UNDEFINED = 0x7FFC000000000001n, HOLE = 0x7FFC000000000010n;
+    // The `count` argument words at `at`, decoded before anything can allocate.
+    function argumentsAt(at, count) {
+        const words = new DataView(getGuest().memory.buffer, at, count * 8);
+        return Array.from({ length: count }, (_, i) => decode(words.getBigUint64(i * 8, true)));
     }
 
     const raising = call => (...args) => {
@@ -229,6 +269,38 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
         if (typeof call !== "function") throw new TypeError("web-runtime: __ffiImports." + name + " is not a function");
         return encode(call(...words.map(decode)));
     });
+
+    // What the runtime asks of a page value (`web_ffi/handles.rs`).
+    const handleImports = {
+        perry_web_handle_get: raising((handle, key) => encode(decode(handle)[decode(key)])),
+        perry_web_handle_set: raising((handle, key, value) => {
+            decode(handle)[decode(key)] = decode(value);
+        }),
+        perry_web_handle_has: raising((handle, key) => decode(key) in decode(handle) ? 1 : 0),
+        perry_web_handle_delete: raising((handle, key) => delete decode(handle)[decode(key)] ? 1 : 0),
+        perry_web_handle_call: raising((target, self, key, at, count, construct) => {
+            const args = argumentsAt(at, count);
+            const value = decode(target);
+            if (construct) return encode(Reflect.construct(value, args));
+            if (BigInt.asUintN(64, key) === UNDEFINED) return encode(Reflect.apply(value, decode(self), args));
+            const name = decode(key), method = value[name];
+            if (typeof method !== "function") throw new TypeError(String(name) + " is not a function");
+            return encode(Reflect.apply(method, value, args));
+        }),
+        perry_web_handle_kind: raising(handle => typeof decode(handle) === "function" ? 1 : 0),
+        perry_web_handle_iterator: raising(handle => {
+            const value = decode(handle);
+            if (typeof value?.[Symbol.iterator] !== "function") throw new TypeError("page value is not iterable");
+            return encode(value[Symbol.iterator]());
+        }),
+        // A `declare const` the program reads: `__ffiImports[name]`, else `globalThis[name]`.
+        perry_web_handle_global: raising(word => {
+            const name = decode(word), imports = globalThis.__ffiImports;
+            if (imports && Object.hasOwn(imports, name)) return encode(imports[name]);
+            return name in globalThis ? encode(globalThis[name]) : HOLE;
+        }),
+        perry_web_handle_trace: trace,
+    };
 
     // What the runtime asks about a handle (`web_ffi.rs`).
     const ffi_page = {
@@ -267,7 +339,12 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
     const elements = array => Array.from({ length: getGuest().perry_web_ffi_count(array) >>> 0 },
         (_, index) => getGuest().perry_web_ffi_element(array, index));
     const imports = (list, words) => Object.fromEntries(list.map(name => [name, (...args) => invoke(name, words(args))]));
-    return { ffi: imports(names, args => args), ffi_spread: imports(spreadNames, ([array]) => elements(array)), ffi_page };
+    return {
+        ffi: imports(names, args => args),
+        ffi_spread: imports(spreadNames, ([array]) => elements(array)),
+        ffi_page,
+        perry_web_handle: handleImports,
+    };
 }
 
 async function run() {
@@ -438,6 +515,7 @@ async function run() {
     const declared = [], spread = [];
     for (const imp of WebAssembly.Module.imports(module)) {
         if (imp.module === "env" && dom && Object.hasOwn(dom.env, imp.name)) continue;
+        if (imp.module === "perry_web_handle") continue;
         if (imp.module === "ffi" || imp.module === "ffi_spread") {
             (imp.module === "ffi" ? declared : spread).push(imp.name);
             continue;

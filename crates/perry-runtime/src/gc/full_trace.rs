@@ -29,6 +29,10 @@ pub(crate) fn begin_full_trace() {
             POOL_TRACE_ARMED.with(|armed| armed.set(true));
         }
     }
+    if let Some(page) = crate::value::page_handle::page_ops() {
+        (page.trace_begin)();
+        PAGE_TRACE_ARMED.with(|armed| armed.set(true));
+    }
 }
 
 pub(crate) fn finish_full_trace() {
@@ -40,6 +44,11 @@ pub(crate) fn finish_full_trace() {
     if POOL_TRACE_ARMED.with(|armed| armed.replace(false)) {
         if let Some(hook) = POOL_TRACE.with(Cell::get) {
             (hook.phase)(1);
+        }
+    }
+    if PAGE_TRACE_ARMED.with(|armed| armed.replace(false)) {
+        if let Some(page) = crate::value::page_handle::page_ops() {
+            (page.trace_finish)();
         }
     }
     FULL_TRACE_ACTIVE.with(|active| {
@@ -103,6 +112,9 @@ struct PoolTrace {
 crate::perry_thread_local! {
     static POOL_TRACE: Cell<Option<PoolTrace>> = const { Cell::new(None) };
     static POOL_TRACE_ARMED: Cell<bool> = const { Cell::new(false) };
+    /// `--target web-runtime` page ids (`JS_HANDLE_TAG`, `web_ffi::handles`):
+    /// the trace reports each one it reaches, and the host releases the rest.
+    static PAGE_TRACE_ARMED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Install this thread's shared-pool handle trace provider (#11453). Called
@@ -160,7 +172,9 @@ pub extern "C" fn perry_ffi_gc_thread_is_mutator() -> bool {
 /// Fetch, or a shared-pool handle trace is running on this thread.
 #[inline]
 pub(crate) fn handle_trace_active() -> bool {
-    FETCH_TRACE_ARMED.with(Cell::get) || POOL_TRACE_ARMED.with(Cell::get)
+    FETCH_TRACE_ARMED.with(Cell::get)
+        || POOL_TRACE_ARMED.with(Cell::get)
+        || PAGE_TRACE_ARMED.with(Cell::get)
 }
 
 /// Shared shape storage is private key/attribute metadata, never a JS array.
@@ -225,6 +239,14 @@ fn is_pool_handle_word(bits: u64) -> bool {
 }
 
 pub(crate) fn observe_handle(bits: u64, valid_ptrs: &super::ValidPointerSet) -> bool {
+    if bits & crate::value::TAG_MASK == crate::value::JS_HANDLE_TAG {
+        if PAGE_TRACE_ARMED.with(Cell::get) {
+            if let Some(page) = crate::value::page_handle::page_ops() {
+                (page.observe)(bits);
+            }
+        }
+        return false;
+    }
     if is_fetch_handle_word(bits) {
         return observe_fetch_handle(bits, valid_ptrs);
     }
@@ -281,6 +303,14 @@ pub(crate) fn abort_full_trace() {
                 (hook.phase)(2);
             }
         });
+    }
+    if PAGE_TRACE_ARMED
+        .try_with(|armed| armed.replace(false))
+        .unwrap_or(false)
+    {
+        if let Some(page) = crate::value::page_handle::page_ops() {
+            (page.trace_abort)();
+        }
     }
     let _ = FULL_TRACE_ACTIVE.try_with(|active| active.set(false));
 }

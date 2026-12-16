@@ -274,7 +274,7 @@ macro_rules! validated_parent_hit_test {
                 && child >= 0x10000
                 && child & 0x7 == 0;
             if address_shaped
-                || tag == crate::value::HANDLE_TAG
+                || crate::value::is_id_handle_tag(tag)
                 || !super::policy::gc_trace_known_off()
             {
                 // `become` needs the target's tail-call support (not wasm32).

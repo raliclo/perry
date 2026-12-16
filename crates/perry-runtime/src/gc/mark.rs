@@ -278,7 +278,7 @@ pub(super) fn mark_conservative_words(
     for &word in words {
         let Some((addr, interior)) = conservative_candidate(word) else {
             if !pin_only_old
-                && word & TAG_MASK == crate::value::HANDLE_TAG
+                && crate::value::is_id_handle_tag(word & TAG_MASK)
                 && super::full_trace::handle_trace_active()
             {
                 super::full_trace::observe_handle(word, valid_ptrs);
@@ -360,7 +360,7 @@ pub(crate) fn try_mark_value(value_bits: u64, valid_ptrs: &ValidPointerSet) -> b
     if !is_heap_ptr {
         // An id is not a heap address, but it owns traced native edges during
         // a full collection. Observe it before the non-pointer rejection.
-        if tag == crate::value::HANDLE_TAG && super::full_trace::handle_trace_active() {
+        if crate::value::is_id_handle_tag(tag) && super::full_trace::handle_trace_active() {
             super::full_trace::observe_handle(value_bits, valid_ptrs);
         }
         return false;

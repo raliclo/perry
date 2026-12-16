@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 /// `js_*` / `perry_*` names, `perry.nativeLibrary` symbols and the names the
 /// compiler implements itself still link, as on native.
 /// Every name bound to the page gets one compile warning, unless `quiet`.
-/// Returns whether any module has one.
+/// Returns whether any module has one, or reads a page global through an
+/// ambient `declare const`/`let`/`var` in its own source.
 pub(super) fn bind_declares(
     ctx: &CompilationContext,
     modules: &[PathBuf],
@@ -16,10 +17,12 @@ pub(super) fn bind_declares(
 ) -> bool {
     // Each name the page must supply, with the first module declaring it.
     let mut unbound: BTreeMap<&str, &Path> = BTreeMap::new();
+    let mut page_global = false;
     for (path, options) in modules.iter().zip(options) {
         let (Some(module), Ok(options)) = (ctx.native_modules.get(path), options) else {
             continue;
         };
+        page_global |= declares_page_global(path);
         for (name, ..) in &module.extern_funcs {
             let linked = name.starts_with("js_")
                 || name.starts_with("perry_")
@@ -59,7 +62,7 @@ pub(super) fn bind_declares(
             .collect();
         eprint!("{}", warning(&declared));
     }
-    !unbound.is_empty()
+    page_global || !unbound.is_empty()
 }
 
 const DECLARED: &str = "declared with 'declare function' but";
@@ -160,5 +163,44 @@ mod tests {
         let ambient = "declare global {\n  function onTick$(): void;\n}\n";
         assert_eq!(declare_line(ambient, "onTick$"), Some(2));
         assert_eq!(declare_line(ambient, "onTick"), None);
+    }
+}
+
+/// Whether the source at `path` declares an ambient binding the page supplies.
+/// The compile-time constants keep their binding and need no page.
+fn declares_page_global(path: &std::path::Path) -> bool {
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    source.lines().any(|line| {
+        let line = line.trim_start().trim_start_matches("export ");
+        ["declare const ", "declare let ", "declare var "]
+            .iter()
+            .any(|prefix| {
+                line.strip_prefix(prefix).is_some_and(|rest| {
+                    !rest.starts_with("__platform__") && !rest.starts_with("__plugins__")
+                })
+            })
+    })
+}
+
+#[cfg(test)]
+mod page_global_tests {
+    use super::declares_page_global;
+
+    fn declares(source: &str) -> bool {
+        let path = std::env::temp_dir().join(format!("perry-page-global-{}.ts", std::process::id()));
+        std::fs::write(&path, source).unwrap();
+        let answer = declares_page_global(&path);
+        std::fs::remove_file(&path).unwrap();
+        answer
+    }
+
+    #[test]
+    fn an_ambient_binding_names_a_page_global_and_a_compile_time_constant_does_not() {
+        assert!(declares("declare const React: any;\nReact.version;\n"));
+        assert!(declares("  export declare let x: number;\n"));
+        assert!(!declares("declare const __platform__: number;\n"));
+        assert!(!declares("const declared = 1;\n// declare const R in a comment is not at the start\n"));
     }
 }
