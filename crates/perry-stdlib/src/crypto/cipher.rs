@@ -2103,7 +2103,7 @@ mod stream_step_tests {
     fn cbc_decrypt_of_a_partial_block_is_a_length_error_not_bad_decrypt() {
         let cbc = |encrypt| CipherState {
             kind: CipherKind::Aes128Cbc,
-            key: vec![0; 16],
+            key: vec![0; 16].into(),
             iv: vec![0; 16],
             ..gcm_state(encrypt)
         };
@@ -2153,7 +2153,7 @@ mod stream_step_tests {
             let (ct, tag) = encrypt_gcm_for_kind(kind, &key, &iv, &aad, &plain, 16).unwrap();
             let mut state = CipherState {
                 kind,
-                key,
+                key: key.into(),
                 iv,
                 aad,
                 ..gcm_state(true)
@@ -2181,7 +2181,8 @@ mod stream_step_tests {
                     } else {
                         32
                     }
-                ],
+                ]
+                .into(),
                 iv: if kind.is_ecb() {
                     Vec::new()
                 } else {
