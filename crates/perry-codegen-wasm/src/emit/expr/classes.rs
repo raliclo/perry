@@ -1081,13 +1081,26 @@ impl<'a> FuncEmitCtx<'a> {
             .as_deref()
             .map_or(0, |name| self.emitter.intern_string(name));
         let class_bits = (STRING_TAG << 48) | (class_id as u64);
+        let argc = args.len() as u32;
+        // Reading the property after the arguments is unobservable when they are inert.
+        if matches!(key, Expr::String(_)) && args.iter().all(|arg| self.is_inert_arg(arg)) {
+            self.emit_frame_begin(func, 3 + argc);
+            self.emit_store_arg(func, 0, receiver);
+            self.emit_store_const(func, 1, f64::from_bits(class_bits));
+            self.emit_store_arg(func, 2, key);
+            for (i, arg) in args.iter().enumerate() {
+                self.emit_store_arg(func, 3 + i as u32, arg);
+            }
+            self.emit_memcall(func, "class_super_invoke", 3 + argc);
+            return;
+        }
         let store = Instruction::I64Store(wasm_encoder::MemArg {
             offset: 0,
             align: 3,
             memory_index: 0,
         });
-        // Call frame: 0 the callee read below, 1 receiver, 2 key, 3 args.
-        self.emit_frame_begin(func, 4);
+        // Call frame: 0 the callee read below, 1 receiver, 2 key, 3.. the arguments.
+        self.emit_frame_begin(func, 3 + argc);
         self.emit_store_arg(func, 1, receiver);
         self.emit_frame_begin(func, 3);
         self.emit_store_arg(func, 0, receiver);
@@ -1103,8 +1116,34 @@ impl<'a> FuncEmitCtx<'a> {
             Expr::String(_) => self.emit_store_arg(func, 2, key),
             _ => self.emit_store_const(func, 2, f64::from_bits(TAG_UNDEFINED)),
         }
-        self.emit_store_arg(func, 3, &Expr::Array(args.to_vec(), None));
-        self.emit_memcall(func, "class_super_call", 4);
+        for (i, arg) in args.iter().enumerate() {
+            self.emit_store_arg(func, 3 + i as u32, arg);
+        }
+        self.emit_memcall(func, "class_super_call", 3 + argc);
+    }
+
+    /// Whether evaluating `arg` neither runs program code nor reads state that program
+    /// code can change: a literal, `this`, or an unboxed function local.
+    fn is_inert_arg(&self, arg: &Expr) -> bool {
+        match arg {
+            Expr::Undefined
+            | Expr::Null
+            | Expr::Bool(_)
+            | Expr::Number(_)
+            | Expr::Integer(_)
+            | Expr::String(_)
+            | Expr::This => true,
+            Expr::LocalGet(id) => {
+                self.scoped_temp_ids.contains(id)
+                    || (self.local_map.contains_key(id)
+                        && !self.is_boxed(id)
+                        && !self
+                            .emitter
+                            .module_let_globals
+                            .contains_key(&(self.emitter.current_mod_idx, *id)))
+            }
+            _ => false,
+        }
     }
 }
 

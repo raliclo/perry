@@ -4176,8 +4176,17 @@ const __memDispatch = {
     return undefined;
   },
   // A class method's [[HomeObject]] names its class and side: the class's prototype is
-  // its method table, not a host object (see __superGet).
-  class_method_home: (className, isStatic) => ({ __classHome__: String(className), isStatic: !!isStatic }),
+  // its method table, not a host object (see __superGet). One record per class and side,
+  // as a method evaluates it on every call.
+  class_method_home: (className, isStatic) => {
+    const key = (isStatic ? 's:' : 'i:') + String(className);
+    let home = __classMethodHomes.get(key);
+    if (home === undefined) {
+      home = Object.freeze({ __classHome__: String(className), isStatic: !!isStatic });
+      __classMethodHomes.set(key, home);
+    }
+    return home;
+  },
   // A null parent is `extends null`; the parent walks end there as at a root class.
   class_extends_null: (className) => { classParentTable[String(className)] = null; },
   // `class A extends F` with a user function F: A's prototype inherits F's current one.
@@ -4327,15 +4336,19 @@ const __memDispatch = {
     if (parentCtorIdx !== undefined) classCtorSlotTable[String(parentId)] = parentCtorIdx | 0;
   },
   // `super[key]` in an instance method of `cls`, with the receiver as `this`.
-  class_super_get: (obj, cls, mname) => __superGet({ __classHome__: String(cls), isStatic: false }, mname, obj),
+  class_super_get: (obj, cls, mname) => __classSuperGet(String(cls), mname, obj),
   // Calls what class_super_get read, after the arguments were evaluated. A compiled
   // method gets its arguments as Perry values; a non-callable throws, as in JS.
-  class_super_call: (fn, obj, mname, args) => {
+  class_super_call: (fn, obj, mname, ...args) => {
     if (__classMethodFns.has(fn)) return __reflectApply(fn, obj, args);
     if (typeof fn === 'function') return __callHostFunction(fn, args, obj);
     if (fn && typeof fn === 'object' && typeof fn.funcIdx !== 'undefined') return __callClosureMethod(fn, obj, args);
     throw new TypeError(`(intermediate value)${mname === undefined ? '' : '.' + String(mname)} is not a function`);
   },
+  // class_super_get and class_super_call in one crossing, for arguments whose
+  // evaluation the read cannot observe.
+  class_super_invoke: (obj, cls, mname, ...args) =>
+    __memDispatch.class_super_call(__classSuperGet(String(cls), mname, obj), obj, mname, ...args),
 
   // JSON — args are plain JS values
   json_parse: (str) => { try { return JSON.parse(String(str)); } catch (e) { if (tryDepth > 0) __setException(e); return undefined; } },
@@ -8007,6 +8020,7 @@ function __hostCallback(value) {
 // value per evaluation and runs in that evaluation's environment whatever its `this`.
 const __classMethodValues = new Map();
 const __classMethodFns = new WeakSet();
+const __classMethodHomes = new Map();
 // A closure is not a host function, so it inherits Function.prototype's methods but
 // cannot use its call / apply / bind / toString, which need a callable receiver: these
 // stand in for them, and `instanceof Function` holds for a closure as for a function.
@@ -8104,7 +8118,6 @@ function __classMethodValue(cls, mname, evaluation) {
 // then the host base's prototype (or Object.prototype).
 function __superGet(home, key, receiver) {
   const name = typeof key === 'string' ? key : __memDispatch.to_property_key(key);
-  const own = (o, k) => o !== undefined && __hasOwn(o, k);
   if (home && home.__classHome__ !== undefined) {
     const cls = home.__classHome__;
     // The static side reads the parent's statics as a static member access does: fields,
@@ -8117,29 +8130,7 @@ function __superGet(home, key, receiver) {
       const base = ref ? Object.getPrototypeOf(ref) : __classParentRef(classParentTable[cls]) || Function.prototype;
       return Reflect.get(base, name, receiver);
     }
-    if (classParentTable[cls] === null) __throwNullReceiver(null, name);
-    // `below` is the class whose parent is `last`; a function parent's prototype is its.
-    let below = cls, last = null;
-    for (let c = classParentTable[cls]; c; c = classParentTable[c]) {
-      if (last !== null) below = last;
-      last = c;
-      const methods = classMethodTable[c];
-      if (typeof name === 'string') {
-        const accessor = classAccessorTable[c] && classAccessorTable[c][name];
-        if (accessor) return accessor.get >= 0 ? __classMemberCall(accessor.get, undefined, receiver, []) : undefined;
-        if (own(methods, name)) return __classMethodValue(c, name, __instanceEvaluationOf(receiver));
-      }
-      if (classParentTable[c] === null) return undefined;
-    }
-    if (__classFunctionParentProtos.has(below)) {
-      const base = __classFunctionParentProtos.get(below);
-      // A null one is the home's own prototype only when `cls` itself extends the function.
-      if (base === null) return below === cls ? __throwNullReceiver(null, name) : undefined;
-      return Reflect.get(base, name, receiver);
-    }
-    const host = last && !classMethodTable[last] ? globalThis[last] : undefined;
-    const base = typeof host === 'function' ? host.prototype : Object.prototype;
-    return Reflect.get(base, name, receiver);
+    return __classSuperGet(cls, name, receiver);
   }
   // A home that is not an object is unbound, and reads undefined.
   if (!home || typeof home !== 'object') return undefined;
@@ -8158,6 +8149,43 @@ function __superEvaluation(cls, receiver, isStatic) {
     : __classEvaluationOf(receiver, cls);
   const record = __evaluationOf(ev);
   return record && record.template === cls && record.parent !== undefined ? ev : undefined;
+}
+
+// `super[key]` in an instance method of `cls`: the parent chain's accessors and methods,
+// then the host base's prototype (or Object.prototype). A declared class's prototype,
+// once made, is consulted first, so a member the program stored on it is the one read.
+function __classSuperGet(cls, key, receiver) {
+  const name = typeof key === 'string' ? key : __memDispatch.to_property_key(key);
+  // A member of an evaluation with its own parent reads that parent's members (as
+  // __superGet does; class_super_get and class_super_invoke come here directly).
+  const ev = __superEvaluation(cls, receiver, false);
+  if (ev) return Reflect.get(Object.getPrototypeOf(ev.prototype), name, receiver);
+  if (classParentTable[cls] === null) __throwNullReceiver(null, name);
+  const evaluation = __instanceEvaluationOf(receiver);
+  // `below` is the class whose parent is `last`; a function parent's prototype is its.
+  let below = cls, last = null;
+  for (let c = classParentTable[cls]; c; c = classParentTable[c]) {
+    if (last !== null) below = last;
+    last = c;
+    const proto = evaluation === undefined ? __classTemplates.get(c)?.proto : undefined;
+    if (proto !== undefined && __hasOwn(proto, name)) return Reflect.get(proto, name, receiver);
+    const methods = classMethodTable[c];
+    if (typeof name === 'string') {
+      const accessor = classAccessorTable[c] && classAccessorTable[c][name];
+      if (accessor) return accessor.get >= 0 ? __classMemberCall(accessor.get, undefined, receiver, []) : undefined;
+      if (methods !== undefined && __hasOwn(methods, name)) return __classMethodValue(c, name, evaluation);
+    }
+    if (classParentTable[c] === null) return undefined;
+  }
+  if (__classFunctionParentProtos.has(below)) {
+    const base = __classFunctionParentProtos.get(below);
+    // A null one is the home's own prototype only when `cls` itself extends the function.
+    if (base === null) return below === cls ? __throwNullReceiver(null, name) : undefined;
+    return Reflect.get(base, name, receiver);
+  }
+  const host = last && !classMethodTable[last] ? globalThis[last] : undefined;
+  const base = typeof host === 'function' ? host.prototype : Object.prototype;
+  return Reflect.get(base, name, receiver);
 }
 
 // `null.x` / `undefined.x()` is a TypeError in JS. Thrown here, mem_call turns it into
