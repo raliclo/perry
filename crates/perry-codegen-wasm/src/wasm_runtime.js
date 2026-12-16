@@ -8626,8 +8626,7 @@ function __writeSlot(byteOffset, v) {
       return;
     }
   } else if (typeof v === 'string') {
-    const id = stringTable.length;
-    stringTable.push(v);
+    const id = __newString(v);
     hi = 0x7FFF0000; lo = id >>> 0;
   } else {
     const id = allocHandle(v);
