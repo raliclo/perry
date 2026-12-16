@@ -278,10 +278,13 @@ impl<'a> FuncEmitCtx<'a> {
                         return true;
                     }
                     // The host's WeakMap, constructed as a bare `new Map` is (see new_dynamic),
-                    // its ArrayBuffer and DataView, and a typed array over a buffer
-                    // (`new Int32Array(buffer, offset, length)`).
-                    name if (matches!(name, "WeakMap" | "ArrayBuffer" | "DataView")
-                        || perry_hir::ir::typed_array_kind_for_name(name).is_some())
+                    // its ArrayBuffer and DataView, a typed array over a buffer
+                    // (`new Int32Array(buffer, offset, length)`), and its Promise, whose
+                    // executor `new_dynamic` hands the host as a callable function.
+                    name if (matches!(
+                        name,
+                        "WeakMap" | "ArrayBuffer" | "DataView" | "Promise"
+                    ) || perry_hir::ir::typed_array_kind_for_name(name).is_some())
                         && !self.emitter.user_classes.contains(name) =>
                     {
                         self.emit_new_host_global(func, class_name, args);
