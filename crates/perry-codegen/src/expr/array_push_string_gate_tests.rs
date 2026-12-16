@@ -91,13 +91,18 @@ const NOTE_CALLS: [&str; 2] = ["@js_gc_note_slot_layout(", "@js_array_note_numer
 const HELD_MARK: &str = "call void @js_string_addref_if_heap_string(";
 
 /// The admission branch: `br i1 %c, label %apush.pointer_layout.done...,
-/// label %apush.pointer_layout.bookkeeping...`.
+/// label %apush.pointer_layout.bookkeeping...`. The bookkeeping block calls,
+/// so the body's stack check may sit in front of it as `stack_guard.*` blocks.
 fn admission_branch(ir: &str) -> &str {
     ir.lines()
         .find(|line| {
             line.contains("br i1")
                 && line.contains("label %apush.pointer_layout.done")
-                && line.contains("label %apush.pointer_layout.bookkeeping")
+                && line.split("label %").skip(1).any(|part| {
+                    let target = part.split([',', ' ']).next().unwrap();
+                    crate::expr::class_field_barrier_tests::through_stack_check(ir, target)
+                        .starts_with("apush.pointer_layout.bookkeeping")
+                })
         })
         .unwrap_or_else(|| panic!("no admission branch:\n{ir}"))
 }
