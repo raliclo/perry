@@ -10,6 +10,14 @@
       "reason": "The hint only recognizes the compiler-private synthetic arguments-length marker type; that binding exists solely in direct-call-only clones whose caller materialized the boxed actual-argument count, and the public method retains ordinary Arguments semantics."
     },
     {
+      "path": "crates/perry-codegen/src/codegen/arguments.rs",
+      "function": "local_length_is_argument_count",
+      "access": "local_type_hint",
+      "count": 1,
+      "classification": "runtime-validated",
+      "reason": "The hint only recognizes the compiler-private synthetic arguments-length marker type, the same test lower_arguments_length makes: that slot is the synthetic arguments parameter of a direct-call-only clone (count_params, the ordinary-method arguments-length clone) whose caller passes the boxed actual-argument count, so its length read lowers to that Number. Any other local falls through to the elided-arguments check."
+    },
+    {
       "path": "crates/perry-codegen/src/codegen/closure.rs",
       "function": "compile_closure",
       "access": "raw:local_types",

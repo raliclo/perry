@@ -177,6 +177,7 @@ fn bigint_alloc_i128(value: i128) -> *mut BigIntHeader {
     let ptr = bigint_alloc_uninit(BIGINT_LIMBS);
     let mut limbs = ZERO_LIMBS;
     write_i128(value, &mut limbs);
+    // GC_STORE_AUDIT(POINTER_FREE): the inline limbs are integer words of the BigInt just allocated, never a managed pointer.
     unsafe { std::ptr::addr_of_mut!((*ptr).limbs).write(limbs) };
     ptr
 }
