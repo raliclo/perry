@@ -20,7 +20,11 @@ impl<'a> FuncEmitCtx<'a> {
         for (i, arg) in args.iter().enumerate() {
             self.emit_store_arg(func, 1 + i as u32, arg);
         }
-        self.emit_map_call(func, op);
+        match self.rt().map_call {
+            Some(map_call) => self.emit_map_call(func, map_call, op),
+            // The module does not import `map_call`: the method's own bridge.
+            None => self.emit_memcall(func, &format!("map_{method}"), slots),
+        }
     }
 
     /// Records a `const` whose initializer constructs a Map (`new Map(...)` reads the
