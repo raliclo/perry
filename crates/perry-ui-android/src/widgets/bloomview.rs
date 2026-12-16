@@ -6,9 +6,12 @@
 //! view's `Surface` (via `ANativeWindow_fromSurface`), which user TypeScript
 //! hands to the engine's `attachToSurface` → `bloom_attach_native`.
 //!
-//! Note: a `SurfaceView`'s `Surface` only becomes valid once it's laid out and
-//! `surfaceCreated` has fired, so `get_native_handle` returns 0 until then — the
-//! host should attach after the view is on screen (or retry).
+//! A `SurfaceView`'s `Surface` is valid only between `surfaceCreated` and
+//! `surfaceDestroyed`. `get_native_handle` returns 0 outside that window, and a
+//! `PerryBloomSurfaceCallback` drops the cached window on `surfaceDestroyed`, so
+//! when the handle drops to 0 and turns non-zero again (e.g. the app returned
+//! from the background) the host must attach again; the pointer value itself
+//! may be reused.
 
 use crate::jni_bridge;
 use jni::JValue;
@@ -22,13 +25,14 @@ unsafe extern "C" {
         env: *mut jni::sys::JNIEnv,
         surface: jni::sys::jobject,
     ) -> *mut std::ffi::c_void;
+    fn ANativeWindow_release(window: *mut std::ffi::c_void);
 }
 
 // `ANativeWindow_fromSurface` returns a window with a +1 reference, so creating
 // one per `get_native_handle` call (the host polls it every frame until the
 // surface is ready) would leak a reference each time. Cache the first window we
-// build per widget handle and hand the same pointer back on later calls — the
-// single retained reference lives for the BloomView's lifetime. Keyed by the
+// build per widget handle and hand the same pointer back on later calls; the
+// retained reference is released when the surface is destroyed. Keyed by the
 // registry handle; a small Vec since an app has at most a handful of BloomViews.
 static BLOOM_WINDOWS: Mutex<Vec<(i64, i64)>> = Mutex::new(Vec::new());
 
@@ -81,6 +85,7 @@ pub fn create(width: f64, height: f64) -> i64 {
         }
 
         let handle = super::register_widget(global_ref);
+        add_surface_callback(env, handle);
         if width.is_finite() && width >= 1.0 {
             super::set_width(handle, width);
         }
@@ -98,8 +103,8 @@ pub fn create(width: f64, height: f64) -> i64 {
 /// The `ANativeWindow*` is created once per BloomView (on the first call that
 /// finds a ready surface) and cached; later calls return the same pointer, so
 /// the host polling this every frame doesn't leak a window reference per call.
-/// The cached reference is released when the engine's attach takes over and on
-/// process teardown.
+/// The cached reference is released on `surfaceDestroyed`; an engine that keeps
+/// rendering must hold its own reference (`ANativeWindow_acquire`).
 pub fn get_native_handle(handle: i64) -> i64 {
     // Return the window we already built for this view, if any.
     if let Ok(cache) = BLOOM_WINDOWS.lock() {
@@ -174,4 +179,67 @@ pub fn get_native_handle(handle: i64) -> i64 {
         }
         0
     })
+}
+
+/// Register a `PerryBloomSurfaceCallback` on the view's `SurfaceHolder` so the
+/// cached window is dropped when the surface dies.
+fn add_surface_callback(env: &mut jni::Env<'_>, handle: i64) {
+    let Some(view_ref) = super::get_widget(handle) else {
+        return;
+    };
+    let _ = jni_bridge::push_local_frame(env, 8);
+    let _ = (|| -> Option<()> {
+        let holder = env
+            .call_method(
+                view_ref.as_obj(),
+                jni::jni_str!("getHolder"),
+                jni::jni_sig!("()Landroid/view/SurfaceHolder;"),
+                &[],
+            )
+            .ok()?
+            .l()
+            .ok()?;
+        let callback = env
+            .new_object(
+                jni::jni_str!("com/perry/app/PerryBloomSurfaceCallback"),
+                jni::jni_sig!("(J)V"),
+                &[JValue::Long(handle)],
+            )
+            .ok()?;
+        env.call_method(
+            &holder,
+            jni::jni_str!("addCallback"),
+            jni::jni_sig!("(Landroid/view/SurfaceHolder$Callback;)V"),
+            &[JValue::Object(&callback)],
+        )
+        .ok()?;
+        Some(())
+    })();
+    unsafe {
+        let _ = jni_bridge::pop_local_frame(env, &jni::objects::JObject::null());
+    }
+}
+
+/// Remove and return the cached window for `handle`, if any.
+fn take_cached_window(cache: &mut Vec<(i64, i64)>, handle: i64) -> Option<i64> {
+    let idx = cache.iter().position(|&(h, _)| h == handle)?;
+    Some(cache.swap_remove(idx).1)
+}
+
+/// `SurfaceHolder.Callback.surfaceDestroyed` for a BloomView, via
+/// `PerryBloomSurfaceCallback`. Runs on the UI thread before the surface's
+/// buffer queue is torn down.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_perry_app_PerryBridge_nativeBloomSurfaceDestroyed(
+    _env: jni::EnvUnowned,
+    _class: jni::objects::JClass,
+    widget_handle: jni::sys::jlong,
+) {
+    let win = BLOOM_WINDOWS
+        .lock()
+        .ok()
+        .and_then(|mut cache| take_cached_window(&mut cache, widget_handle as i64));
+    if let Some(win) = win {
+        unsafe { ANativeWindow_release(win as *mut std::ffi::c_void) };
+    }
 }
