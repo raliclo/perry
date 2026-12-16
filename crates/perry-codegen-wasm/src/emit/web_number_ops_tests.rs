@@ -103,6 +103,8 @@ for (const name of Object.keys(__memDispatch)) {
   const bridge = __memDispatch[name];
   __memDispatch[name] = (...args) => { seen.push(name); return bridge(...args); };
 }
+// The id-indexed dispatch cache was built at boot; rebuild it so it calls the wrappers.
+if (typeof __buildMemDispatchCache === "function") __buildMemDispatchCache();
 setTimeout(() => console.log(seen.join(",") || "no bridge"), 10);
 "#,
     );
