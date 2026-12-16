@@ -15,6 +15,8 @@ CATALOG = json.loads((ROOT / 'scripts/actions_catalog.json').read_text())
 EXPECTED = {
     'test.yml', 'gc.yml', 'compiler-runtime.yml',
     'release-packages.yml', 'release-hono-server.yml', 'maintenance.yml',
+    # Fork-only (raliclo/perry): the record-only island speed test.
+    'island-bench.yml',
 }
 
 
