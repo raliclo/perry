@@ -19,9 +19,9 @@ pub mod census;
 #[cfg(feature = "analyzer")]
 pub mod effects;
 #[cfg(feature = "analyzer")]
-pub mod held;
-#[cfg(feature = "analyzer")]
 mod graph;
+#[cfg(feature = "analyzer")]
+pub mod held;
 #[cfg(feature = "analyzer")]
 mod instructions;
 #[cfg(feature = "analyzer")]

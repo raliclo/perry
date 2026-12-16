@@ -180,8 +180,10 @@ fn byte_read_number_key(ctx: &FnCtx<'_>, index: &Expr) -> bool {
 /// property "undefined", which the receiver may hold as an expando.
 fn key_is_number(ctx: &FnCtx<'_>, index: &Expr) -> bool {
     byte_read_number_key(ctx, index)
-        || (matches!(index, Expr::Uint8ArrayGet { .. } | Expr::BufferIndexGet { .. })
-            && byte_read_is_numeric(ctx, index)
+        || (matches!(
+            index,
+            Expr::Uint8ArrayGet { .. } | Expr::BufferIndexGet { .. }
+        ) && byte_read_is_numeric(ctx, index)
             && byte_read_is_in_bounds(ctx, index))
 }
 

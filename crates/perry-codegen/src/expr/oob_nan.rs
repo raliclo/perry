@@ -153,7 +153,8 @@ enum Side {
 /// A Number operand whose evaluation has no effect: a literal, or a local
 /// that is a canonical Number.
 fn pure_number(ctx: &FnCtx<'_>, e: &Expr) -> bool {
-    matches!(e, Expr::Number(_) | Expr::Integer(_) | Expr::LocalGet(_)) && side(ctx, e) == Some(Side::Number)
+    matches!(e, Expr::Number(_) | Expr::Integer(_) | Expr::LocalGet(_))
+        && side(ctx, e) == Some(Side::Number)
 }
 
 fn side(ctx: &FnCtx<'_>, e: &Expr) -> Option<Side> {
@@ -217,12 +218,15 @@ fn lower_side(ctx: &mut FnCtx<'_>, e: &Expr, side: Side) -> Result<(String, (Str
                 let (cold_l, join_l) = (ctx.block_label(cold_b), ctx.block_label(join_b));
                 ctx.block().cond_br(&exotic, &cold_l, &join_l);
                 ctx.current_block = cold_b;
-                let t = ctx.block().call(crate::types::I32, "js_is_truthy", &[(DOUBLE, &raw)]);
+                let t = ctx
+                    .block()
+                    .call(crate::types::I32, "js_is_truthy", &[(DOUBLE, &raw)]);
                 let truthy_raw = ctx.block().icmp_ne(crate::types::I32, &t, "0");
                 let cold_end = ctx.block().label.clone();
                 ctx.block().br(&join_l);
                 ctx.current_block = join_b;
-                ctx.block().phi(I1, &[(&truthy_num, &hot_end), (&truthy_raw, &cold_end)])
+                ctx.block()
+                    .phi(I1, &[(&truthy_num, &hot_end), (&truthy_raw, &cold_end)])
             };
             let num = ctx.block().select(I1, &truthy, DOUBLE, &num, &b);
             let raw = ctx.block().select(I1, &truthy, DOUBLE, &raw, &b);
@@ -289,7 +293,11 @@ fn lower_split(
 }
 
 /// `a + b` over element reads and Numbers: one `fadd`.
-pub(crate) fn try_lower_add(ctx: &mut FnCtx<'_>, left: &Expr, right: &Expr) -> Result<Option<String>> {
+pub(crate) fn try_lower_add(
+    ctx: &mut FnCtx<'_>,
+    left: &Expr,
+    right: &Expr,
+) -> Result<Option<String>> {
     let Some(sides) = sides(ctx, left, right) else {
         return Ok(None);
     };
@@ -340,7 +348,10 @@ pub(crate) fn try_lower_arith(
             BinaryOp::Mul => ctx.block().fmul(l, r),
             _ => ctx.block().fdiv(l, r),
         },
-        move |ctx, l, r| ctx.block().call(DOUBLE, helper, &[(DOUBLE, l), (DOUBLE, r)]),
+        move |ctx, l, r| {
+            ctx.block()
+                .call(DOUBLE, helper, &[(DOUBLE, l), (DOUBLE, r)])
+        },
     )
     .map(Some)
 }
@@ -365,7 +376,9 @@ pub(crate) fn try_lower_relational(
         I1,
         |ctx, l, r| ctx.block().fcmp(pred, l, r),
         |ctx, l, r| {
-            let result = ctx.block().call(DOUBLE, helper, &[(DOUBLE, l), (DOUBLE, r)]);
+            let result = ctx
+                .block()
+                .call(DOUBLE, helper, &[(DOUBLE, l), (DOUBLE, r)]);
             let bits = ctx.block().bitcast_double_to_i64(&result);
             ctx.block().icmp_eq(I64, &bits, crate::nanbox::TAG_TRUE_I64)
         },
@@ -385,7 +398,10 @@ pub(crate) fn arith_operand(
 ) -> Result<(String, bool)> {
     if let (
         false,
-        Expr::Uint8ArrayGet { array: object, index }
+        Expr::Uint8ArrayGet {
+            array: object,
+            index,
+        }
         | Expr::BufferIndexGet {
             buffer: object,
             index,

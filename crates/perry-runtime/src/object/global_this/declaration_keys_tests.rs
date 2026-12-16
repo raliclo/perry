@@ -245,7 +245,11 @@ fn live_declared_object(name: &str) -> Option<f64> {
         let ns = unsafe {
             crate::node_submodules::js_node_submodule_namespace(key.as_ptr(), key.len() as u32)
         };
-        if default { field(ns, "default") } else { ns }
+        if default {
+            field(ns, "default")
+        } else {
+            ns
+        }
     };
     crate::value::JSValue::from_bits(v.to_bits())
         .is_pointer()
@@ -268,7 +272,11 @@ fn live_namespaces_and_constructors_equal_the_realm_declaration() {
     let mut mismatches = Vec::new();
     let strs = |v: &serde_json::Value| -> std::collections::BTreeSet<String> {
         v.as_array()
-            .map(|a| a.iter().filter_map(|k| k.as_str().map(str::to_string)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|k| k.as_str().map(str::to_string))
+                    .collect()
+            })
             .unwrap_or_default()
     };
     for decl in realm["declarations"].as_array().expect("declarations") {
@@ -293,8 +301,10 @@ fn live_namespaces_and_constructors_equal_the_realm_declaration() {
             Some(k) => format!("@@{k}"),
             None => key,
         };
-        let mut declared_syms: std::collections::BTreeSet<String> =
-            strs(&decl["own_symbol_order"]).into_iter().map(sym_key).collect();
+        let mut declared_syms: std::collections::BTreeSet<String> = strs(&decl["own_symbol_order"])
+            .into_iter()
+            .map(sym_key)
+            .collect();
         for p in &props {
             let key = p["key"].as_str().unwrap_or_default().to_string();
             if p["symbol"].as_bool() == Some(true) {
@@ -365,7 +375,8 @@ fn live_namespaces_and_constructors_equal_the_realm_declaration() {
             if !ok {
                 mismatches.push(format!(
                     "{name}.{key}: declared {}, live value bits {:#x}",
-                    p["value"]["kind"], v.to_bits()
+                    p["value"]["kind"],
+                    v.to_bits()
                 ));
             }
         }

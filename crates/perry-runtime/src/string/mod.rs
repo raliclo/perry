@@ -164,6 +164,8 @@ mod tests;
 #[cfg(test)]
 mod trim_tests;
 
+#[cfg(test)]
+mod as_str_wtf8_tests;
 /// #6085 guard-page regression tests: prove no string scanner reads past the
 /// end of an exact-sized payload. Unix-only (needs `mmap` + `mprotect`).
 #[cfg(all(test, unix))]
@@ -172,8 +174,6 @@ mod tests_guard_page;
 mod tests_validated_flag;
 #[cfg(test)]
 mod tests_wtf8_collation;
-#[cfg(test)]
-mod as_str_wtf8_tests;
 
 // Explicit named re-exports — preserve the original `crate::string::*`
 // surface 1:1. NO glob re-exports.

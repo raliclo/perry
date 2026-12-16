@@ -157,7 +157,8 @@ unsafe fn call_string_replace_callback(
     whole_handle: &crate::gc::RuntimeHandle<'_>,
 ) -> Vec<u8> {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let matched_value = js_nanbox_string(crate::string::js_string_from_builder_bytes(matched) as i64);
+    let matched_value =
+        js_nanbox_string(crate::string::js_string_from_builder_bytes(matched) as i64);
     let matched_handle = scope.root_nanbox_f64(matched_value);
     let args = [
         matched_handle.get_nanbox_f64(),

@@ -467,9 +467,10 @@ unsafe fn try_data_lookup_key(
                 // list is absent on it and past it (null [[Prototype]]).
                 // Under a host the default is the creation realm's: declined.
                 #[cfg(not(feature = "native-host-objects"))]
-                if crate::object::unborn_object_prototype_lacks_hash(
-                    super::key_bytes_hash(key.as_ptr(), key.len()),
-                ) {
+                if crate::object::unborn_object_prototype_lacks_hash(super::key_bytes_hash(
+                    key.as_ptr(),
+                    key.len(),
+                )) {
                     return Some(None);
                 }
                 return None;

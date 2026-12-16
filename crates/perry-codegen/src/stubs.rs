@@ -2548,7 +2548,9 @@ mod tests {
             "{walked}"
         );
         assert!(
-            walked.contains(&format!("i32 0, ptr null, i32 0, i32 {builtins}, [2 x i32]")),
+            walked.contains(&format!(
+                "i32 0, ptr null, i32 0, i32 {builtins}, [2 x i32]"
+            )),
             "no row: {walked}"
         );
     }

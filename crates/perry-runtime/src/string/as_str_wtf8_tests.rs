@@ -27,7 +27,10 @@ fn string_as_str_never_borrows_a_lone_surrogate_as_str() {
 #[test]
 fn string_as_str_borrows_proven_and_valid_payloads() {
     let s = heap("héllo".as_bytes());
-    assert!(matches!(string_as_str(s), std::borrow::Cow::Borrowed("héllo")));
+    assert!(matches!(
+        string_as_str(s),
+        std::borrow::Cow::Borrowed("héllo")
+    ));
     let malformed = heap(b"\x80x");
     assert_eq!(string_as_str(malformed), "\u{FFFD}x");
 }
@@ -36,8 +39,14 @@ fn string_as_str_borrows_proven_and_valid_payloads() {
 fn byte_callers_keep_a_lone_surrogate() {
     let s = heap(LONE);
     let space = heap(b" ");
-    assert_eq!(bytes_of(js_string_pad_start(s, 4.0, space)), b"  \xED\xA0\x80a");
-    assert_eq!(bytes_of(js_string_pad_end(s, 3.0, space)), b"\xED\xA0\x80a ");
+    assert_eq!(
+        bytes_of(js_string_pad_start(s, 4.0, space)),
+        b"  \xED\xA0\x80a"
+    );
+    assert_eq!(
+        bytes_of(js_string_pad_end(s, 3.0, space)),
+        b"\xED\xA0\x80a "
+    );
     assert_eq!(bytes_of(js_string_big(s)), b"<big>\xED\xA0\x80a</big>");
 
     let a = heap(b"a");
@@ -54,7 +63,10 @@ fn byte_callers_keep_a_lone_surrogate() {
 
     let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
     let upper = heap(b"\xED\xA0\x80A");
-    assert_eq!(bytes_of(js_string_to_locale_lower_case(upper, undefined)), LONE);
+    assert_eq!(
+        bytes_of(js_string_to_locale_lower_case(upper, undefined)),
+        LONE
+    );
 
     let parts = js_string_split(subject, a);
     let part = |i: u32| {

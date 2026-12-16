@@ -37,7 +37,11 @@ fn top12(x: f64) -> u32 {
 /// A multiply-add that the fused build computes with one rounding.
 #[inline(always)]
 fn fm<const F: bool>(a: f64, b: f64, c: f64) -> f64 {
-    if F { a.mul_add(b, c) } else { a * b + c }
+    if F {
+        a.mul_add(b, c)
+    } else {
+        a * b + c
+    }
 }
 
 /// Returns 0 if not int, 1 if odd int, 2 if even int. The argument is the bit
@@ -321,7 +325,11 @@ fn pow_impl<const F: bool>(x: f64, y: f64) -> f64 {
             }
             // Without the barrier some versions of clang hoist the 1/x2 and
             // thus division by zero exception can be signaled spuriously.
-            return if iy >> 63 != 0 { core::hint::black_box(1.0 / x2) } else { x2 };
+            return if iy >> 63 != 0 {
+                core::hint::black_box(1.0 / x2)
+            } else {
+                x2
+            };
         }
         // Here x and y are non-zero finite.
         if ix >> 63 != 0 {
@@ -343,7 +351,11 @@ fn pow_impl<const F: bool>(x: f64, y: f64) -> f64 {
             }
             if (topy & 0x7ff) < 0x3be {
                 // |y| < 2^-65, x^y ~= 1 + y*log(x).
-                return if ix > 1.0f64.to_bits() { 1.0 + y } else { 1.0 - y };
+                return if ix > 1.0f64.to_bits() {
+                    1.0 + y
+                } else {
+                    1.0 - y
+                };
             }
             return if (ix > 1.0f64.to_bits()) == (topy < 0x800) {
                 math_oflow(0)

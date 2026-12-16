@@ -794,7 +794,10 @@ fn an_agent_holding_the_drivers_colouring_births_verified_rows() {
     adopt_done_at_bit_5();
     assert_eq!(crate::object::layout_probe::driver_colouring(), Some(true));
     let (differs, _) = born_seed_record(None, false);
-    assert_eq!(differs, None, "the row's bit 5 is the agent's colour of done");
+    assert_eq!(
+        differs, None,
+        "the row's bit 5 is the agent's colour of done"
+    );
 }
 
 /// Case 3: the predicate is per agent. A worker agent that did not adopt the
@@ -819,7 +822,10 @@ fn an_external_gc_agent_that_resets_colours_births_rows_without_a_mismatch() {
     crate::string::reset_native_program_atom_directory();
     assert_eq!(crate::object::layout_probe::driver_colouring(), None);
     let (differs, _) = born_seed_record(None, false);
-    assert_eq!(differs, None, "the born masks are the minted ones after the reset");
+    assert_eq!(
+        differs, None,
+        "the born masks are the minted ones after the reset"
+    );
 }
 
 /// Twin: the same agent kept on the driver's colouring (verify mode) after
@@ -1530,8 +1536,11 @@ fn desc_image_row(enum_bits: u32) -> perry_abi::shape_record::PerryShapeRecordV1
 /// with no list derivation.
 #[test]
 fn a_desc_image_row_is_the_computed_record() {
-    let (born, derived, differs) =
-        born_desc_row_from(false, DESC_ROW_PLAIN, Some(desc_image_row(perry_abi::facts::ENUM_ANY)));
+    let (born, derived, differs) = born_desc_row_from(
+        false,
+        DESC_ROW_PLAIN,
+        Some(desc_image_row(perry_abi::facts::ENUM_ANY)),
+    );
     assert!(born, "the row's record is born");
     assert_eq!(derived, 0, "a copied row derives nothing from its list");
     assert_eq!(differs, None, "the copied record is the computed one");
@@ -1550,8 +1559,10 @@ fn a_desc_image_row_without_its_enum_bits_differs_from_the_computed_record() {
 /// nothing published (the caller computes it).
 #[test]
 fn a_desc_row_whose_prototype_is_not_the_descriptors_is_refused() {
-    let (born, derived, _) =
-        born_desc_row(false, DESC_ROW_PLAIN | crate::codegen_abi::DESC_ROW_CLASS_PROTO);
+    let (born, derived, _) = born_desc_row(
+        false,
+        DESC_ROW_PLAIN | crate::codegen_abi::DESC_ROW_CLASS_PROTO,
+    );
     assert!(!born, "the row is refused");
     assert_eq!(derived, 0);
 }
@@ -1560,7 +1571,9 @@ fn a_desc_row_whose_prototype_is_not_the_descriptors_is_refused() {
 /// capacity) is skipped by `birth_seed_records` and born by
 /// `birth_unbanded_row`: the computed record, indexed by birth itself, with
 /// no list derivation.
-fn born_unbanded_row(sabotage: Option<shapes::SeedRecordSabotage>) -> (u32, bool, u32, Option<&'static str>) {
+fn born_unbanded_row(
+    sabotage: Option<shapes::SeedRecordSabotage>,
+) -> (u32, bool, u32, Option<&'static str>) {
     use crate::codegen_abi::{
         PerrySeedImageEntryV2, SEED_KEYS_PLAIN, SEED_RECORD_IMAGED, SEED_RECORD_UNBANDED,
     };
@@ -1589,7 +1602,12 @@ fn born_unbanded_row(sabotage: Option<shapes::SeedRecordSabotage>) -> (u32, bool
         let before = shapes::shapes_store::written_calls();
         let unbanded = shapes::birth_unbanded_row(&row, &entry);
         let derived = shapes::shapes_store::written_calls() - before;
-        (banded + born[0] as u32, unbanded, derived, shapes::born_seed_record_differs(&row, &entry, word))
+        (
+            banded + born[0] as u32,
+            unbanded,
+            derived,
+            shapes::born_seed_record_differs(&row, &entry, word),
+        )
     };
     match sabotage {
         Some(which) => shapes::with_seed_record_sabotage(which, birth),
@@ -1603,7 +1621,10 @@ fn an_unbanded_row_is_born_after_the_band_rows_as_the_computed_record() {
     assert_eq!(banded, 0, "birth_seed_records leaves an unbanded row");
     assert!(unbanded, "birth_unbanded_row bears it");
     assert_eq!(derived, 0, "a copied row derives nothing from its list");
-    assert_eq!(differs, None, "the born record is the computed one, indexed, in its family");
+    assert_eq!(
+        differs, None,
+        "the born record is the computed one, indexed, in its family"
+    );
 }
 
 /// Twin: an unbanded birth that skips the facts index differs.
@@ -1614,4 +1635,3 @@ fn sabotaged_unbanded_birth_without_the_facts_index_differs() {
     assert!(unbanded);
     assert_eq!(differs, Some("exact-facts index"), "the twin must go red");
 }
-

@@ -1003,7 +1003,9 @@ pub(super) unsafe fn crypto_key_input_to_private_pem(value_bits: u64) -> Option<
     }
     let ptr = (value_bits & 0x0000_FFFF_FFFF_FFFF) as i64;
     let pem = secret_utf8(bytes_from_ptr(ptr))?;
-    Some(curve25519_surrogate_from_pem(&pem).map_or(pem, |(surrogate, _)| Zeroizing::new(surrogate)))
+    Some(
+        curve25519_surrogate_from_pem(&pem).map_or(pem, |(surrogate, _)| Zeroizing::new(surrogate)),
+    )
 }
 
 pub(super) unsafe fn crypto_key_input_to_public_pem(value_bits: u64) -> Option<String> {

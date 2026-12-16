@@ -51,7 +51,11 @@ pub(in crate::derive) fn indexed_length(
     // String): the TypeError arm of each nullish value.
     let nn_obj = prim & (crate::model::prim::NULL | crate::model::prim::UNDEF);
     if nn_obj != 0 {
-        if prim & !nn_obj != 0 || toks.iter().any(|&t| !m.closed_marker(t) && exact_array(m, t)) {
+        if prim & !nn_obj != 0
+            || toks
+                .iter()
+                .any(|&t| !m.closed_marker(t) && exact_array(m, t))
+        {
             return None;
         }
         receivers.extend(typeerror_arms(nn_obj));

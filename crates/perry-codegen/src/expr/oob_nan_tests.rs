@@ -105,9 +105,9 @@ fn ir(module: &Module) -> String {
 fn body(ir: &str) -> &str {
     ir.split("\ndefine")
         .filter(|f| {
-            f.lines()
-                .next()
-                .is_some_and(|head| head.contains("@perry_fn_") && (head.contains("__f(") || head.contains("__f$")))
+            f.lines().next().is_some_and(|head| {
+                head.contains("@perry_fn_") && (head.contains("__f(") || head.contains("__f$"))
+            })
         })
         .max_by_key(|f| f.len())
         .unwrap_or_else(|| panic!("no function f in IR:\n{ir}"))
@@ -124,7 +124,10 @@ fn block<'a>(f: &'a str, label: &str) -> &'a str {
 }
 
 fn assert_number_form(f: &str, what: &str, helper: &str) {
-    assert!(f.contains("oobnan.fast"), "{what}: no number-form consumer:\n{f}");
+    assert!(
+        f.contains("oobnan.fast"),
+        "{what}: no number-form consumer:\n{f}"
+    );
     assert!(
         !f.contains("@js_number_coerce("),
         "{what}: a coercion call is left (it dirties hoisted proofs):\n{f}"
@@ -150,12 +153,23 @@ fn element_sum_of_every_integer_kind_is_one_fadd() {
     for kind in INT_KINDS {
         let text = ir(&module(kind, "Int32Array", add(read(1, 3), read(2, 4))));
         let f = body(&text);
-        assert_number_form(f, &format!("{kind} h[i] + g[j]"), "@js_dynamic_string_or_number_add(");
-        assert!(block(f, "oobnan.fast").contains("fadd double"), "{kind}: no fadd:\n{f}");
+        assert_number_form(
+            f,
+            &format!("{kind} h[i] + g[j]"),
+            "@js_dynamic_string_or_number_add(",
+        );
+        assert!(
+            block(f, "oobnan.fast").contains("fadd double"),
+            "{kind}: no fadd:\n{f}"
+        );
 
         let text = ir(&module(kind, kind, add(read(1, 3), Expr::Integer(1))));
         let f = body(&text);
-        assert_number_form(f, &format!("{kind} h[i] + 1"), "@js_dynamic_string_or_number_add(");
+        assert_number_form(
+            f,
+            &format!("{kind} h[i] + 1"),
+            "@js_dynamic_string_or_number_add(",
+        );
     }
 }
 
@@ -170,13 +184,26 @@ fn element_compare_is_one_ordered_fcmp() {
     let text = ir(&module("Uint8Array", "Uint32Array", cmp));
     let f = body(&text);
     assert_number_form(f, "h[i] < g[j]", "@js_rel_lt(");
-    assert!(block(f, "oobnan.fast").contains("fcmp olt"), "no ordered fcmp:\n{f}");
-    assert!(!f.contains("relnum."), "the generic relational sequence is still emitted:\n{f}");
+    assert!(
+        block(f, "oobnan.fast").contains("fcmp olt"),
+        "no ordered fcmp:\n{f}"
+    );
+    assert!(
+        !f.contains("relnum."),
+        "the generic relational sequence is still emitted:\n{f}"
+    );
 }
 
 #[test]
 fn string_concat_of_an_element_is_untouched() {
-    let text = ir(&module("Uint8Array", "Uint8Array", add(read(1, 3), Expr::String(String::new()))));
+    let text = ir(&module(
+        "Uint8Array",
+        "Uint8Array",
+        add(read(1, 3), Expr::String(String::new())),
+    ));
     let f = body(&text);
-    assert!(!f.contains("oobnan."), "h[i] + \"\" must keep undefined:\n{f}");
+    assert!(
+        !f.contains("oobnan."),
+        "h[i] + \"\" must keep undefined:\n{f}"
+    );
 }
