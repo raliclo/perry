@@ -690,7 +690,18 @@ impl WasmModuleEmitter {
                     let src_idx_opt = resolve_source_module_idx(modules, import, &name_to_idx);
                     let Some(src_idx) = src_idx_opt else { continue };
                     for spec in &import.specifiers {
-                        if let perry_hir::ir::ImportSpecifier::Named { imported, local } = spec {
+                        // `import d from "./m"` binds the export named `default`,
+                        // exactly like `import { default as d }` (#16589).
+                        let named = match spec {
+                            perry_hir::ir::ImportSpecifier::Named { imported, local } => {
+                                Some((imported.as_str(), local))
+                            }
+                            perry_hir::ir::ImportSpecifier::Default { local } => {
+                                Some(("default", local))
+                            }
+                            perry_hir::ir::ImportSpecifier::Namespace { .. } => None,
+                        };
+                        if let Some((imported, local)) = named {
                             // Resolve the public `imported` name to a let
                             // global, following re-export chains (see
                             // resolve_export_to_let).
