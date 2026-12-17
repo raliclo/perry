@@ -1,0 +1,1 @@
+Tests: perry-ext-net's lib tests install the runtime's native-module hooks, as perry's link step does for a compiled program. Since #16716 they were empty in that test binary, so `node:net` families had no prototype, sockets allocated as `undefined`, and 27 of the 43 tests failed with `TypeError: Illegal receiver` (#12304). Shipped archives are unchanged.

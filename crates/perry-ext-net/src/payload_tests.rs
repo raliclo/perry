@@ -648,6 +648,26 @@ fn n4_a_destroyed_socket_cell_cannot_be_reused_before_its_owed_closed() {
 }
 
 #[test]
+fn a_test_allocated_socket_is_a_socket_receiver() {
+    let _serial = crate::test_serial();
+    std::thread::spawn(|| {
+        let agent = perry_runtime::agent::enter_worker_agent();
+        let proto = perry_ffi::native_payload::prototype(&p::SOCKET, "net");
+        assert!(perry_ffi::JsValue::from_bits(proto.to_bits()).is_pointer());
+        let scope = TransientRootScope::enter();
+        let owner = scope.root_nanbox(socket::new_socket(io::ROUTE, p::undefined()));
+        assert!(
+            p::socket_link(owner.get()).is_ok(),
+            "#12304 Illegal receiver"
+        );
+        socket::destroy(owner.get(), p::undefined());
+        perry_runtime::agent::retire_agent(agent);
+    })
+    .join()
+    .unwrap();
+}
+
+#[test]
 fn retained_cork_capacity_is_reported_and_explicit_close_releases_it() {
     let _serial = crate::test_serial();
     std::thread::spawn(|| {
