@@ -1,0 +1,1 @@
+`Buffer.prototype.swap16`/`swap32`/`swap64` on a buffer whose length is not a multiple of the word size throw Node's message, `Buffer size must be a multiple of 16-bits` (`32-bits`, `64-bits`), naming the word size of the method that threw (#17235).

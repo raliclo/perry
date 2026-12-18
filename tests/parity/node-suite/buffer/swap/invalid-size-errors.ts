@@ -9,7 +9,7 @@ for (const [name, fn] of [
     fn();
     console.log(name, "no throw");
   } catch (e: any) {
-    console.log(name, e.name, e.code);
+    console.log(name, e.name, e.code, e.message);
   }
 }
 console.log("empty ok:", Buffer.alloc(0).swap16().length);

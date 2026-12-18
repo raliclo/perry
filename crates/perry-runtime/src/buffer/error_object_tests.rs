@@ -37,12 +37,18 @@ fn buffer_size_and_range_errors_are_range_errors_with_own_code() {
         "The value of \"size\" is out of range",
         "ERR_OUT_OF_RANGE",
     );
-    assert_error_object(
-        || super::mutate::throw_invalid_buffer_size(),
-        ERROR_KIND_RANGE_ERROR,
-        "Buffer size must be a multiple of the requested word size",
-        "ERR_INVALID_BUFFER_SIZE",
-    );
+    for (width, message) in [
+        (2, "Buffer size must be a multiple of 16-bits"),
+        (4, "Buffer size must be a multiple of 32-bits"),
+        (8, "Buffer size must be a multiple of 64-bits"),
+    ] {
+        assert_error_object(
+            || super::mutate::throw_invalid_buffer_size(width),
+            ERROR_KIND_RANGE_ERROR,
+            message,
+            "ERR_INVALID_BUFFER_SIZE",
+        );
+    }
     assert_error_object(
         || super::numeric::throw_out_of_range(),
         ERROR_KIND_RANGE_ERROR,
