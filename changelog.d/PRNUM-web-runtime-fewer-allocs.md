@@ -1,0 +1,1 @@
+perf(runtime): `gc_register_mutable_root_scanner_named_once` answers a repeat call from a short list of the pairs it has already found, instead of searching the whole root-scanner list. The `--target web` FFI and the JSON engine call it on every crossing and every JSON operation.
