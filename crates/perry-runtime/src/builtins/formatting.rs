@@ -33,6 +33,8 @@ pub(crate) use boxed_primitives::{
 mod array_layout;
 mod collections;
 mod identity_equality;
+#[cfg(test)]
+mod inspect_custom_tests;
 mod prototype_equality;
 mod strip_vt;
 mod typed_array_equality;
@@ -1004,7 +1006,8 @@ fn plain_object_ptr(v: f64) -> Option<*const crate::object::ObjectHeader> {
 /// The `[util.inspect.custom]` hook an object carries: its own entry for
 /// `Symbol.for("nodejs.util.inspect.custom")` when that is a closure, else a
 /// class method `[util.inspect.custom]() {}`, which HIR renames to
-/// `__perry_inspect_custom__` on the class vtable (#1248).
+/// `__perry_inspect_custom__` on the class vtable (#1248), else the nearest
+/// entry on its prototype chain.
 #[derive(Clone, Copy)]
 enum InspectCustomHook {
     Own(*const crate::closure::ClosureHeader),
@@ -1035,9 +1038,11 @@ unsafe fn is_prototype_object(obj: &crate::gc::RuntimeHandle<'_>) -> bool {
 unsafe fn inspect_custom_hook(
     obj_ptr: &mut *const crate::object::ObjectHeader,
 ) -> Option<InspectCustomHook> {
-    let mut hook = carried_inspect_custom_hook(*obj_ptr)?;
     let scope = crate::gc::RuntimeHandleScope::new();
     let obj = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(*obj_ptr as i64));
+    let found = carried_inspect_custom_hook(obj.get_nanbox_f64());
+    *obj_ptr = crate::value::js_nanbox_get_pointer(obj.get_nanbox_f64()) as *const _;
+    let mut hook = found?;
     let closure = match hook {
         InspectCustomHook::Own(ptr) => {
             Some(scope.root_nanbox_f64(crate::value::js_nanbox_pointer(ptr as i64)))
@@ -1053,32 +1058,17 @@ unsafe fn inspect_custom_hook(
     (!is_prototype).then_some(hook)
 }
 
-unsafe fn carried_inspect_custom_hook(
-    obj_ptr: *const crate::object::ObjectHeader,
-) -> Option<InspectCustomHook> {
+/// Reading a prototype can collect: the caller roots `obj` and re-reads it.
+unsafe fn carried_inspect_custom_hook(obj: f64) -> Option<InspectCustomHook> {
+    let obj_ptr = crate::value::js_nanbox_get_pointer(obj) as *const crate::object::ObjectHeader;
     let custom_sym = crate::symbol::inspect_custom_symbol_ptr();
-    if custom_sym != 0 {
-        let entries = crate::symbol::clone_symbol_entries_for_obj_ptr(obj_ptr as usize);
-        for (sym_ptr, val_bits) in &entries {
-            if *sym_ptr != custom_sym {
-                continue;
-            }
-            let val_tag = val_bits & 0xFFFF_0000_0000_0000;
-            if val_tag != 0x7FFD_0000_0000_0000 {
-                break;
-            }
-            let val_ptr = (val_bits & 0x0000_FFFF_FFFF_FFFF) as *const u8;
-            if val_ptr.is_null() || (val_ptr as usize) < 0x10000 {
-                break;
-            }
-            let gc_header = val_ptr.sub(crate::gc::GC_HEADER_SIZE) as *const crate::gc::GcHeader;
-            if (*gc_header).obj_type != crate::gc::GC_TYPE_CLOSURE {
-                break;
-            }
-            return Some(InspectCustomHook::Own(
-                val_ptr as *const crate::closure::ClosureHeader,
-            ));
-        }
+    let own = if custom_sym != 0 {
+        own_inspect_custom_entry(obj_ptr, custom_sym)
+    } else {
+        None
+    };
+    if let Some(Some(closure)) = own {
+        return Some(InspectCustomHook::Own(closure));
     }
     let class_id = (*obj_ptr).class_id;
     if class_id != 0 && crate::object::shapes::receiver_has_class_identity(obj_ptr) {
@@ -1093,13 +1083,57 @@ unsafe fn carried_inspect_custom_hook(
             });
         }
     }
-    None
+    if custom_sym == 0 || own.is_some() {
+        return None;
+    }
+    let mut holder = obj_ptr;
+    loop {
+        let proto = crate::object::js_object_get_prototype_of(crate::value::js_nanbox_pointer(
+            holder as i64,
+        ));
+        holder = plain_object_ptr(proto)?;
+        match own_inspect_custom_entry(holder, custom_sym) {
+            // A builtin hook on a prototype (URLSearchParams') is rendered natively.
+            Some(Some(closure)) if !is_builtin_closure(closure) => {
+                return Some(InspectCustomHook::Own(closure));
+            }
+            Some(_) => return None,
+            None => {}
+        }
+    }
+}
+
+/// `obj_ptr`'s own `[util.inspect.custom]` entry: `None` when it has none,
+/// `Some(None)` when its value is not a closure.
+unsafe fn own_inspect_custom_entry(
+    obj_ptr: *const crate::object::ObjectHeader,
+    custom_sym: usize,
+) -> Option<Option<*const crate::closure::ClosureHeader>> {
+    let entries = crate::symbol::clone_symbol_entries_for_obj_ptr(obj_ptr as usize);
+    let (_, val_bits) = entries.iter().find(|(sym_ptr, _)| *sym_ptr == custom_sym)?;
+    if val_bits & 0xFFFF_0000_0000_0000 != 0x7FFD_0000_0000_0000 {
+        return Some(None);
+    }
+    let val_ptr = (val_bits & 0x0000_FFFF_FFFF_FFFF) as *const u8;
+    if (val_ptr as usize) < 0x10000 {
+        return Some(None);
+    }
+    let gc_header = val_ptr.sub(crate::gc::GC_HEADER_SIZE) as *const crate::gc::GcHeader;
+    Some(
+        ((*gc_header).obj_type == crate::gc::GC_TYPE_CLOSURE)
+            .then_some(val_ptr as *const crate::closure::ClosureHeader),
+    )
+}
+
+fn is_builtin_closure(closure: *const crate::closure::ClosureHeader) -> bool {
+    crate::closure::closure_info(closure)
+        .is_some_and(|info| info.flags & crate::closure::FN_BUILTIN != 0)
 }
 
 /// Run `hook` of `obj_ptr` and format what it returns. Node invokes it as
 /// `hook.call(context, depth, options, inspect)` (#1247): `this_value` is
-/// that context when the value shown is a Proxy over `obj_ptr`; `None` keeps
-/// the receiver an ordinary object's hook has always had. `depth` is the
+/// that context when the value shown is a Proxy over `obj_ptr`, else
+/// `obj_ptr` itself. `depth` is the
 /// REMAINING recursion budget (counts down from `util.inspect`'s `depth`
 /// option, default 2); perry's internal `depth` counts UP from 0. `options`
 /// is a placeholder object; `inspect` is undefined. The hook runs with
@@ -1112,20 +1146,33 @@ unsafe fn run_inspect_custom_hook(
 ) -> String {
     let _guard = InspectCustomInspectGuard::new(false);
     let remaining = inspect_depth_limit().saturating_sub(depth) as f64;
+    // Allocating the options object can collect and move the receiver and the hook.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let receiver = scope.root_nanbox_f64(
+        this_value.unwrap_or_else(|| crate::value::js_nanbox_pointer(obj_ptr as i64)),
+    );
+    let obj = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(obj_ptr as i64));
+    let closure = match hook {
+        InspectCustomHook::Own(ptr) => Some(scope.root_raw_const_ptr(ptr)),
+        InspectCustomHook::Method { .. } => None,
+    };
     let options_obj = crate::object::js_object_alloc(0, 0);
     let options_arg = crate::value::js_nanbox_pointer(options_obj as i64);
     let undef_arg = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let obj_ptr = crate::value::js_nanbox_get_pointer(obj.get_nanbox_f64());
+    let this_value = this_value.map(|_| receiver.get_nanbox_f64());
     let ret = match hook {
-        InspectCustomHook::Own(closure_ptr) => crate::closure::js_closure_call3(
-            closure_ptr,
-            this_value.map_or(
-                crate::closure::plain_call_receiver(),
-                crate::codegen_abi::JsThis::from_f64,
-            ),
-            remaining,
-            options_arg,
-            undef_arg,
-        ),
+        InspectCustomHook::Own(_) => closure
+            .expect("an own hook is rooted above")
+            .with_const_ptr(|hook| {
+                crate::closure::js_closure_call3(
+                    hook,
+                    crate::codegen_abi::JsThis::from_f64(receiver.get_nanbox_f64()),
+                    remaining,
+                    options_arg,
+                    undef_arg,
+                )
+            }),
         InspectCustomHook::Method {
             func_ptr,
             param_count,
@@ -1136,7 +1183,7 @@ unsafe fn run_inspect_custom_hook(
             match this_value {
                 None => crate::object::call_vtable_method(
                     func_ptr,
-                    obj_ptr as i64,
+                    obj_ptr,
                     args.as_ptr(),
                     args.len(),
                     param_count,
