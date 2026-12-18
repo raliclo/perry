@@ -1750,3 +1750,6 @@ mod json_module;
 
 #[path = "handle_gc_tests.rs"]
 mod handle_gc;
+
+#[path = "web_number_ops_tests.rs"]
+mod web_number_ops;
