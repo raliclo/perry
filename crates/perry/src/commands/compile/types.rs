@@ -1003,6 +1003,9 @@ pub struct CompilationContext {
     /// set keeps cache/native-addon classification deterministic while allowing
     /// nested installations of the same package name to remain distinct.
     pub compile_package_dirs: BTreeSet<PathBuf>,
+    /// Canonical `<distDir>/server` directories of a Next.js standalone build
+    /// the walk seeded modules from (`collect_modules::nextjs_server_dirs`).
+    pub nextjs_server_dirs: BTreeSet<PathBuf>,
     /// Compile package roots already checked for unsupported Node native addon markers.
     pub checked_compile_package_native_addon_roots: HashSet<PathBuf>,
     /// Canonical roots of `perry.nativeAddons` packages the walk entered. A
@@ -1709,6 +1712,7 @@ impl CompilationContext {
             fp_contract_mode: perry_codegen::FpContractMode::Off,
             app_metadata: perry_codegen::AppMetadata::default(),
             compile_package_dirs: BTreeSet::new(),
+            nextjs_server_dirs: BTreeSet::new(),
             checked_compile_package_native_addon_roots: HashSet::new(),
             native_addon_wrapper_roots: BTreeSet::new(),
             cjs_demanded_exports: BTreeMap::new(),

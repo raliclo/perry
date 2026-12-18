@@ -142,6 +142,7 @@ pub(super) fn analyze(
     // compile error, not a call that fails at run time.
     optimized_libs::check_native_providers(&ctx)?;
     perry_codegen::set_program_native_routing(ctx.native_routing.clone());
+    perry_codegen::set_program_nextjs_server_dirs(ctx.nextjs_server_dirs.iter().cloned().collect());
     if program_has_worker && verbose > 0 {
         eprintln!(
             "  #10399: program constructs a worker_threads Worker — \

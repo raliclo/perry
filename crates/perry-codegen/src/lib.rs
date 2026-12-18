@@ -191,8 +191,10 @@ pub use codegen::{
     NamespaceEntry, NamespaceEntryKind, ObjectLiteralMethodCandidate, ProgramClassShapeIds,
     ProgramFactsView, ResolvedConstructorContracts, TypedMasks, STATIC_SEED_FORMAT, TARGET_NAMES,
 };
-// The `.next/server/**` predicate the driver and the entry seed share.
-pub use codegen::is_nextjs_runtime_module;
+// The `<distDir>/server/**` predicate the driver and the entry seed share.
+pub use codegen::{
+    is_nextjs_runtime_module, program_nextjs_server_dirs_key, set_program_nextjs_server_dirs,
+};
 // #10399: worker entries supplied by the driver before module codegen.
 pub use codegen::{set_worker_entries, worker_entries};
 pub use collectors::CjsPreambleCensus;

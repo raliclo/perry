@@ -135,35 +135,37 @@ fn walk_modules(
     let mut states: HashMap<PathBuf, VisitState> = HashMap::new();
     let mut stack = vec![WorkFrame::Enter(entry_path.clone())];
     // Next.js wall 54 (part 2): a standalone `server.js` loads its page, route,
-    // and turbopack chunk modules from `<entry_dir>/.next/server/**` by a path
-    // computed at request time (`require(getPagePath(...))`, turbopack
+    // and turbopack chunk modules from `<entry_dir>/<distDir>/server/**` by a
+    // path computed at request time (`require(getPagePath(...))`, turbopack
     // `R.c("chunkpath")`) — never via a static `import`/`require` literal — so
     // the import walk below never reaches them and they would not be AOT
-    // compiled. Seed every `.next/server/**/*.js` file as an additional root so
-    // each compiles natively and self-registers under its absolute path (see
+    // compiled. Seed every `*.js` file there as an additional root so each
+    // compiles natively and self-registers under its absolute path (see
     // cjs_wrap `__perry_register_path_module`), letting the runtime
-    // `require(absolutePath)` resolve it. Detected only when the entry sits next
-    // to a `.next/server` directory (a Next.js standalone bundle).
+    // `require(absolutePath)` resolve it. `nextjs_server_dirs` reads the
+    // build's `distDir`; codegen's `is_nextjs_runtime_module` learns the same
+    // directories from `ctx.nextjs_server_dirs`.
     if let Some(entry_dir) = entry_path.parent() {
-        let next_server_dir = entry_dir.join(".next").join("server");
-        if next_server_dir.is_dir() {
+        for next_server_dir in nextjs_server_dirs(entry_dir)? {
             let mut next_js_files = Vec::new();
             collect_js_files_recursive(&next_server_dir, &mut next_js_files);
-            if !next_js_files.is_empty() {
-                if matches!(format, OutputFormat::Text) {
-                    println!(
-                        "Next.js standalone: discovered {} runtime module(s) under {}",
-                        next_js_files.len(),
-                        next_server_dir.display()
-                    );
-                }
-                // Push after the entry so the entry is processed first; order
-                // among the discovered files does not matter (the walk dedups).
-                for f in next_js_files {
-                    stack.push(WorkFrame::Enter(f));
-                }
-                submit(&stack, visited);
+            if next_js_files.is_empty() {
+                continue;
             }
+            if matches!(format, OutputFormat::Text) {
+                println!(
+                    "Next.js standalone: discovered {} runtime module(s) under {}",
+                    next_js_files.len(),
+                    next_server_dir.display()
+                );
+            }
+            // Push after the entry so the entry is processed first; order
+            // among the discovered files does not matter (the walk dedups).
+            for f in next_js_files {
+                stack.push(WorkFrame::Enter(f));
+            }
+            submit(&stack, visited);
+            ctx.nextjs_server_dirs.insert(next_server_dir);
         }
     }
     if stack.len() == 1 {

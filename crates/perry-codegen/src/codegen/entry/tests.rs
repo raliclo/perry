@@ -773,6 +773,38 @@ fn compile_package_and_dynamic_import_paths_do_not_seed_async_local_storage() {
     }
 }
 
+/// A standalone build with a custom `distDir` keeps its server modules under
+/// `<distDir>/server`, not `.next/server`: the entry seeds
+/// `globalThis.AsyncLocalStorage` for them once the driver has recorded that
+/// directory, and not before.
+#[test]
+fn custom_dist_dir_server_module_seeds_async_local_storage() {
+    let seeds = || {
+        let mut opts = entry_opts("dylib");
+        opts.non_entry_module_prefixes = vec!["route_js".to_string()];
+        std::sync::Arc::make_mut(&mut opts.deferred_module_prefixes).insert("route_js".to_string());
+        opts.nextjs_path_init_modules = vec![(
+            "/fixture/build-out/server/app/route.js".to_string(),
+            "route_js".to_string(),
+        )];
+        String::from_utf8(compile_module(&empty_module(), opts).unwrap())
+            .expect("LLVM IR should be UTF-8")
+            .contains("call void @js_globalthis_seed_async_local_storage()")
+    };
+    crate::set_program_nextjs_server_dirs(Vec::new());
+    assert!(
+        !seeds(),
+        "an unrecorded directory is not a Next.js server tree"
+    );
+    crate::set_program_nextjs_server_dirs(vec!["/fixture/build-out/server".into()]);
+    let seeded = seeds();
+    crate::set_program_nextjs_server_dirs(Vec::new());
+    assert!(
+        seeded,
+        "a module under the recorded distDir server tree seeds the realm"
+    );
+}
+
 /// R-MODULE-INDEX: the eager and on-demand path modules are ONE constant table,
 /// rows sorted by path bytes and one row per path, handed over in one call; no
 /// per-module registration call and no lazy registrar remain.

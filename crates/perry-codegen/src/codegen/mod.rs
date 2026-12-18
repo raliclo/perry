@@ -236,6 +236,7 @@ pub use opts::{
     ImportedObjectLiteral, ImportedObjectLiteralMethod, NamespaceEntry, NamespaceEntryKind,
     ObjectLiteralMethodCandidate,
 };
+pub use opts::{program_nextjs_server_dirs_key, set_program_nextjs_server_dirs};
 pub(crate) use opts::{CrossModuleCtx, ImportedCtor};
 pub(crate) use param_guard::scalar_descriptor_rep;
 pub(crate) use spec_abi::{
