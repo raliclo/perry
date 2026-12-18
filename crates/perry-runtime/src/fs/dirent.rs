@@ -98,6 +98,17 @@ fn dirent_is_socket(_ft: &fs::FileType) -> bool {
 }
 
 pub(crate) unsafe fn build_dirent_object(name: &str, parent_path: &str, kind: DirentKind) -> f64 {
+    build_dirent_object_named(name.as_bytes(), false, parent_path, kind)
+}
+
+/// A Dirent whose `name` is a Buffer of `name`'s bytes when `name_as_buffer`
+/// (`encoding: "buffer"`), else Node's lossy text of them.
+pub(crate) unsafe fn build_dirent_object_named(
+    name: &[u8],
+    name_as_buffer: bool,
+    parent_path: &str,
+    kind: DirentKind,
+) -> f64 {
     use crate::string::js_string_from_bytes;
     use crate::value::js_nanbox_string;
 
@@ -108,8 +119,7 @@ pub(crate) unsafe fn build_dirent_object(name: &str, parent_path: &str, kind: Di
         crate::object::js_object_set_field_by_name(obj, key, v);
     };
 
-    let name_ptr = js_string_from_bytes(name.as_ptr(), name.len() as u32);
-    set("name", js_nanbox_string(name_ptr as i64));
+    set("name", bytes_to_readdir_value(name, name_as_buffer));
 
     // `parentPath` is the new (Node 20+) name; `path` is the deprecated
     // alias still used by older code. Set both for compatibility.
@@ -372,7 +382,7 @@ pub(crate) fn collect_readdir_recursive_strings(
 
 pub(crate) fn collect_readdir_recursive_dirents(
     current: &Path,
-    out: &mut Vec<(String, String, DirentKind)>,
+    out: &mut Vec<(Vec<u8>, String, DirentKind)>,
 ) {
     let Ok(entries) = fs::read_dir(current) else {
         return;
@@ -385,7 +395,7 @@ pub(crate) fn collect_readdir_recursive_dirents(
             continue;
         };
         let ft = meta.file_type();
-        let Some(name) = path.file_name().map(|s| s.to_string_lossy()) else {
+        let Some(name) = path.file_name().map(|s| s.as_encoded_bytes().to_vec()) else {
             continue;
         };
         let parent = path
@@ -393,7 +403,7 @@ pub(crate) fn collect_readdir_recursive_dirents(
             .unwrap_or(current)
             .to_string_lossy()
             .into_owned();
-        out.push((name.into_owned(), parent, DirentKind::from_file_type(&ft)));
+        out.push((name, parent, DirentKind::from_file_type(&ft)));
         if ft.is_dir() {
             dirs.push(path.clone());
         }
@@ -433,8 +443,9 @@ pub extern "C" fn js_fs_readdir_sync(path_value: f64, options_value: f64) -> f64
             let mut arr = js_array_alloc(entries.len() as u32);
             for entry in &entries {
                 let value = if with_file_types {
-                    build_dirent_object(
-                        &entry.name,
+                    build_dirent_object_named(
+                        entry.name.as_bytes(),
+                        encoding_buffer,
                         &entry.parent_path,
                         DirentKind::embedded(entry.is_directory),
                     )
@@ -468,25 +479,30 @@ pub extern "C" fn js_fs_readdir_sync(path_value: f64, options_value: f64) -> f64
                         collect_readdir_recursive_dirents(Path::new(&path_str), &mut items);
                         let mut arr = js_array_alloc(items.len() as u32);
                         for (name, parent, kind) in &items {
-                            let dirent = build_dirent_object(name, parent, *kind);
+                            let dirent =
+                                build_dirent_object_named(name, encoding_buffer, parent, *kind);
                             arr = js_array_push_f64(arr, dirent);
                         }
                         return f64::from_bits(i64::cast_unsigned(arr as i64));
                     }
                     // Dirent path: collect (name, file_type) pairs first
                     // so we can sort by name without losing the type info.
-                    let mut items: Vec<(String, std::fs::FileType)> = Vec::new();
+                    let mut items: Vec<(Vec<u8>, std::fs::FileType)> = Vec::new();
                     for e in entries.flatten() {
                         if let Ok(ft) = e.file_type() {
-                            items.push((e.file_name().to_string_lossy().into_owned(), ft));
+                            items.push((e.file_name().as_encoded_bytes().to_vec(), ft));
                         }
                     }
                     crate::cold_sort::sort_by(&mut items, |a, b| a.0.cmp(&b.0));
 
                     let mut arr = js_array_alloc(items.len() as u32);
                     for (name, ft) in &items {
-                        let dirent =
-                            build_dirent_object(name, &path_str, DirentKind::from_file_type(ft));
+                        let dirent = build_dirent_object_named(
+                            name,
+                            encoding_buffer,
+                            &path_str,
+                            DirentKind::from_file_type(ft),
+                        );
                         arr = js_array_push_f64(arr, dirent);
                     }
                     f64::from_bits(i64::cast_unsigned(arr as i64))
@@ -527,5 +543,57 @@ mod tests {
         let names = sorted_entry_name_bytes(std::fs::read_dir(&root).unwrap());
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(names, vec![b"f\xff.t".to_vec(), b"ok".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod dirent_name_encoding_tests {
+    use super::js_fs_readdir_sync;
+    use crate::object::{
+        js_object_alloc, js_object_get_field_by_name_f64, js_object_set_field_by_name,
+    };
+    use crate::string::js_string_from_bytes;
+    use crate::value::{js_nanbox_get_pointer, js_nanbox_pointer, js_nanbox_string};
+
+    unsafe fn js_str(s: &str) -> f64 {
+        js_nanbox_string(js_string_from_bytes(s.as_ptr(), s.len() as u32) as i64)
+    }
+
+    /// #17158: `encoding: "buffer"` makes every Dirent `name` a Buffer, flat and recursive.
+    #[test]
+    fn with_file_types_names_follow_buffer_encoding() {
+        let _global = crate::gc::global_side_table_test_lock();
+        let root = std::env::temp_dir().join(format!("perry-17158-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/f"), "x").unwrap();
+        let path = root.to_str().unwrap().to_owned();
+        let mut seen = Vec::new();
+        unsafe {
+            for recursive in [false, true] {
+                let opts = js_object_alloc(0, 3);
+                let set = |k: &str, v: f64| {
+                    let key = js_string_from_bytes(k.as_ptr(), k.len() as u32);
+                    js_object_set_field_by_name(opts, key, v);
+                };
+                set("withFileTypes", f64::from_bits(crate::value::TAG_TRUE));
+                set("encoding", js_str("buffer"));
+                if recursive {
+                    set("recursive", f64::from_bits(crate::value::TAG_TRUE));
+                }
+                let arr = js_fs_readdir_sync(js_str(&path), js_nanbox_pointer(opts as i64));
+                // The array comes back as its raw address, not a tagged value.
+                let arr = (arr.to_bits() & crate::value::POINTER_MASK)
+                    as *const crate::array::ArrayHeader;
+                for i in 0..crate::array::js_array_length(arr) {
+                    let dirent = js_nanbox_get_pointer(crate::array::js_array_get_f64(arr, i));
+                    let key = js_string_from_bytes(b"name".as_ptr(), 4);
+                    let name = js_object_get_field_by_name_f64(dirent as *const _, key);
+                    let ptr = js_nanbox_get_pointer(name);
+                    seen.push((recursive, crate::buffer::js_buffer_is_node_buffer(ptr)));
+                }
+            }
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(seen, vec![(false, 1), (true, 1), (true, 1)]);
     }
 }
