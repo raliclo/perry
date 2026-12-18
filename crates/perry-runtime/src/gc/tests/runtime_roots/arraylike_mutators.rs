@@ -376,6 +376,114 @@ fn concat_appends_the_live_arguments() {
     }
 }
 
+/// A `length` getter that runs a copying minor and answers 0. The length is
+/// 0 so the spread itself reads no index after the collection: only the
+/// caller's hold on the result is under test.
+extern "C" fn collecting_empty_length(
+    _closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+) -> f64 {
+    gc_collect_minor();
+    0.0
+}
+
+/// `[first].concat(spread, argument)` where spreading `spread` runs its
+/// collecting `length` getter: the result must hold the live `first`, and
+/// `argument` must be appended to the live result.
+fn assert_concat_follows_a_collecting_spread(kind: &str, spread: &crate::gc::RuntimeHandle<'_>) {
+    let scope = RuntimeHandleScope::new();
+    let first = scope.root_nanbox_u64(ptr_bits(crate::object::js_object_alloc(0, 0) as usize));
+    let argument = scope.root_nanbox_u64(ptr_bits(crate::object::js_object_alloc(0, 0) as usize));
+    let receiver = plain_array(&scope, &[&first]);
+    let before = first.get_nanbox_u64();
+    let args = [spread.get_nanbox_f64(), argument.get_nanbox_f64()];
+    let result =
+        crate::array::array_proto_mutator(array_value(&receiver), "concat", args.as_ptr(), 2);
+    let result = scope.root_nanbox_f64(result);
+    assert_ne!(
+        first.get_nanbox_u64(),
+        before,
+        "{kind}: the getter must relocate the elements"
+    );
+    let length = unsafe {
+        (*(crate::value::js_nanbox_get_pointer(result.get_nanbox_f64())
+            as *const crate::array::ArrayHeader))
+            .length
+    };
+    assert_eq!(length, 2, "{kind}: the result must be [first, argument]");
+    assert_eq!(
+        index(result.get_nanbox_u64(), 0).to_bits(),
+        first.get_nanbox_u64(),
+        "{kind}: index 0 must be the live element"
+    );
+    assert_eq!(
+        index(result.get_nanbox_u64(), 1).to_bits(),
+        argument.get_nanbox_u64(),
+        "{kind}: must append the live argument"
+    );
+}
+
+/// An Array-subclass argument (`class X extends Array`, shape-carried) is
+/// spread from a dense snapshot, which reads its `length` through `Get`.
+#[test]
+fn concat_spreads_an_array_subclass_across_a_collecting_length_getter() {
+    let _guard = CopyingNurseryTestGuard::new(0);
+    let _triggers = GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+    let _evacuation = ForcedEvacuationTestGuard::on();
+    let _protection =
+        crate::arena::ProtectionModeGuard::set(crate::arena::FromSpaceProtection::PoisonOnly);
+    // The elements-backed form snapshots without running user code.
+    let _representation =
+        crate::array::subclass_elements::ArraySubclassRepresentationGuard::shape_carried();
+    crate::gc::gc_init();
+
+    let class_id = 0x0074_6430;
+    crate::object::js_register_class_parent(class_id, 0xFFFF_0024);
+    let scope = RuntimeHandleScope::new();
+    let subclass = scope.root_nanbox_u64(ptr_bits(
+        crate::object::js_object_alloc(class_id, 2) as usize
+    ));
+    crate::node_stream::js_array_subclass_init(subclass.get_nanbox_f64(), 0.0);
+    define_accessor(
+        &subclass,
+        b"length",
+        crate::closure::js_closure_alloc(crate::fn_info!(collecting_empty_length, 0), 0),
+    );
+    assert!(crate::array::is_array_subclass_instance(
+        subclass.get_nanbox_f64()
+    ));
+    assert_concat_follows_a_collecting_spread("subclass", &subclass);
+}
+
+/// A plain object with `@@isConcatSpreadable` true is spread as an
+/// array-like, which reads its `length` through `Get`.
+#[test]
+fn concat_spreads_a_spreadable_object_across_a_collecting_length_getter() {
+    let _guard = CopyingNurseryTestGuard::new(0);
+    let _triggers = GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+    let _evacuation = ForcedEvacuationTestGuard::on();
+    let _protection =
+        crate::arena::ProtectionModeGuard::set(crate::arena::FromSpaceProtection::PoisonOnly);
+    crate::gc::gc_init();
+
+    let scope = RuntimeHandleScope::new();
+    let spread = scope.root_nanbox_u64(ptr_bits(crate::object::js_object_alloc(0, 0) as usize));
+    let symbol = crate::symbol::well_known_symbol("isConcatSpreadable");
+    unsafe {
+        crate::symbol::js_object_set_symbol_property(
+            spread.get_nanbox_f64(),
+            f64::from_bits(ptr_bits(symbol as usize)),
+            f64::from_bits(crate::value::TAG_TRUE),
+        );
+    }
+    define_accessor(
+        &spread,
+        b"length",
+        crate::closure::js_closure_alloc(crate::fn_info!(collecting_empty_length, 0), 0),
+    );
+    assert_concat_follows_a_collecting_spread("spreadable object", &spread);
+}
+
 /// `[first, <hole>, last, last]` whose own prototype carries a collecting
 /// index-1 getter returning 7. The getter sits on the array's own prototype,
 /// not `Array.prototype`, so these tests do not touch state shared with the
