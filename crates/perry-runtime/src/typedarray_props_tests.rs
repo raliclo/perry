@@ -412,3 +412,32 @@ fn a_collection_between_two_element_stores_moves_nothing_the_witness_names() {
         assert_eq!(crate::typedarray::js_typed_array_get(ta, 1), 4.5);
     });
 }
+
+/// #17220: a `__proto__` store on a typed array runs the inherited Annex B
+/// setter instead of creating an own `__proto__` property, for a
+/// `TypedArrayHeader` view and a buffer-backed `Uint8Array` alike.
+#[test]
+fn a_dunder_proto_store_relinks_the_typed_array() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let scope = RuntimeHandleScope::new();
+    let proto = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(
+        crate::object::js_object_alloc(0, 0) as i64,
+    ));
+    let owners = [
+        crate::typedarray::typed_array_alloc(crate::typedarray::KIND_FLOAT64, 2) as usize,
+        crate::buffer::js_uint8array_alloc(4) as usize,
+    ];
+    for owner in owners {
+        let owner = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(owner as i64));
+        let addr = (owner.get_nanbox_f64().to_bits() & crate::value::POINTER_MASK) as usize;
+        assert!(unsafe {
+            typed_array_set_property_by_name(addr, "__proto__", proto.get_nanbox_f64())
+        });
+        let addr = (owner.get_nanbox_f64().to_bits() & crate::value::POINTER_MASK) as usize;
+        assert_eq!(
+            crate::object::js_object_get_prototype_of(owner.get_nanbox_f64()).to_bits(),
+            proto.get_nanbox_f64().to_bits()
+        );
+        assert!(!typed_array_has_ordinary_own_prop(addr, "__proto__"));
+    }
+}

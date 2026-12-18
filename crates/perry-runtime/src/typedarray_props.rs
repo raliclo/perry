@@ -596,6 +596,11 @@ pub(crate) unsafe fn typed_array_set_property_by_name(
                 {
                     return false;
                 }
+                if name == "__proto__" {
+                    if let Some(stored) = typed_array_inherited_dunder_proto_set(owner, value) {
+                        return stored;
+                    }
+                }
                 // A brand-new own property on a non-extensible typed array
                 // cannot be created (OrdinaryDefineOwnProperty step: extensible
                 // is false → return false). An existing key can still be
@@ -612,6 +617,48 @@ pub(crate) unsafe fn typed_array_set_property_by_name(
             upsert_typed_array_own_prop(owner, name.to_string(), value, true);
             true
         }
+    }
+}
+
+/// OrdinarySet of `__proto__` on a typed array with no own `__proto__`: the
+/// first inherited `__proto__` decides, which is Annex B's
+/// `Object.prototype.__proto__` setter unless a prototype redefined it
+/// (#17220). `None` leaves the caller to create the own data property.
+unsafe fn typed_array_inherited_dunder_proto_set(owner: usize, value: f64) -> Option<bool> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let value = scope.root_nanbox_f64(value);
+    let receiver = scope.root_nanbox_f64(typed_array_value(owner as *const TypedArrayHeader));
+    let mut cycle = crate::object::prototype_chain::ChainCycle::new();
+    let mut current = crate::object::property_ops::prototype_of_for_set(receiver.get_nanbox_f64())?;
+    loop {
+        if cycle.repeats(current.to_bits() as usize) {
+            return None;
+        }
+        let addr = (current.to_bits() & crate::value::POINTER_MASK) as usize;
+        if let Some(acc) = crate::object::get_accessor_descriptor(addr, "__proto__") {
+            if acc.set == 0 {
+                return Some(false);
+            }
+            invoke_typed_array_accessor_setter(
+                acc.set,
+                receiver.get_nanbox_f64(),
+                value.get_nanbox_f64(),
+            );
+            return Some(true);
+        }
+        if let Some(attrs) = crate::object::get_property_attrs(addr, "__proto__") {
+            return (!attrs.writable()).then_some(false);
+        }
+        // The same fallback the ordinary walk keeps for an `Object.prototype`
+        // whose accessor is not in the descriptor table (`set_interceptor`).
+        if addr == crate::array::object_prototype_addr() {
+            crate::proxy::legacy_dunder_proto_set(
+                receiver.get_nanbox_f64(),
+                value.get_nanbox_f64(),
+            );
+            return Some(true);
+        }
+        current = crate::object::property_ops::prototype_of_for_set(current)?;
     }
 }
 

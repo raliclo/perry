@@ -657,6 +657,11 @@ pub(crate) fn get_prototype_of_resolved(obj_value: f64) -> f64 {
         if !crate::buffer::is_uint8array_buffer(addr) {
             return None;
         }
+        // A link recorded by `Object.setPrototypeOf` or a `__proto__` store,
+        // `null` included, wins (#17220).
+        if let Some(proto_bits) = super::super::prototype_chain::object_static_prototype(addr) {
+            return Some(f64::from_bits(proto_bits));
+        }
         let proto = crate::object::builtin_prototype_value("Uint8Array");
         if proto.to_bits() != crate::value::TAG_UNDEFINED {
             Some(proto)

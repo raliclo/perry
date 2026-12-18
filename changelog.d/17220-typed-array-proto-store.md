@@ -1,0 +1,1 @@
+- **Typed arrays: a `__proto__` store changes the instance's prototype (#17220).** `u.__proto__ = p` on a typed array ran no setter and left `Object.getPrototypeOf(u)` at `Uint8Array.prototype`; it now runs `Object.prototype`'s `__proto__` setter, as in node. A buffer-backed `Uint8Array` also reports a prototype set by `Object.setPrototypeOf`.
