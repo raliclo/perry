@@ -1,0 +1,1 @@
+The perry-hir test `shadowed_pending_class_resolves_to_the_inner_class_statically` reads the local id of each `C` binding from the lowered body instead of expecting ids 0 and 1, so it passes again; the lowering was already correct.

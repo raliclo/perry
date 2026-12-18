@@ -501,10 +501,26 @@ fn shadowed_pending_class_resolves_to_the_inner_class_statically() {
         !holder.contains("ClassEnvGet") && registered_captures(&body, "Holder").is_empty(),
         "Holder captures neither pending C: {holder} {body}"
     );
-    assert!(
-        body.contains("PreallocateTdzBoxes([0])") && body.contains("PreallocateTdzBoxes([1])"),
-        "both pending bindings stay boxes the earlier closures read: {body}"
-    );
+    // Local ids are allocated module-wide, so read each `C`'s from its `Let`.
+    let ids: Vec<&str> = body
+        .match_indices(",name:\"C\"")
+        .map(|(at, _)| {
+            let digits = body[..at]
+                .bytes()
+                .rev()
+                .take_while(u8::is_ascii_digit)
+                .count();
+            &body[at - digits..at]
+        })
+        .collect();
+    assert_eq!(ids.len(), 2, "two bindings named C: {body}");
+    for id in ids {
+        assert!(
+            body.contains(&format!("PreallocateTdzBoxes([{id}])"))
+                && body.contains(&format!("captures:[{id}]")),
+            "both pending bindings stay boxes the earlier closures read: {body}"
+        );
+    }
 }
 
 #[test]
