@@ -1819,13 +1819,13 @@ function buildImports() {
       // Async function implementations (merged from generated code)
       ...(typeof __asyncFuncImpls !== 'undefined' ? __asyncFuncImpls : {}),
     },
-    // FFI namespace: external native functions (e.g., bloom_init_window, bloom_draw_rect)
-    // Wrapped in Proxy so missing imports are auto-stubbed with no-ops returning
-    // NaN-boxed undefined as BigInt, allowing the WASM module to instantiate.
+    // FFI namespace: every `declare function`. One the host does not provide is the
+    // page global of that name, read when it is called; while no such function
+    // exists the call is a no-op returning undefined.
     ffi: new Proxy(typeof __ffiImports !== 'undefined' ? __ffiImports : {}, {
       get(target, prop) {
         if (prop in target) return target[prop];
-        return function ffiStub() { return TAG_UNDEFINED; };
+        return function ffiGlobal(...args) { return __callAmbientGlobal(prop, args); };
       },
     }),
   };
@@ -7770,6 +7770,15 @@ function __callHostFunction(fn, args, receiver = undefined) {
     __captureException(error);
     return undefined;
   }
+}
+
+// `name(...args)` where `name` is a global: a bare call, so the callee's `this` is undefined.
+// A global that is not a function leaves the call a no-op, as a missing import is.
+function __callAmbientGlobal(name, args) {
+  const fn = __hostGlobal[name];
+  if (__isPerryClosure(fn)) return __callClosureMethod(fn, undefined, args);
+  if (typeof fn === 'function') return __callHostFunction(fn, args);
+  return undefined;
 }
 
 // `new fn(...args)` for a host constructor, with the same argument and exception
