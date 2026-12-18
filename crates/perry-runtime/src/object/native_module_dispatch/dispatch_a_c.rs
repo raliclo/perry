@@ -472,6 +472,8 @@ pub(crate) unsafe fn nm_dispatch_buffer(ctx: &NmCtx, module_name: &str, method_n
         }
         ("buffer", "isAscii") => crate::buffer::js_buffer_is_ascii(arg(0)),
         ("buffer", "isUtf8") => crate::buffer::js_buffer_is_utf8(arg(0)),
+        ("buffer", "atob") => str_to_f64(crate::string::js_atob(arg(0)) as *mut _),
+        ("buffer", "btoa") => str_to_f64(crate::string::js_btoa(arg(0)) as *mut _),
         ("buffer", "resolveObjectURL") => {
             crate::object::global_fetch::call_buffer_resolve_object_url(arg(0))
         }

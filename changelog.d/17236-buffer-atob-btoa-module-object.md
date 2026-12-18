@@ -1,0 +1,1 @@
+`atob` and `btoa` read off the `node:buffer` module object (`const f = buffer.atob`, or a call once the namespace escapes) decode and encode instead of returning `undefined`: the module-method dispatch for `buffer` now carries both aliases (#17236).
