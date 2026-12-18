@@ -7,6 +7,7 @@
 //! `encoding_tag_from_options`, `object_value`, the `STREAM_REGISTRY`, …).
 
 use super::*;
+use crate::fs::fd_ops::view_byte_length;
 
 mod deferred;
 pub(crate) use deferred::try_start_deferred_write_file;
@@ -501,7 +502,58 @@ pub(crate) unsafe fn write_file_sync_result(
         return Err(write_file_data_type_error(data));
     }
     write_file_signal_from_options(options)?;
+    if view_byte_length::byte_length_is_observable(data) {
+        return write_file_sync_observed_view(path_value, data, options);
+    }
     write_file_path_or_fd(path_value, data, options, false)
+}
+
+/// node's `writeFileSync` of a view whose `byteLength` a program accessor
+/// answers: the file is opened first, the length is that `byteLength`, and
+/// each `writeSync` of the loop reads it again to validate its range.
+unsafe fn write_file_sync_observed_view(
+    path_value: f64,
+    data: f64,
+    options: f64,
+) -> Result<(), f64> {
+    if let Some(fd) = numeric_fd_value(path_value) {
+        return write_observed_view_chunks(data, |bytes| {
+            write_fd_chunk_result(fd, bytes, false).map_err(|error| error.value())
+        });
+    }
+    let path = match decode_path_value(path_value) {
+        Some(path) => path,
+        None => validate::throw_invalid_path_arg("path", path_value),
+    };
+    let flag = file_options_flag(options, "w");
+    let mode = write_mode_from_options(options);
+    let mut file = match open_file_for_write_flag(&path, &flag, mode) {
+        Ok(file) => file,
+        Err(err) => return Err(build_fs_error_value(&err, "open", &path)),
+    };
+    write_observed_view_chunks(data, |bytes| {
+        file.write_all(bytes)
+            .map_err(|err| build_fs_error_value(&err, "write", &path))
+    })
+}
+
+fn write_observed_view_chunks<F>(data: f64, mut write_chunk: F) -> Result<(), f64>
+where
+    F: FnMut(&[u8]) -> Result<(), f64>,
+{
+    let mut offset = 0.0;
+    let mut length = view_byte_length::read_byte_length(data);
+    while length > 0.0 {
+        view_byte_length::validate_offset_length_write(offset, length, data);
+        let bytes = view_byte_length::view_bytes(data, offset, length);
+        if bytes.is_empty() {
+            break;
+        }
+        write_chunk(&bytes)?;
+        offset += bytes.len() as f64;
+        length -= bytes.len() as f64;
+    }
+    Ok(())
 }
 
 /// The write a request already submitted performs at exit. Its signal was

@@ -1,0 +1,1 @@
+`fs.writeSync` and `fs.writeFileSync` of a Buffer or typed array whose `byteLength` is a program accessor read it with [[Get]] as Node does: the getter runs once per read Node makes (twice for `writeSync(fd, view)` and `writeFileSync`, once when a length is given), its answer is the length written, and the range is validated against it with Node's `ERR_OUT_OF_RANGE` (#17221).

@@ -9,6 +9,9 @@ use crate::closure::ClosureHeader;
 
 use super::*;
 
+pub(crate) mod view_byte_length;
+use view_byte_length::{byte_length_is_observable, read_byte_length};
+
 /// `Array.isArray` semantics, so subclass and Proxy arrays reach the
 /// subclass-aware accessors; anything else is null, never a masked word.
 pub(crate) fn array_ptr_from_value(value: f64) -> *const crate::array::ArrayHeader {
@@ -522,6 +525,15 @@ crate::realm_decl! { "node:fs.writeSync", effects = { reads(field(arg(2), offset
 /// `fs.writeSync(fd, string)` — string subset.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_write_sync(fd_value: f64, data_value: f64) -> f64 {
+    if byte_length_is_observable(data_value) {
+        return js_fs_write_buffer_sync(
+            fd_value,
+            data_value,
+            0.0,
+            read_byte_length(data_value),
+            f64::from_bits(crate::value::TAG_NULL),
+        );
+    }
     js_fs_write_string_sync_options(
         fd_value,
         data_value,
@@ -581,6 +593,14 @@ pub extern "C" fn js_fs_write_buffer_sync(
     position_value: f64,
 ) -> f64 {
     crate::fs::validate::validate_fd_open(fd_value, "write");
+    let mut length_value = length_value;
+    if byte_length_is_observable(buffer_value) {
+        let offset = number_arg(offset_value).unwrap_or(0.0);
+        if number_arg(length_value).is_none() {
+            length_value = default_write_length(buffer_value, offset);
+        }
+        view_byte_length::validate_offset_length_write(offset, length_value, buffer_value);
+    }
     match write_buffer_sync_result(
         fd_value as i32,
         buffer_value,
@@ -658,6 +678,16 @@ pub(crate) fn write_buffer_sync_result(
     })
 }
 
+/// node's default write length, `buffer.byteLength - offset`.
+fn default_write_length(data_value: f64, offset: f64) -> f64 {
+    let byte_length = if byte_length_is_observable(data_value) {
+        read_byte_length(data_value)
+    } else {
+        buffer_len_from_value(data_value) as f64
+    };
+    byte_length - offset.max(0.0)
+}
+
 /// Whether `value` is a Buffer or Uint8Array: the data form whose third
 /// argument is an offset into it, not a file position.
 fn is_byte_buffer_value(value: f64) -> bool {
@@ -706,8 +736,7 @@ pub extern "C" fn js_fs_write_sync_args(
     fourth: f64,
 ) -> f64 {
     if let (true, Some(offset)) = (is_byte_buffer_value(data_value), number_arg(third)) {
-        let length = number_arg(fourth)
-            .unwrap_or_else(|| buffer_len_from_value(data_value) as f64 - offset.max(0.0));
+        let length = number_arg(fourth).unwrap_or_else(|| default_write_length(data_value, offset));
         return js_fs_write_buffer_sync(
             fd_value,
             data_value,
@@ -742,11 +771,19 @@ pub extern "C" fn js_fs_write_sync_options_dispatch(
         {
             let offset = options_number_field(options_value, b"offset").unwrap_or(0.0);
             let length = options_number_field(options_value, b"length")
-                .unwrap_or_else(|| buffer_len_from_value(data_value) as f64 - offset.max(0.0));
+                .unwrap_or_else(|| default_write_length(data_value, offset));
             let position = options_field_value(options_value, b"position")
                 .map(|v| f64::from_bits(v.bits()))
                 .unwrap_or_else(|| f64::from_bits(crate::value::TAG_NULL));
             js_fs_write_buffer_sync(fd_value, data_value, offset, length, position)
+        } else if byte_length_is_observable(data_value) {
+            js_fs_write_buffer_sync(
+                fd_value,
+                data_value,
+                number_arg(options_value).unwrap_or(0.0),
+                f64::from_bits(crate::value::TAG_UNDEFINED),
+                f64::from_bits(crate::value::TAG_NULL),
+            )
         } else {
             js_fs_write_string_sync_options(fd_value, data_value, options_value)
         }
