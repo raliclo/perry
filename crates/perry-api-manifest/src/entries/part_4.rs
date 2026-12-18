@@ -472,6 +472,11 @@ pub(crate) const API_MANIFEST_PART_4: &[ApiEntry] = &[
     method("perry/ui", "widgetSetHugging", false, None),
     method("perry/ui", "widgetSetWidth", false, None),
     method("perry/ui", "widgetSetMaxWidth", false, None),
+    // perry_dispatch::PERRY_UI_WEB_ONLY: DOM interop, `undefined` on native targets.
+    method("perry/ui", "widgetSetClass", false, None),
+    method("perry/ui", "widgetSetId", false, None),
+    method("perry/ui", "widgetElement", false, None),
+    method("perry/ui", "HostView", false, None),
     method("perry/ui", "imageSetSize", false, None),
     method("perry/ui", "imageSetTint", false, None),
     method("perry/ui", "webviewCreate", false, None),

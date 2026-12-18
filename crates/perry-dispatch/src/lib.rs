@@ -185,7 +185,24 @@ pub fn ui_method_to_runtime(method: &str) -> Option<&'static str> {
     if let Some(row) = perry_media_lookup(method) {
         return Some(row.runtime);
     }
-    None
+    perry_ui_web_only_runtime(method)
+}
+
+/// perry/ui functions over the page's DOM, as `(method, web bridge function)`. Only the
+/// web runtime implements them; a native target evaluates the arguments and yields
+/// `undefined`, so no native perry-ui crate exports these symbols.
+pub const PERRY_UI_WEB_ONLY: &[(&str, &str)] = &[
+    ("widgetSetClass", "perry_ui_widget_set_class"),
+    ("widgetSetId", "perry_ui_widget_set_id"),
+    ("widgetElement", "perry_ui_widget_element"),
+    ("HostView", "perry_ui_hostview_create"),
+];
+
+pub fn perry_ui_web_only_runtime(method: &str) -> Option<&'static str> {
+    PERRY_UI_WEB_ONLY
+        .iter()
+        .find(|(m, _)| *m == method)
+        .map(|(_, rt)| *rt)
 }
 
 pub mod native_callable_exports;

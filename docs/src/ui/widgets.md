@@ -583,6 +583,9 @@ Every widget handle accepts these:
 | `widgetSetBorderColor(w, r, g, b, a)` / `widgetSetBorderWidth(w, n)` | Border |
 | `widgetAddChild(parent, child)` | Attach a child to a container |
 | `widgetSetContextMenu(w, menu)` | Right-click menu |
+| `widgetSetClass(w, name)` / `widgetSetId(w, id)` | Web only: the element's `className` / `id`, for CSS and for libraries that select elements; no-op elsewhere |
+| `widgetElement(w)` | Web only: the widget's DOM element (`<canvas>` for `Canvas`); `undefined` elsewhere |
+| `HostView(elementOrTag)` | Web only: a widget whose element is the one given, or a new one with that tag name; `undefined` elsewhere |
 
 See [Styling](styling.md) and [Events](events.md) for deeper coverage.
 
