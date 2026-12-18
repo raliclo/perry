@@ -1,0 +1,1 @@
+`console.log` and `util.inspect` print an Array's own enumerable non-index properties after its elements, as Node does: a regexp match array shows `index`, `input` and `groups` (`[ 'a', index: 1, input: 'xa', groups: undefined ]`), at the top level and nested, and an expando on any Array shows as `key: value` (#17234).

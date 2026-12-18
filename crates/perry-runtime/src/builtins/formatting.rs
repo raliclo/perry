@@ -31,6 +31,7 @@ pub(crate) use boxed_primitives::{
     native_boolean_object, native_number_object, native_string_object,
 };
 mod array_layout;
+mod array_named_entries;
 mod collections;
 mod identity_equality;
 mod prototype_equality;
@@ -750,7 +751,8 @@ pub(crate) fn format_jsvalue(value: f64, depth: usize) -> String {
                     }
                     let maybe_arr = ptr;
                     let length = (*maybe_arr).length as usize;
-                    if length == 0 {
+                    if length == 0 && !crate::array::array_has_named_properties_resolved(maybe_arr)
+                    {
                         // #9463: under `showHidden` even an empty array carries
                         // its own non-enumerable `length` — node's `%o` on `[]`
                         // is `[ [length]: 0 ]`, not `[]`.
@@ -788,6 +790,7 @@ pub(crate) fn format_jsvalue(value: f64, depth: usize) -> String {
                         // surface.
                         parts.push(value_repr::hidden_length_entry(length));
                     }
+                    parts.extend(array_named_entries::array_named_entries(ptr, depth));
                     let body_str = value_repr::array_body(parts, depth, inspect_compact_enabled());
                     inspect_finish_circular(ptr as usize, body_str)
                 } else if crate::gc_type_is_object!(gc_type) {
@@ -1695,6 +1698,7 @@ fn format_jsvalue_for_json(value: f64, depth: usize) -> String {
                         if inspect_show_hidden() {
                             parts.push(value_repr::hidden_length_entry(length));
                         }
+                        parts.extend(array_named_entries::array_named_entries(ptr, depth));
                         let body_str =
                             value_repr::array_body(parts, depth, inspect_compact_enabled());
                         inspect_finish_circular(ptr as usize, body_str)
