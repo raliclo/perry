@@ -812,6 +812,31 @@ fn name_for_ip(
     symbol_for_ip(names, ip).map(|(_, name)| name)
 }
 
+/// Bytes from a function's start within which its call can only be a
+/// forwarder's: a JS body checks its stack guard before its first call.
+const FORWARDER_SPAN: usize = 32;
+
+/// Whether the frame at `index` (code `start`, call site `ip`) is a forwarder
+/// into `inner`, the frame directly inside it: another body of the same JS
+/// function (the boxed entry of a typed function, a dispatcher) whose call
+/// is its first instruction past the prologue. One JS call is one frame
+/// (#17254). A forwarder is on the stack only when its callee never returns;
+/// otherwise its call is a tail call. Recursion keeps both frames: its call
+/// site is the same body, or one past a stack guard.
+fn forwards_to(
+    inner: (usize, usize, &[u8]),
+    index: usize,
+    start: usize,
+    name: &[u8],
+    ip: usize,
+) -> bool {
+    let (inner_index, inner_start, inner_name) = inner;
+    inner_index + 1 == index
+        && inner_start != start
+        && inner_name == name
+        && ip - start < FORWARDER_SPAN
+}
+
 /// Render captured frames as `.stack` frame lines, or `None` when nothing in
 /// the capture resolved to a JS function.
 ///
@@ -844,7 +869,8 @@ pub(crate) fn render_frames(blob: &[u8], limit: usize) -> Option<String> {
         }
         let mut out = String::new();
         let mut rendered = 0usize;
-        for pc in &pcs {
+        let mut inner: Option<(usize, usize, &[u8])> = None;
+        for (index, pc) in pcs.iter().enumerate() {
             if rendered >= limit {
                 break;
             }
@@ -855,6 +881,12 @@ pub(crate) fn render_frames(blob: &[u8], limit: usize) -> Option<String> {
             let Some((start, name)) = symbol_for_ip(names, lookup_ip) else {
                 continue;
             };
+            let forwards =
+                inner.is_some_and(|frame| forwards_to(frame, index, start, name, lookup_ip));
+            inner = Some((index, start, name));
+            if forwards {
+                continue;
+            }
             let Ok(name) = std::str::from_utf8(name) else {
                 continue;
             };
@@ -1228,6 +1260,46 @@ mod tests {
             render_frames(&blob[..len], RENDER_LIMIT).as_deref(),
             Some("    at bundleNameAfter (<anonymous>)"),
             "a new stack read must use the metadata owner's current name"
+        );
+    }
+
+    /// #17254: a typed function's boxed entry forwards to its body and keeps
+    /// a frame when the body never returns. The two are one JS frame;
+    /// recursion and a call past a body's prologue stay separate frames.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn forwarder_frame_merges_into_its_body() {
+        const BODY: usize = 0x0000_7d20_0020_0000;
+        const ENTRY: usize = BODY + 0x100;
+        const OTHER: usize = BODY + 0x200;
+        crate::builtins::test_publish_bundle_name(BODY, b"add17254");
+        crate::builtins::test_publish_bundle_name(ENTRY, b"add17254");
+        crate::builtins::test_publish_bundle_name(OTHER, b"indirect17254");
+        let render = |pcs: &[usize]| {
+            let mut blob = [0u8; MAX_CAPTURED_FRAMES * PC_CHARS];
+            let len = encode_pcs(pcs, &mut blob);
+            render_frames(&blob[..len], RENDER_LIMIT).unwrap_or_default()
+        };
+        let add = "    at add17254 (<anonymous>)";
+        let indirect = "    at indirect17254 (<anonymous>)";
+        assert_eq!(
+            render(&[BODY + 0x40, ENTRY + 12, OTHER + 0x40]),
+            format!("{add}\n{indirect}")
+        );
+        assert_eq!(
+            render(&[BODY + 0x40, BODY + 0x40]),
+            format!("{add}\n{add}"),
+            "direct recursion is two frames"
+        );
+        assert_eq!(
+            render(&[BODY + 0x40, ENTRY + 0x40]),
+            format!("{add}\n{add}"),
+            "a call past the prologue is a frame of its own"
+        );
+        assert_eq!(
+            render(&[BODY + 0x40, 8, ENTRY + 12]),
+            format!("{add}\n{add}"),
+            "a frame between the two keeps them apart"
         );
     }
 

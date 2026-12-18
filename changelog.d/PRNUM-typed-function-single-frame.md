@@ -1,0 +1,1 @@
+`Error.stack` lists a typed function called through a value once: when the function always throws, its boxed entry keeps a frame that forwards into the typed body, and the stack renderer now folds that forwarder frame into the body's frame instead of printing the function twice (#17254).
