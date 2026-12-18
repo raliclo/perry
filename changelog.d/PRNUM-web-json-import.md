@@ -1,0 +1,1 @@
+- Web/wasm: a default import (`import data from "./data.json"`, `export default <value>`) binds the module's `default` export instead of reading `undefined` (#16589).
