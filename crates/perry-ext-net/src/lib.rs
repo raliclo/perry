@@ -210,9 +210,12 @@ mod static_record_layout_tests {
 }
 
 /// The unit tests count process-wide descriptors and share the socket-cell
-/// registry, so they cannot overlap: each takes this lock first.
+/// registry, so they cannot overlap: each takes this lock first. It also
+/// fills the native-module hooks that perry's link step fills in a program:
+/// without them no `node:net` family has a prototype to allocate on.
 #[cfg(test)]
 pub(crate) fn test_serial() -> std::sync::MutexGuard<'static, ()> {
+    perry_runtime::feature_hooks::js_runtime_install_native_globals();
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     SERIAL
         .lock()
