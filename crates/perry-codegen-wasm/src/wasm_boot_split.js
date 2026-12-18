@@ -69,10 +69,25 @@ async function bootPerryWasmFrom(source, ffiImports) {
   }
   wasmInstance = instance;
   wasmMemory = instance.exports.memory;
-  // Call the entry point
-  if (instance.exports._start) {
-    instance.exports._start();
-  } else if (instance.exports.main) {
-    instance.exports.main();
-  }
+  __staticStrCount = 0;
+  __memFnById = null;
+  __i32FnById = null;
+  __refreshMem();
+  __syncExcFlag();
+  __withZeroWasmDepth(() => {
+    const savedSp = __getArgSp();
+    try {
+      // Call the entry point
+      if (instance.exports._start) {
+        instance.exports._start();
+        __buildMemDispatchCache();
+      } else if (instance.exports.main) {
+        instance.exports.main();
+        __buildMemDispatchCache();
+      }
+    } catch (error) {
+      __setArgSp(savedSp);
+      throw error;
+    }
+  });
 }
