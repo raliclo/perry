@@ -82,6 +82,9 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
         if (!state.ended) getGuest().perry_web_ffi_release(id);
     });
     const MARK = "\uFDD0";
+    // A word's halves come through `view` rather than BigInt shifts and masks, which
+    // allocate a BigInt each; `view` is big-endian, so offset 0 is the high half.
+    const high = word => (view.setBigUint64(0, word), view.getUint32(0));
 
     function guestFunction(id, length) {
         const known = functions.get(id)?.deref();
@@ -165,7 +168,7 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
     function untape(packed) {
         const buffer = getGuest().memory.buffer;
         const data = new DataView(buffer), bytes = new Uint8Array(buffer);
-        let p = Number(BigInt.asUintN(32, packed >> 32n));
+        let p = high(packed);
         const u32 = () => { const n = data.getUint32(p, true); p += 4; return n; };
         const string = () => {
             const n = u32(), start = p;
@@ -212,13 +215,12 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
 
     // The text at a guest `address << 32 | length`.
     function at(packed) {
-        const bytes = new Uint8Array(getGuest().memory.buffer, Number(BigInt.asUintN(32, packed >> 32n)), Number(BigInt.asUintN(32, packed)));
-        return decoder.decode(bytes);
+        const address = high(packed), length = view.getUint32(4);
+        return decoder.decode(new Uint8Array(getGuest().memory.buffer, address, length));
     }
 
-    function decode(signed) {
-        const word = BigInt.asUintN(64, signed);
-        const tag = Number(word >> 48n), low = Number(BigInt.asUintN(32, word));
+    function decode(word) {
+        const tag = high(word) >>> 16, low = view.getUint32(4);
         switch (tag) {
             case 0x7FFC: return constants[low];
             case 0x7FFE: return low | 0;
@@ -231,7 +233,8 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
                 return tape ? untape(tape) : parse(text(word));
             }
             case 0x7FFA: throw new TypeError("web-runtime: a declare function cannot take a bigint");
-            default: view.setBigUint64(0, word); return view.getFloat64(0);
+            // `view` still holds the word from `high`.
+            default: return view.getFloat64(0);
         }
     }
 
@@ -262,7 +265,8 @@ function createFfiImports(names, spreadNames, getGuest, answers, state) {
         const guest = getGuest();
         if (ids.has(value)) {
             const word = guest.perry_web_ffi_page_object(ids.get(value));
-            if (BigInt.asUintN(64, word) !== 0x7FFC000000000001n) return word;
+            // Below 2^63, so the signed word the guest returns compares as is.
+            if (word !== 0x7FFC000000000001n) return word;
         }
         const word = guest.perry_web_ffi_page_new(), id = guest.perry_web_ffi_page_id(word) >>> 0;
         held.set(id, value);

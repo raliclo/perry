@@ -630,6 +630,29 @@ mod tests {
     }
 
     #[test]
+    fn the_web_host_reads_every_word_the_guest_passes() {
+        let tests = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/src/commands/compile/run_pipeline/perry-host.test.mjs"
+        );
+        let result = match std::process::Command::new("node")
+            .args(["--test", tests])
+            .output()
+        {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skipped {tests}: node is not on PATH");
+                return;
+            }
+            result => result.expect("running the web-runtime host tests"),
+        };
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+    }
+
+    #[test]
     fn publication_installs_complete_files_without_clobbering_a_competing_file() {
         let dir = tempfile::tempdir().unwrap();
         let staged = dir.path().join("staged");
