@@ -1,0 +1,89 @@
+# Temporary, fork-only: build the Windows x86_64 perry.exe for one integration
+# commit and upload it as an artifact. No release, no publish. Delete the
+# branch after the artifact is downloaded.
+# 暫時、僅限 fork:為單一整合 commit 建出 Windows x86_64 的 perry.exe 並上傳成
+# artifact。不建立 release、不發佈。下載 artifact 後即刪除此分支。
+name: tmp-win-perry
+
+on:
+  push:
+    branches: [tmp/win-perry-integ-1220]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 240
+    env:
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component llvm-tools --target x86_64-pc-windows-msvc
+
+      - uses: ./.github/actions/setup-llvm22
+
+      - name: Build perry, runtime, stdlib and ext libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext_args=""
+          while IFS= read -r name; do ext_args="$ext_args -p $name"; done < <(./scripts/release_ext_packages.sh)
+          core_args="-p perry -p perry-runtime-static -p perry-stdlib-static"
+          # shellcheck disable=SC2086
+          if ! cargo build --keep-going --profile prod --target "$TARGET" $core_args $ext_args; then
+            echo "::warning::combined build failed; building the core, then each extension alone"
+            # shellcheck disable=SC2086
+            cargo build --profile prod --target "$TARGET" $core_args
+            while IFS= read -r name; do
+              # shellcheck disable=SC2086
+              cargo build --profile prod --target "$TARGET" $core_args -p "$name" || echo "skipped $name"
+            done < <(./scripts/release_ext_packages.sh)
+          fi
+
+      - name: Build UI library
+        env:
+          CARGO_PROFILE_PROD_LTO: "false"
+        run: cargo build --profile prod --target x86_64-pc-windows-msvc -p perry-ui-windows
+
+      - name: Write GC effects sidecars
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$(cygpath -u "$LLVM_SYS_221_PREFIX")/bin:$PATH"
+          ./scripts/gc_call_effects/sidecars.sh "target/$TARGET/prod"
+
+      - name: Build xwin.exe
+        run: cargo install xwin --locked --version 0.9.0 --root xwin-install --target x86_64-pc-windows-msvc
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $prod = "target/$env:TARGET/prod"
+          New-Item -ItemType Directory -Force -Path staging | Out-Null
+          Copy-Item "$prod/perry.exe" staging/
+          Copy-Item (Join-Path $env:LLVM_SYS_221_PREFIX 'bin/LLVM-C.dll') staging/
+          Copy-Item "xwin-install/bin/xwin.exe" staging/
+          foreach ($lib in @("perry_runtime.lib", "perry_stdlib.lib", "perry_wasm_host.lib", "perry_ui_windows.lib")) {
+            if (Test-Path "$prod/$lib") { Copy-Item "$prod/$lib" staging/ }
+            if (Test-Path "$prod/$lib.gc-effects") { Copy-Item "$prod/$lib.gc-effects" staging/ }
+          }
+          Get-ChildItem "$prod/perry_ext_*.lib" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName staging/ }
+          "integ/2026-12-20 $env:GITHUB_SHA" | Out-File staging/VERSION.txt -Encoding ascii
+          & staging/perry.exe --version
+          Get-ChildItem staging | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Out-File staging/SHA256SUMS -Encoding ascii
+          Get-Content staging/SHA256SUMS
+          Compress-Archive -Path staging/* -DestinationPath perry-windows-x86_64-integ-2026-12-20.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: perry-windows-x86_64-integ-2026-12-20
+          path: perry-windows-x86_64-integ-2026-12-20.zip
+          retention-days: 7
