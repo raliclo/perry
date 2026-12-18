@@ -18,8 +18,9 @@ pub(super) struct RuntimeImports {
     pub(super) handle_strict_eq: u32,
     pub(super) method_get_ref: u32, // (base_addr) -> externref transient { r, m, f }
     pub(super) method_invoke_ref: u32, // (ref, arg_count, base_addr, is_spread) -> i64 NaN-boxed result
-    /// Index of the first `NUM_IMPORTS` entry; the rest follow in order.
-    pub(super) num_base: u32,
+    /// Index of the first `NUM_IMPORTS` entry; the rest follow in order. None when the
+    /// program has no `%`, `**` or `Math.*` (`WasmModuleEmitter::uses_num_imports`).
+    pub(super) num_base: Option<u32>,
 }
 
 /// Number operations imported with f64 parameters and result, in import order. They take
@@ -54,12 +55,13 @@ pub(super) const NUM_IMPORTS: &[(&str, usize)] = &[
 ];
 
 impl RuntimeImports {
-    /// The function index of `NUM_IMPORTS` entry `name`.
-    pub(super) fn num(&self, name: &str) -> u32 {
+    /// The function index of `NUM_IMPORTS` entry `name`, or None when the module imports
+    /// none of them: the caller then takes the operation's bridge.
+    pub(super) fn num(&self, name: &str) -> Option<u32> {
         let pos = NUM_IMPORTS
             .iter()
             .position(|(n, _)| *n == name)
             .unwrap_or_else(|| panic!("{name} is not in NUM_IMPORTS"));
-        self.num_base + pos as u32
+        Some(self.num_base? + pos as u32)
     }
 }
