@@ -97,7 +97,10 @@ jobs:
           Get-ChildItem "$prod/perry_ext_*.lib" -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName staging/ }
           "integ/2026-12-20 $env:GITHUB_SHA" | Out-File staging/VERSION.txt -Encoding ascii
           & staging/perry.exe --version
-          Get-ChildItem staging | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name } | Out-File staging/SHA256SUMS -Encoding ascii
+          # Collect the hashes before writing the file, so the listing never includes SHA256SUMS itself.
+          # 先算完雜湊再寫檔,避免清單把 SHA256SUMS 自己也算進去。
+          $sums = @(Get-ChildItem staging -File | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name })
+          $sums | Out-File staging/SHA256SUMS -Encoding ascii
           Get-Content staging/SHA256SUMS
           Compress-Archive -Path staging/* -DestinationPath perry-windows-x86_64-integ-2026-12-20.zip
 
