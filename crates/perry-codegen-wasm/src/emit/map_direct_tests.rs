@@ -130,6 +130,8 @@ const method = __mapMethod;
 __mapMethod = (...args) => { globalThis.mapBridges++; return method(...args); };
 const size = __memDispatch.map_size;
 __memDispatch.map_size = (m) => { globalThis.mapBridges++; return size(m); };
+// The id-indexed dispatch cache was built at boot; rebuild it so it calls the wrapper.
+if (typeof __buildMemDispatchCache === "function") __buildMemDispatchCache();
 "#
         ),
         "13 17"
