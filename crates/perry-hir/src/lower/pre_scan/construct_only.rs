@@ -41,9 +41,11 @@ pub(crate) fn construct_only_fn_spans(ast_module: &ast::Module) -> HashSet<(u32,
     // with `new`, and the resolver walk is the expensive part.
     let mut gate = Gate::default();
     ast_module.visit_with(&mut gate);
-    if !gate.has_new_ident || gate.poisoned {
+    if gate.poisoned || gate.new_callees.is_disjoint(&gate.fn_decls) {
         return HashSet::new();
     }
+    #[cfg(test)]
+    tests::RESOLVED.with(|n| n.set(n.get() + 1));
     GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let mut module = ast_module.clone();
@@ -93,17 +95,27 @@ fn is_literal_key(mut e: &ast::Expr) -> bool {
     }
 }
 
+/// A module where no `new <name>` callee shares its name with a function
+/// declaration has no candidate a `new` constructs: `new Map()`, a class or
+/// an import leaves nothing to prove (#15156).
 #[derive(Default)]
 struct Gate {
-    has_new_ident: bool,
+    new_callees: HashSet<ast::Id>,
+    fn_decls: HashSet<ast::Id>,
     poisoned: bool,
 }
 
 impl Visit for Gate {
     fn visit_new_expr(&mut self, n: &ast::NewExpr) {
-        if matches!(&*n.callee, ast::Expr::Ident(_)) {
-            self.has_new_ident = true;
+        if let ast::Expr::Ident(i) = &*n.callee {
+            self.new_callees
+                .insert((i.sym.clone(), SyntaxContext::empty()));
         }
+        n.visit_children_with(self);
+    }
+    fn visit_fn_decl(&mut self, n: &ast::FnDecl) {
+        self.fn_decls
+            .insert((n.ident.sym.clone(), SyntaxContext::empty()));
         n.visit_children_with(self);
     }
     fn visit_call_expr(&mut self, n: &ast::CallExpr) {
@@ -344,5 +356,37 @@ mod tests {
             ),
             1
         );
+    }
+
+    thread_local! {
+        /// Modules the scan cloned and resolved on this thread.
+        pub(super) static RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn resolved_for(src: &str) -> usize {
+        RESOLVED.with(|n| n.set(0));
+        spans_for(src);
+        RESOLVED.with(|n| n.get())
+    }
+
+    /// A `new` of a name no function declaration binds (a builtin, a class,
+    /// an import) leaves nothing to prove, so the module is not resolved (#15156).
+    #[test]
+    fn new_of_no_declared_function_skips_the_resolver() {
+        for src in [
+            "const m = new Map(); console.log(m);",
+            "class C {} function f() { return new C(); } console.log(f());",
+            "import { D } from './d'; function g() {} console.log(new D(), g);",
+            "function h() { return new Date(); } console.log(h());",
+        ] {
+            assert_eq!(resolved_for(src), 0, "{src}");
+        }
+        for src in [
+            &format!("{E} console.log(new E());"),
+            "function outer() { function I() { this.x = 1; } return new I(); } console.log(outer());",
+        ] {
+            assert_eq!(resolved_for(src), 1, "{src}");
+        }
+        assert_eq!(spans_for(&format!("{E} console.log(new E());")), 1);
     }
 }
