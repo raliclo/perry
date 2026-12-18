@@ -38,6 +38,31 @@ pub(super) fn reads_this(expr: &Expr) -> bool {
     }
 }
 
+/// The local `Expr::NewTarget` reads: a constructor's own `new.target`, taken on entry,
+/// or an arrow's, captured after its other immutable captures. No HIR local has this id.
+pub(super) const NEW_TARGET_LOCAL: LocalId = LocalId::MAX;
+
+/// An arrow's captured `new.target` (`NEW_TARGET_LOCAL`), if it reads one.
+pub(super) fn new_target_capture(captures_new_target: bool) -> Option<&'static LocalId> {
+    captures_new_target.then_some(&NEW_TARGET_LOCAL)
+}
+
+/// `expr` reads its function's own `new.target`; a nested arrow does only by capturing it.
+pub(super) fn reads_new_target(expr: &Expr) -> bool {
+    match expr {
+        Expr::NewTarget => true,
+        Expr::Closure {
+            captures_new_target,
+            ..
+        } => *captures_new_target,
+        _ => {
+            let mut found = false;
+            walk_expr_children(expr, &mut |child| found = found || reads_new_target(child));
+            found
+        }
+    }
+}
+
 /// A collected closure: its id, params, body, captures, mutable captures, where its
 /// `this` comes from, whether it is an arrow (which shares its enclosing
 /// method's `this` and `super`), and its `is_async` / `is_generator` / `is_strict` flags.
@@ -144,6 +169,7 @@ pub(super) fn collect_closures_from_expr(expr: &Expr, out: &mut Vec<CollectedClo
         captures,
         mutable_captures,
         captures_this,
+        captures_new_target,
         is_arrow,
         is_async,
         is_generator,
@@ -151,11 +177,16 @@ pub(super) fn collect_closures_from_expr(expr: &Expr, out: &mut Vec<CollectedClo
         ..
     } = expr
     {
+        let captures = captures
+            .iter()
+            .chain(new_target_capture(*captures_new_target))
+            .copied()
+            .collect();
         out.push((
             *func_id,
             params.clone(),
             body.clone(),
-            captures.clone(),
+            captures,
             mutable_captures.clone(),
             closure_this(*captures_this, *is_arrow, body),
             *is_arrow,
