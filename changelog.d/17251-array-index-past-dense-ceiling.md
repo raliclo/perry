@@ -1,0 +1,1 @@
+- **Arrays: a store right behind a sparse index past 2^31 no longer throws (#17251).** After `a[2147483647] = 5`, `a[2147483649] = 7` threw `RangeError: Invalid array length`; it now stores the element and `a.length` is `2147483650`, as in node.

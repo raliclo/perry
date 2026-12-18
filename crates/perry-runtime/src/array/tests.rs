@@ -218,6 +218,20 @@ fn test_array_sequential_growth_past_dense_threshold_stays_dense() {
     assert_eq!(js_array_get_f64(arr, 1_000_001), 1_000_001.0);
 }
 
+/// #17251: after a sparse index raised `length` past the store, a store right
+/// behind it whose length no allocation can hold stays sparse instead of
+/// asking the allocator for 2^31+2 slots (a RangeError).
+#[test]
+fn test_array_extend_past_capacity_ceiling_stays_sparse() {
+    let mut arr = js_array_alloc(0);
+    arr = js_array_set_f64_extend(arr, 2_147_483_647, 5.0);
+    arr = js_array_set_f64_extend(arr, 2_147_483_649, 7.0);
+    assert_eq!(js_array_length(arr), 2_147_483_650);
+    assert_eq!(js_array_get_f64(arr, 2_147_483_647), 5.0);
+    assert_eq!(js_array_get_f64(arr, 2_147_483_649), 7.0);
+    assert!(unsafe { (*arr).capacity } < 1024);
+}
+
 #[test]
 fn test_array_exotic_descriptors_and_global_prototype_identity() {
     let arr = js_array_alloc(0);

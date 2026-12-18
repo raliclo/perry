@@ -1737,9 +1737,13 @@ unsafe fn js_array_set_f64_extend_resolved(
 
         // Need to extend the array
         let new_length = index + 1;
+        // A small hole is no reason to grow when no allocation can hold
+        // `new_length` slots: a sparse index past the ceiling has raised
+        // `length` over a small store (#17251).
         if new_length > (*arr).capacity
             && new_length > MAX_DENSE_ARRAY_GROW_LENGTH
-            && index - length > DENSE_ARRAY_GAP_LIMIT
+            && (index - length > DENSE_ARRAY_GAP_LIMIT
+                || new_length > super::alloc::ARRAY_MAX_CAPACITY)
         {
             let value = value_handle.get_nanbox_f64();
             return array_sparse_index_property_set(arr, index, value);
