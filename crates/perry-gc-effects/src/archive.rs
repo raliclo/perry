@@ -473,6 +473,8 @@ pub fn build_graph(archives: &[PathBuf]) -> Result<Graph> {
                             sym.to_owned()
                         });
                 }
+                let subsections = matches!(file.flags(), object::FileFlags::MachO { flags }
+                    if flags.0 & object::macho::MH_SUBSECTIONS_VIA_SYMBOLS.0 != 0);
                 let pc32 = if fmt == Format::Elf && arch == Arch::X86 {
                     pc32_entries(&file)?
                 } else {
@@ -485,9 +487,39 @@ pub fn build_graph(archives: &[PathBuf]) -> Result<Graph> {
                         section.name().unwrap_or(""),
                     ) {
                         // The addresses a data section holds (a vtable, a
-                        // static table, a function-info record).
-                        let mut targets = Vec::new();
-                        for (_, reloc) in section.relocations() {
+                        // static table, a function-info record). Under
+                        // MH_SUBSECTIONS_VIA_SYMBOLS each symbol starts an atom
+                        // the linker places or drops alone, so a reference to
+                        // one reaches only its own atom's addresses; a Mach-O
+                        // object keeps every static of a codegen unit in one
+                        // `__const`, and read whole each one would hold all.
+                        // The section name still reaches every atom.
+                        let sec_name = uniq(section.index(), section.name()?);
+                        let labels = symbols.get(&section.index());
+                        let mut atoms: Vec<(u64, Vec<String>)> = Vec::new();
+                        match labels {
+                            Some(labels) if subsections => {
+                                for (&addr, names) in labels {
+                                    let names = names.iter().map(|s| fmt.norm(s));
+                                    match atoms.last_mut() {
+                                        Some(last) if names.clone().all(|n| temp_label(&n)) => {
+                                            last.1.extend(names)
+                                        }
+                                        _ => atoms.push((addr, names.collect())),
+                                    }
+                                }
+                            }
+                            _ => atoms.push((
+                                section.address(),
+                                labels
+                                    .into_iter()
+                                    .flat_map(|l| l.values().flatten())
+                                    .map(|s| fmt.norm(s))
+                                    .collect(),
+                            )),
+                        }
+                        let mut targets = vec![Vec::new(); atoms.len()];
+                        for (offset, reloc) in section.relocations() {
                             let target = match reloc.target() {
                                 RelocationTarget::Symbol(i) => {
                                     let s = file.symbol_by_index(i)?;
@@ -507,13 +539,16 @@ pub fn build_graph(archives: &[PathBuf]) -> Result<Graph> {
                                 }
                                 _ => continue,
                             };
-                            targets.push(target);
+                            let at = section.address() + offset;
+                            let k = atoms.partition_point(|a| a.0 <= at).saturating_sub(1);
+                            targets[k].push(target);
                         }
-                        if !targets.is_empty() {
-                            let mut names = vec![uniq(section.index(), section.name()?)];
-                            if let Some(labels) = symbols.get(&section.index()) {
-                                names.extend(labels.values().flatten().map(|s| fmt.norm(s)));
+                        for ((_, labels), targets) in atoms.into_iter().zip(targets) {
+                            if targets.is_empty() {
+                                continue;
                             }
+                            let mut names = vec![sec_name.clone()];
+                            names.extend(labels);
                             held.push(crate::graph::DataSection {
                                 obj: name.clone(),
                                 names,
@@ -659,6 +694,130 @@ mod tests {
         let nodes = parse_section(task, &Disassembler::new(Arch::X86).unwrap());
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].names, ["body"]);
+    }
+    /// A Mach-O arm64 object as rustc lays out an export getter: two getters
+    /// each load their own function-info static, both statics share one
+    /// `__DATA,__const`, and each static holds its own body's address.
+    fn macho_info_archive(subsections: bool) -> Vec<u8> {
+        use object::write::{Object as Out, Relocation, StandardSection, Symbol, SymbolSection};
+        use object::{
+            macho, Architecture, BinaryFormat, Endianness, SymbolFlags, SymbolKind, SymbolScope,
+        };
+        let mut o = Out::new(
+            BinaryFormat::MachO,
+            Architecture::Aarch64,
+            Endianness::Little,
+        );
+        if subsections {
+            o.set_subsections_via_symbols();
+        }
+        let text = o.section_id(StandardSection::Text);
+        let data = o.section_id(StandardSection::ReadOnlyDataWithRel);
+        const ADRP_ADD_RET: [u8; 12] = [0, 0, 0, 0x90, 0, 0, 0, 0x91, 0xc0, 0x03, 0x5f, 0xd6];
+        let mut code = Vec::new();
+        code.extend(ADRP_ADD_RET);
+        code.extend(ADRP_ADD_RET);
+        code.extend([0xc0, 0x03, 0x5f, 0xd6, 0xc0, 0x03, 0x5f, 0xd6]);
+        o.append_section_data(text, &code, 4);
+        o.append_section_data(data, &[0; 16], 8);
+        let mut sym = |name: &str, value, size, kind, section| {
+            o.add_symbol(Symbol {
+                name: name.as_bytes().to_vec(),
+                value,
+                size,
+                kind,
+                scope: SymbolScope::Compilation,
+                weak: false,
+                section: SymbolSection::Section(section),
+                flags: SymbolFlags::None,
+            })
+        };
+        let [_, _, ba, bb] = [
+            ("getter_a", 0),
+            ("getter_b", 12),
+            ("body_a", 24),
+            ("body_b", 28),
+        ]
+        .map(|(n, v)| sym(n, v, 4, SymbolKind::Text, text));
+        let [ia, ib] =
+            [("info_a", 0), ("info_b", 8)].map(|(n, v)| sym(n, v, 8, SymbolKind::Data, data));
+        let reloc = |offset, symbol, r_type, r_pcrel, r_length| Relocation {
+            offset,
+            symbol,
+            addend: 0,
+            flags: RelocationFlags::MachO {
+                r_type,
+                r_pcrel,
+                r_length,
+            },
+        };
+        for (at, info) in [(0, ia), (12, ib)] {
+            o.add_relocation(text, reloc(at, info, macho::ARM64_RELOC_PAGE21, true, 2))
+                .unwrap();
+            o.add_relocation(
+                text,
+                reloc(at + 4, info, macho::ARM64_RELOC_PAGEOFF12, false, 2),
+            )
+            .unwrap();
+        }
+        for (at, body) in [(0, ba), (8, bb)] {
+            o.add_relocation(data, reloc(at, body, macho::ARM64_RELOC_UNSIGNED, false, 3))
+                .unwrap();
+        }
+        let obj = o.write().unwrap();
+        let mut ar = b"!<arch>\n".to_vec();
+        ar.extend(
+            format!(
+                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+                "fixture.o/",
+                0,
+                0,
+                0,
+                644,
+                obj.len()
+            )
+            .as_bytes(),
+        );
+        ar.extend(&obj);
+        if obj.len() % 2 == 1 {
+            ar.push(b'\n');
+        }
+        ar
+    }
+    fn info_takers(subsections: bool) -> Vec<(String, Vec<String>)> {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("libfixture.a");
+        std::fs::write(&path, macho_info_archive(subsections)).unwrap();
+        let g = build_graph(&[path]).unwrap();
+        let node = |name: &str| {
+            (0..g.nodes.len())
+                .find(|&i| g.spellings(i).contains(&name))
+                .unwrap()
+        };
+        ["body_a", "body_b"]
+            .map(|b| {
+                let mut by: Vec<String> = g.taken_by[node(b)].iter().map(|&i| g.label(i)).collect();
+                by.sort();
+                (b.to_owned(), by)
+            })
+            .into()
+    }
+    #[test]
+    fn a_macho_static_holds_only_its_own_atom_addresses() {
+        assert_eq!(
+            info_takers(true),
+            [
+                ("body_a".into(), vec!["getter_a".into()]),
+                ("body_b".into(), vec!["getter_b".into()])
+            ]
+        );
+        // Without MH_SUBSECTIONS_VIA_SYMBOLS code may address across symbols:
+        // the section stays one unit and each getter takes both bodies.
+        let both = vec!["getter_a".to_owned(), "getter_b".to_owned()];
+        assert_eq!(
+            info_takers(false),
+            [("body_a".into(), both.clone()), ("body_b".into(), both)]
+        );
     }
     #[test]
     fn relocation_numbers_are_architecture_specific() {
