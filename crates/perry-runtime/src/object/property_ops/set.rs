@@ -846,8 +846,7 @@ pub(crate) fn call_setter_with_receiver(setter_bits: u64, receiver: f64, value: 
         }
         return true;
     }
-    let rebound = crate::closure::clone_closure_rebind_this(setter_bits, receiver.get_nanbox_f64());
-    let closure = closure_from(f64::from_bits(rebound));
+    let closure = closure_from(f64::from_bits(setter_bits));
     if closure.is_null() {
         return false;
     }

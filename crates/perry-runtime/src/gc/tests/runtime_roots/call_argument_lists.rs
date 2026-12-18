@@ -1,8 +1,8 @@
 //! Argument lists a runtime dispatcher holds across an allocation.
 //!
 //! `Reflect.apply` and the rest/`arguments` bundler both read a call's
-//! arguments into Rust locals and then allocate — a rebound closure, an index
-//! key, the `arguments` array — before the callee ever sees them. A local is
+//! arguments into Rust locals and then allocate — an index key, the
+//! `arguments` array — before the callee ever sees them. A local is
 //! not a GC root, so a moving collection in that window leaves the callee with
 //! from-space addresses while the values themselves live on somewhere else.
 //!
@@ -27,20 +27,6 @@ fn record(values: &[u64]) {
 
 fn seen() -> Vec<u64> {
     SEEN.with(|seen| std::mem::take(&mut *seen.borrow_mut()))
-}
-
-extern "C" fn record_this_and_six_args(
-    _closure: *const crate::closure::ClosureHeader,
-    this: crate::closure::JsThis,
-    a0: f64,
-    a1: f64,
-    _a2: f64,
-    _a3: f64,
-    _a4: f64,
-    a5: f64,
-) -> f64 {
-    record(&[this.bits(), a0.to_bits(), a1.to_bits(), a5.to_bits()]);
-    0.0
 }
 
 extern "C" fn record_two_args(
@@ -123,90 +109,6 @@ pub(super) fn tenured_closure(
         "premise: the callee must be out of the nursery so only the arguments move"
     );
     tenured
-}
-
-fn array_value(values: &[f64]) -> f64 {
-    let mut arr = crate::array::js_array_alloc(values.len() as u32);
-    for value in values {
-        arr = crate::array::js_array_push_f64(arr, *value);
-    }
-    f64::from_bits(ptr_bits(arr as usize))
-}
-
-fn array_element(value: f64, index: u32) -> u64 {
-    let arr = (value.to_bits() & POINTER_MASK) as *const crate::array::ArrayHeader;
-    crate::array::js_array_get(arr, index).bits()
-}
-
-/// #10532 review finding: `Reflect.apply` held the callee, the receiver and
-/// every argument in plain Rust locals while `rebind_explicit_this` allocated a
-/// rebound closure. A collection there left the callee reading from-space
-/// addresses for all three.
-#[test]
-fn reflect_apply_roots_receiver_and_arguments_across_the_rebind_allocation() {
-    let _guard = CopyingNurseryTestGuard::new(0);
-    let _triggers = GcTriggerThresholdTestGuard::suppress_automatic_triggers();
-    let _evacuate = crate::gc::knob_overrides::ForcedEvacuationTestGuard::on();
-    register_runtime_handle_root_scanner_for_tests();
-
-    // A concise/object-literal method — a non-arrow closure with a reserved
-    // `this` capture — is the shape whose rebind CLONES, and that clone is the
-    // allocation this test collects inside.
-    let closure = tenured_closure(
-        crate::fn_info!(record_this_and_six_args, 6),
-        crate::closure::CAPTURES_THIS_FLAG | 1,
-    );
-    let scope = RuntimeHandleScope::new();
-    let callee = scope.root_nanbox_f64(f64::from_bits(ptr_bits(closure as usize)));
-    let receiver = scope.root_nanbox_f64(f64::from_bits(ptr_bits(crate::object::js_object_alloc(
-        0, 0,
-    ) as usize)));
-    let receiver_original = (receiver.get_nanbox_f64().to_bits() & POINTER_MASK) as usize;
-    let list = scope.root_nanbox_f64(array_value(&[
-        test_string_value(b"first"),
-        test_string_value(b"second"),
-        2.0,
-        3.0,
-        4.0,
-        test_string_value(b"sixth"),
-    ]));
-    let first_original = (array_element(list.get_nanbox_f64(), 0) & POINTER_MASK) as usize;
-
-    crate::gc::arm_collection_point("explicit_this.coerced");
-    let before = crate::gc::copying_minor_cycles();
-    crate::proxy::js_reflect_apply(
-        callee.get_nanbox_f64(),
-        receiver.get_nanbox_f64(),
-        list.get_nanbox_f64(),
-    );
-
-    assert!(
-        crate::gc::copying_minor_cycles() > before,
-        "premise: the armed collection point ran a copying minor"
-    );
-    let receiver_now = receiver.get_nanbox_f64();
-    let list_now = list.get_nanbox_f64();
-    assert_ne!(
-        (receiver_now.to_bits() & POINTER_MASK) as usize,
-        receiver_original,
-        "premise: the receiver moved"
-    );
-    assert_ne!(
-        (array_element(list_now, 0) & POINTER_MASK) as usize,
-        first_original,
-        "premise: the first argument moved"
-    );
-    assert_eq!(
-        seen(),
-        vec![
-            receiver_now.to_bits(),
-            array_element(list_now, 0),
-            array_element(list_now, 1),
-            array_element(list_now, 5),
-        ],
-        "Reflect.apply must hand the callee the post-collection receiver and \
-         arguments, not the addresses they had before the rebind allocated"
-    );
 }
 
 /// #10532 review finding: `CreateListFromArrayLike`'s array-like path allocated

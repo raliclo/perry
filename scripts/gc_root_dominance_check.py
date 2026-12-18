@@ -558,10 +558,9 @@ NONCOLLECTING = {
     # out reported the whole argument list of every 1-arg dynamic call as
     # stale (372 of the 729 fatal sinks) with `MOVING: no`.
     #
-    # `js_closure_unbox_callee_checked_rebind` is deliberately NOT here: it
-    # calls `clone_closure_rebind_this`, which allocates a replacement closure
-    # (closure/dynamic_props.rs:1040) when the callee captures `this`. That one
-    # IS a collection point, and #7154's fix re-reads the arguments below it.
+    # `js_closure_unbox_callee_checked_rebind` is NOT here: the member-call
+    # lowering roots across it as a collection point (#7154) and re-reads the
+    # arguments below it.
     "js_closure_unbox_callee_checked",
     # `js_gc_note_slot_layout` (gc/layout.rs:814) and its `_aware` sibling
     # (:833). `_aware` is the same body behind an early return taken when

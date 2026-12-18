@@ -747,9 +747,9 @@ def _self_test(root: Path) -> int:
             "re-point it at another live one rather than dropping the case" % inline
         )
 
-    aliased = "crates/perry-runtime/src/gc/tests/rooted_array_accessors.rs"
-    owner = "crates/perry-runtime/src/gc/tests/rooted_define_property.rs"
-    declaration = '#[path = "rooted_array_accessors.rs"]\nmod array_rebind;'
+    aliased = "crates/perry-runtime/src/array/tests_strict_dense.rs"
+    owner = "crates/perry-runtime/src/array/tests.rs"
+    declaration = '#[path = "tests_strict_dense.rs"]\nmod strict_dense;'
     check("sibling path-attributed module is live",
           _rust_module_is_declared(Tree(root), aliased))
     check("removing its actual declaration makes the alias dark",

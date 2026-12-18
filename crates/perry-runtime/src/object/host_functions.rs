@@ -79,7 +79,9 @@ fn prepare_this(target: f64, receiver: f64, rebind: bool) -> super::host_objects
             );
         }
         if rebind {
-            crate::closure::rebind_explicit_this(target.get_nanbox_f64(), receiver.get_nanbox_f64())
+            // No closure keeps a call-time receiver in a capture (#12209): the
+            // host passes the receiver to the call, and the callee is as given.
+            target.get_nanbox_f64()
         } else {
             crate::closure::coerce_call_this(target.get_nanbox_f64(), receiver.get_nanbox_f64())
         }

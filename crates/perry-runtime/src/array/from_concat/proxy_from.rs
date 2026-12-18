@@ -11,14 +11,8 @@ fn invoke(
     method: &RuntimeHandle<'_>,
     receiver: &RuntimeHandle<'_>,
 ) -> Result<f64, crate::exception::Caught> {
-    let scope = RuntimeHandleScope::new();
-    let rebound = crate::closure::clone_closure_rebind_this(
-        method.get_nanbox_f64().to_bits(),
-        receiver.get_nanbox_f64(),
-    );
-    let rebound = scope.root_nanbox_f64(f64::from_bits(rebound));
     crate::collection_iter::call_with_this_capturing_throw(
-        rebound.get_nanbox_f64(),
+        method.get_nanbox_f64(),
         receiver.get_nanbox_f64(),
         &[],
     )

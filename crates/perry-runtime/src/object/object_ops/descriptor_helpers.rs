@@ -163,8 +163,8 @@ pub(crate) const DESC_CONFIGURABLE: usize = 5;
 ///
 /// #7963: the view is built ONCE near the top of `js_object_define_property`
 /// and then read at a dozen points spread across the rest of that function —
-/// past `ensure_key_in_keys_array`, `clone_closure_rebind_this`,
-/// `define_property_force_store_value` and the own-key probes, every one of
+/// past `ensure_key_in_keys_array`, `define_property_force_store_value` and
+/// the own-key probes, every one of
 /// which can allocate and therefore evacuate. Six raw `JSValue`s in a Rust
 /// struct are neither shadow slots nor temp roots nor reachable from any
 /// registered scanner, so an evacuating minor could neither keep those values
@@ -848,9 +848,8 @@ pub(crate) unsafe fn nonconfigurable_redefine_allowed(
     }
 
     if let Some(acc) = cur_accessor {
-        // Both accessor: `get`/`set` may not change. The stored closures are
-        // clones rebound to the receiver (`clone_closure_rebind_this`) but keep
-        // the original body, so compare by underlying code address.
+        // Both accessor: `get`/`set` may not change, compared by the
+        // closures' code address.
         let closure_func_ptr = |bits: u64| -> usize {
             let p = (bits & crate::value::POINTER_MASK) as usize;
             if p >= 0x1000 && crate::closure::is_closure_ptr(p) {

@@ -27,10 +27,9 @@ use super::{call_void_with_roots, call_with_roots, read_slot, Arg, Repr, RootedS
 // it:
 //
 //   * `lower_dynamic_closure_call` consumes the group in TWO instructions with
-//     an allocating step between them. The receiver and callee feed
-//     `js_closure_unbox_callee_checked_rebind`, which CLONES a `this`-capturing
-//     closure and therefore allocates; the arguments feed `js_closure_callN`
-//     BELOW it. One re-read point can serve one of those two and must strand
+//     a collection point between them. The receiver and callee feed
+//     `js_closure_unbox_callee_checked_rebind`; the arguments feed
+//     `js_closure_callN` BELOW it. One re-read point can serve one of those two and must strand
 //     the other (#7154's own reasoning, `RootedOperands::reread_one`).
 //   * `lower_rest_call_args_rooted` re-reads element `i` between the pushes
 //     that materialise the rest array — `js_array_alloc` plus one
