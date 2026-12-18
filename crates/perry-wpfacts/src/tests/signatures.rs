@@ -263,7 +263,10 @@ fn t1_a_slot_whose_zero_sign_no_use_observes_keeps_i32() {
     ] {
         let s = negative_zero_slot(body, None);
         assert_eq!(s.params, vec![I32], "{body}: {s:?}");
-        assert!(s.ranges[0].is_some_and(|(lo, hi)| lo < 0 && hi == 0), "{body}: {s:?}");
+        assert!(
+            s.ranges[0].is_some_and(|(lo, hi)| lo < 0 && hi == 0),
+            "{body}: {s:?}"
+        );
     }
     // Observed: `x * 0.5` is returned, `Object.is` reads it.
     let s = negative_zero_slot("return x * 0.5;", None);

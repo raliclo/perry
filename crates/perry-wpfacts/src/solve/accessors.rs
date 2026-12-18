@@ -81,7 +81,9 @@ impl Model {
                 !r.is_empty()
                     && (star
                         || r.contains(&a)
-                        || num && r.iter().any(|&k| crate::solve::numeric_key(&self.atoms[k as usize])))
+                        || num
+                            && r.iter()
+                                .any(|&k| crate::solve::numeric_key(&self.atoms[k as usize])))
             })
             .collect();
         for &tm in &hit {

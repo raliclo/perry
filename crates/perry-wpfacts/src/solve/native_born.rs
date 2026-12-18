@@ -326,7 +326,9 @@ impl Model {
             }
             _ => {
                 let kind = c.kind_name();
-                self.add_top(n, |_| format!("a native-born value under rule `{kind}`: no model"));
+                self.add_top(n, |_| {
+                    format!("a native-born value under rule `{kind}`: no model")
+                });
             }
         }
     }
@@ -359,7 +361,9 @@ impl Model {
                     self.top_pred.entry(n as NodeId).or_insert((NO_NODE, r));
                 }
                 if let Some(d) = &mut self.diagnostic {
-                    d.seeds.entry(n as NodeId).or_insert_with(|| ORIGIN.to_string());
+                    d.seeds
+                        .entry(n as NodeId)
+                        .or_insert_with(|| ORIGIN.to_string());
                 }
             }
         }

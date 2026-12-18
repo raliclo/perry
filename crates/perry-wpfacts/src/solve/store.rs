@@ -313,7 +313,12 @@ impl Model {
     /// one the for-in yields for the object deleted from: `Cons::DeleteEnum`
     /// on `o` decides per object.
     pub(super) fn delete_keyed(&mut self, n: NodeId, o: NodeId, reason: u32, enum_subject: bool) {
-        if let Some(a) = self.key_nodes.get(&n).copied().or_else(|| self.num_literal_name(n)) {
+        if let Some(a) = self
+            .key_nodes
+            .get(&n)
+            .copied()
+            .or_else(|| self.num_literal_name(n))
+        {
             if self.delete_keyed.insert((n, o, a)) {
                 self.cons(o, Cons::DeleteKey { key: a, reason });
             }
@@ -1681,8 +1686,8 @@ impl Model {
                     // only if its key is not a number-only key.
                     let bit = if num_only { bit } else { bit | 8 };
                     let flags = self.any_writer_objs.entry((tm, site)).or_default();
-                    let refuses = (*flags & 8 == 0 && !num_only)
-                        || (*flags == 0 && self.mapkeys_sabotage);
+                    let refuses =
+                        (*flags & 8 == 0 && !num_only) || (*flags == 0 && self.mapkeys_sabotage);
                     *flags |= bit;
                     let birth = self.stores[site as usize].birth;
                     let w = self.any_writers.entry(tm).or_default();

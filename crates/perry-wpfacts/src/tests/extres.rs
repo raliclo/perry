@@ -359,7 +359,10 @@ if (v.foo === k) tq(1);
         assert!(r.runs(f), "{f} may run");
     }
     let (top, nv, prim) = r.param("tr");
-    assert!(nv && prim != 0, "a key read gives the native value and the primitives");
+    assert!(
+        nv && prim != 0,
+        "a key read gives the native value and the primitives"
+    );
     assert!(!top, "and not the unknown value");
     assert!(!r.flag);
 }
@@ -382,7 +385,6 @@ if (v === k) te(1); else tn(1);
     assert!(r.runs("te") && r.runs("tn"));
 }
 
-
 /// ECMA-262 10.1.9.2 OrdinarySet: a store into a native-born value runs
 /// the setter the value inherits (the program put it on
 /// `%Object.prototype%`), with the stored value as its argument.
@@ -397,7 +399,10 @@ v.zz = new K();
 "#,
         None,
     );
-    assert!(r.runs("hit"), "the inherited setter runs with the stored value");
+    assert!(
+        r.runs("hit"),
+        "the inherited setter runs with the stored value"
+    );
     assert!(!r.flag);
 }
 
@@ -433,7 +438,10 @@ main();
         None,
     );
     let (top, nv, prim) = r.param("seen");
-    assert!(nv && prim != 0 && !top, "native-born and primitives, not the unknown value");
+    assert!(
+        nv && prim != 0 && !top,
+        "native-born and primitives, not the unknown value"
+    );
     assert!(!r.flag);
 }
 
@@ -483,7 +491,14 @@ seen(nx_v(1));
 #[test]
 fn a_native_value_inherits_from_every_prototype_an_allowed_entry_gives() {
     let protos = perry_api_manifest::handed_prototypes();
-    for expected in ["Object", "Array", "Error", "TypeError", "RangeError", "Promise"] {
+    for expected in [
+        "Object",
+        "Array",
+        "Error",
+        "TypeError",
+        "RangeError",
+        "Promise",
+    ] {
         assert!(protos.contains(&expected), "{expected}");
     }
     for proto in protos {
@@ -518,7 +533,10 @@ fn a_native_value_inherits_from_every_prototype_an_allowed_entry_gives() {
                 (top, nv)
             };
             let (top, nv) = this_of(read);
-            assert!(top || nv, "{proto}: `{read}` runs the member with the value as this");
+            assert!(
+                top || nv,
+                "{proto}: `{read}` runs the member with the value as this"
+            );
             let (_, nv) = this_of("");
             assert!(!nv, "{proto}: without `{read}` no native value is its this");
         }
@@ -561,7 +579,10 @@ mul(v * 2);
     let (top, nv, p) = r.param("cat");
     assert!(!top && !nv && p == prim::STR, "{p:#x}");
     let (top, nv, p) = r.param("mul");
-    assert!(!top && !nv && p & prim::NUM != 0 && p & prim::STR == 0, "{p:#x}");
+    assert!(
+        !top && !nv && p & prim::NUM != 0 && p & prim::STR == 0,
+        "{p:#x}"
+    );
     assert!(!r.flag);
 }
 
@@ -587,7 +608,10 @@ if (o.flag) { lit(o); }
     let (top, nv, _) = r.param("no");
     assert!(!top && nv, "the value passes the negation");
     let (top, nv, _) = r.param("lit");
-    assert!(!top && nv, "the native value passes beside a program object");
+    assert!(
+        !top && nv,
+        "the native value passes beside a program object"
+    );
     assert!(
         !r.params.iter().any(|p| p.0 == "lit" && p.5),
         "the object whose field is false does not pass"
