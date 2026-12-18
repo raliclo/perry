@@ -245,7 +245,7 @@ impl WasmModuleEmitter {
                 self.collect_strings_in_expr(value);
                 self.collect_strings_in_expr(body);
             }
-            Expr::String(s) => {
+            Expr::String(s) | Expr::BigInt(s) => {
                 self.intern_string(s);
             }
             Expr::WellKnownSymbol(name) => {
