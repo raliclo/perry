@@ -1,0 +1,1 @@
+`fs.readdir`, `fs.readdirSync` and `fs.promises.readdir` with `{ withFileTypes: true, encoding: "buffer" }` give each `Dirent` a `name` that is a `Buffer` of the entry's exact bytes, as Node does, including with `recursive: true`. The name was a string, which on Linux could not hold a file name that is not UTF-8.
