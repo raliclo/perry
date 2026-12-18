@@ -995,6 +995,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/gc_evacuation_liveness_assert.py --self-test
 
+      - name: Native runtime ABI consistency
+        if: ${{ !cancelled() }}
+        run: |
+          python3 scripts/runtime_abi_check.py --self-test
+          python3 scripts/runtime_abi_check.py --check-native
+
       # The wasm32 ABI table (crates/perry-codegen/src/wasm32/runtime_abi.tsv) is
       # derived from the runtime's extern signatures. Checked only in the
       # path-filtered, non-required wasi-check workflow, it went stale four times on

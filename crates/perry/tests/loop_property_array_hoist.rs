@@ -11,6 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 fn perry_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_perry"))
 }
@@ -26,7 +29,8 @@ fn compile(dir: &Path, source: &str, hoist: bool) -> PathBuf {
         .arg(&entry)
         .arg("-o")
         .arg(&output)
-        .env("PERRY_NO_CACHE", "1");
+        .env("PERRY_NO_CACHE", "1")
+        .envs(gc_verify::COMPILE_ENV);
     if !hoist {
         cmd.env("PERRY_LOOP_PROPERTY_HOIST", "0");
     }
@@ -45,8 +49,7 @@ fn run(bin: &Path, dir: &Path) -> Output {
         .current_dir(dir)
         // The hoisted value is an ordinary local, so it is GC-tracked like any
         // other binding; forcing evacuation proves that rather than assuming it.
-        .env("PERRY_GC_FORCE_EVACUATE", "1")
-        .env("PERRY_GC_VERIFY_EVACUATION", "1")
+        .envs(gc_verify::Verify::Forced.run_env())
         .output()
         .expect("run compiled binary")
 }
@@ -60,6 +63,7 @@ fn stdout_of(bin: &Path, dir: &Path) -> String {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+    gc_verify::assert_output_verified_if_collected(&out, "forced evacuation");
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 

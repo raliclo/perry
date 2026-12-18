@@ -8,6 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Once;
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 /// Keep the forced-moving arm independent of ambient developer/CI settings.
 /// Some inputs affect code generation, so normalize the runtime build,
 /// fixture compile, and child process alike.
@@ -94,9 +97,7 @@ fn run_fixture(binary: &Path, force_evacuation: bool) -> Output {
     let mut command = Command::new(binary);
     remove_gc_env_overrides(&mut command);
     if force_evacuation {
-        command
-            .env("PERRY_GC_FORCE_EVACUATE", "1")
-            .env("PERRY_GC_VERIFY_EVACUATION", "1");
+        command.envs(gc_verify::Verify::Forced.run_env());
     }
     command.output().expect("run method-literal fixture")
 }
@@ -160,6 +161,7 @@ console.log(
         .arg("--no-auto-optimize")
         .env("PERRY_RUNTIME_DIR", runtime_dir());
     remove_gc_env_overrides(&mut compile_command);
+    compile_command.envs(gc_verify::COMPILE_ENV);
     let compile = compile_command
         .output()
         .expect("compile method-literal fixture");
@@ -182,5 +184,8 @@ console.log(
             String::from_utf8_lossy(&run.stdout),
             "ab:first,captured,dynamicThis,last:12:6:captured:dynamicThis:11:9:11:1:3\n"
         );
+        if force_evacuation {
+            gc_verify::assert_output_verified_if_collected(&run, "forced evacuation");
+        }
     }
 }
