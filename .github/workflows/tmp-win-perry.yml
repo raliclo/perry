@@ -32,6 +32,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          source scripts/release_rustflags.sh
+          release_flags "$TARGET"
+          # Vendored OpenSSL's Configure needs Locale::Maketext::Simple, which
+          # Git Bash's perl lacks; take the first Windows perl that loads it,
+          # as release-packages.yml does.
+          # 內建的 OpenSSL Configure 需要 Locale::Maketext::Simple,Git Bash 的
+          # perl 沒有;改用第一個能載入它的 Windows perl,與 release-packages.yml 相同。
+          OPENSSL_SRC_PERL=
+          while IFS= read -r perl_exe; do
+            perl_exe=${perl_exe%$'\r'}
+            [ -n "$perl_exe" ] || continue
+            if "$(cygpath -u "$perl_exe")" -MLocale::Maketext::Simple -e1 2>/dev/null; then
+              OPENSSL_SRC_PERL=$perl_exe
+              break
+            fi
+          done < <(where.exe perl 2>/dev/null; echo 'C:\Strawberry\perl\bin\perl.exe')
+          [ -n "$OPENSSL_SRC_PERL" ] || { echo "::error::no Windows perl with Locale::Maketext::Simple"; exit 1; }
+          export OPENSSL_SRC_PERL
+          echo "OPENSSL_SRC_PERL=$OPENSSL_SRC_PERL"
           ext_args=""
           while IFS= read -r name; do ext_args="$ext_args -p $name"; done < <(./scripts/release_ext_packages.sh)
           core_args="-p perry -p perry-runtime-static -p perry-stdlib-static"
