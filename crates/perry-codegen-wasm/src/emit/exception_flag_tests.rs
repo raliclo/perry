@@ -354,7 +354,7 @@ fn build_runtime_harness(
     } else {
         format!("const __asyncFuncImpls = {{\n{}\n}};\n", output.async_js)
     };
-    let runtime = crate::WASM_RUNTIME_JS;
+    let runtime: &str = &crate::WASM_RUNTIME_JS;
     let script = format!(
         r#"
 globalThis.window = globalThis;
