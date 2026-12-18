@@ -66,16 +66,6 @@ impl IdTable {
         self.len -= 1;
     }
 
-    /// Removes each entry `keep` refuses.
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(u32, f64) -> bool) {
-        for index in 0..self.slots.len() {
-            let (id, value) = (index as u32 + 1, self.slots[index]);
-            if value.to_bits() != FREE && !keep(id, value) {
-                self.free_slot(id);
-            }
-        }
-    }
-
     pub(super) fn iter(&self) -> impl Iterator<Item = (u32, f64)> + '_ {
         (1..)
             .zip(self.slots.iter().copied())
@@ -120,7 +110,7 @@ mod tests {
         assert_eq!(table.insert(50.0, 3), Some(2));
         assert_eq!(table.get(2), Some(50.0));
 
-        table.retain(|id, _| id != 1);
+        table.remove(1);
         assert_eq!((table.get(1), table.len()), (None, 2));
         assert_eq!(table.insert(60.0, 3), Some(1));
     }
