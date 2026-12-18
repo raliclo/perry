@@ -228,9 +228,7 @@ impl WasmModuleEmitter {
             ctx.static_this_local = Some(local);
         }
 
-        for stmt in &hir_func.body {
-            ctx.emit_stmt(&mut func, stmt, wasm_returns_i64);
-        }
+        ctx.emit_stmts(&mut func, &hir_func.body, wasm_returns_i64);
 
         // If the Wasm signature includes an i64 result, fallthrough must leave one value on stack.
         if wasm_returns_i64 {
@@ -314,9 +312,7 @@ impl WasmModuleEmitter {
         }
         let _has_ret = body.iter().any(has_return);
 
-        for stmt in body {
-            ctx.emit_stmt(&mut func, stmt, true); // closures always "return"
-        }
+        ctx.emit_stmts(&mut func, body, true); // closures always "return"
 
         // Default return undefined
         func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
@@ -520,9 +516,7 @@ impl WasmModuleEmitter {
         ctx.this_local = Some(0);
         ctx.emit_box_params(&mut func, &method.params);
 
-        for stmt in &method.body {
-            ctx.emit_stmt(&mut func, stmt, true); // methods always return f64
-        }
+        ctx.emit_stmts(&mut func, &method.body, true); // methods always return f64
 
         // Always push default return (method type is always -> f64)
         func.instruction(&Instruction::I64Const(TAG_UNDEFINED as i64));
