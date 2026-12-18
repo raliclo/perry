@@ -88,6 +88,16 @@ pub(super) fn build_imported_class_stubs(
             }
         }
 
+        // A module importing itself (`import * as self from "./self"`) names
+        // one of its own classes: the local class is that class, so a stub
+        // would mint a second keys global for the same class id.
+        if ic.source_prefix == super::helpers::sanitize(&hir.name)
+            && hir.classes.iter().any(|c| Some(c.id) == ic.source_class_id)
+        {
+            class_ids.entry(effective_name).or_insert(class_id);
+            continue;
+        }
+
         // Skip if already defined locally (local definition takes precedence).
         if class_table.contains_key(&effective_name) {
             // Issue #26 / #321: a locally-shadowed import is still needed for
