@@ -1,0 +1,1 @@
+The int32 shadow slot a `const` bitwise operand reads is seeded with `0` (`ToInt32(undefined)`) at function entry, as its number twin is seeded with NaN, so no path can read an uninitialized `i32` from it (#17232).

@@ -3493,6 +3493,8 @@ mod await_site;
 pub(crate) mod booleans;
 #[cfg(test)]
 mod const_read_binding_tests;
+#[cfg(test)]
+mod int32_shadow_seed_tests;
 pub(crate) mod heal_holder;
 pub(crate) mod held_len;
 #[cfg(test)]

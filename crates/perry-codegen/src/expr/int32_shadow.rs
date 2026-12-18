@@ -125,6 +125,9 @@ pub(crate) fn materialize(ctx: &mut FnCtx<'_>, id: u32) -> Result<()> {
         Some(slot) => slot.clone(),
         None => {
             let slot = ctx.func.alloca_entry(I32);
+            // A `switch` case can jump past the binding to a later read:
+            // seed `ToInt32(undefined)`, as `number_shadow` seeds NaN.
+            ctx.func.entry_allocas_push_store(I32, "0", &slot);
             ctx.int32_shadows.insert(id, slot.clone());
             slot
         }
