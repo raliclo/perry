@@ -770,10 +770,11 @@ pub(crate) fn ee_store_on() -> bool {
     *ON.get_or_init(|| std::env::var("PERRY_FACTS_EESTORE").as_deref() != Ok("0"))
 }
 
-/// The tokens internal field `[[name]]` of `t` holds (none: no such field).
-pub(super) fn internal_toks(m: &Model, t: Tok, name: &str) -> Vec<Tok> {
+/// The tokens internal field `field` (spelled `[[Name]]`) of `t` holds
+/// (none: no such field). `ee_store` asks on every store.
+pub(super) fn internal_toks(m: &Model, t: Tok, field: &str) -> Vec<Tok> {
     let mut v = Vec::new();
-    if let Some(&a) = m.internal_atoms.get(&format!("[[{name}]]")) {
+    if let Some(&a) = m.internal_atoms.get(field) {
         if let Some(&n) = m.fields.get(&(t, a)) {
             m.nodes[n as usize].pts.sorted_into(&mut v);
         }
@@ -790,7 +791,7 @@ pub(super) fn internal_toks(m: &Model, t: Tok, name: &str) -> Vec<Tok> {
 /// by key and routes the program's writes into them (`ee_wire_map`,
 /// `ee_store`). A pair made after cells or stores exist wires them too.
 pub(crate) fn ee_events_birth(m: &mut Model, call: CallId, owner: Tok, map: Tok) {
-    let owners = internal_toks(m, map, "EventsOwner");
+    let owners = internal_toks(m, map, "[[EventsOwner]]");
     if owners.contains(&owner) {
         return;
     }
@@ -800,7 +801,7 @@ pub(crate) fn ee_events_birth(m: &mut Model, call: CallId, owner: Tok, map: Tok)
     let a = effects::internal_atom(m, "EventsMap");
     let n = m.field_r(owner, a);
     m.add_tok(n, map);
-    let arr = match internal_toks(m, map, "EventsList").first() {
+    let arr = match internal_toks(m, map, "[[EventsList]]").first() {
         Some(&arr) => arr,
         None => {
             let arr = site_tmpl_born(m, call, "EventListenerList", true, false);
@@ -859,7 +860,7 @@ pub(super) fn ee_wire(m: &mut Model, owner: Tok, key: Option<Atom>, cell: NodeId
     if !ee_store_on() {
         return;
     }
-    for map in internal_toks(m, owner, "EventsMap") {
+    for map in internal_toks(m, owner, "[[EventsMap]]") {
         ee_wire_map(m, owner, map, key, cell);
     }
 }
@@ -880,7 +881,7 @@ pub(super) fn ee_wire_map(m: &mut Model, owner: Tok, map: Tok, key: Option<Atom>
         None => m.field_any(map),
     };
     m.edge(cell, f);
-    for arr in internal_toks(m, map, "EventsList") {
+    for arr in internal_toks(m, map, "[[EventsList]]") {
         m.add_tok(f, arr);
         let ea = m.field_any(arr);
         m.edge(cell, ea);
@@ -943,7 +944,7 @@ pub(crate) fn ee_store(m: &mut Model, t: Tok, key: Key, src: NodeId, site: SiteI
             m.cons(n, Cons::TopSink { reason });
         }
     }
-    let owners = internal_toks(m, t, "EventsOwner");
+    let owners = internal_toks(m, t, "[[EventsOwner]]");
     if !owners.is_empty() {
         let event = match key {
             Key::Named(a) => Some(a),
@@ -972,7 +973,7 @@ pub(crate) fn ee_store(m: &mut Model, t: Tok, key: Key, src: NodeId, site: SiteI
         }
         return;
     }
-    let owners = internal_toks(m, t, "EventsListOwner");
+    let owners = internal_toks(m, t, "[[EventsListOwner]]");
     if owners.is_empty() {
         return;
     }
