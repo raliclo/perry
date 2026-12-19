@@ -1,0 +1,1 @@
+The runtime's execution-prefix image and snapshot census name the ELF linker symbols they read (`__data_start`, `_end`, `__executable_start`) as weak references. A runtime linked as a shared object defines none of them, so `dlopen` of it failed with `undefined symbol: __data_start`; executables see the same addresses as before.
