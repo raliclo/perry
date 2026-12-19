@@ -217,6 +217,18 @@ git -C "$repo_root" worktree add --detach "$runtime_source" HEAD >/dev/null
 worktree_added=true
 runtime_manifest="$runtime_source/crates/perry-runtime/Cargo.toml"
 perl -0pi -e 's/crate-type = \["rlib"\]/crate-type = ["rlib", "dylib"]/ or die "runtime crate-type marker missing\n"' "$runtime_manifest"
+if [[ "$host_os" == Linux ]]; then
+    # The host dlopens this image. mimalloc's C thread-locals default to
+    # initial-exec, which marks the whole image static-TLS, and glibc then
+    # refuses the load ("cannot allocate memory in static TLS block") because
+    # the runtime's thread-locals exceed the surplus reserved for dlopen. The
+    # Android runtime selects local-dynamic mimalloc TLS for the same reason.
+    cat >>"$runtime_manifest" <<'EOF'
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libmimalloc-sys = { version = "0.1", features = ["extended", "local_dynamic_tls"], optional = true }
+EOF
+fi
 
 # Build the runtime dylib and the stdlib/HTTP provider from one resolved Cargo
 # graph. Rust's internal symbols include a crate disambiguator, so independently
