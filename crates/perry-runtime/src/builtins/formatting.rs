@@ -1162,13 +1162,17 @@ unsafe fn run_inspect_custom_hook(
     let obj_ptr = crate::value::js_nanbox_get_pointer(obj.get_nanbox_f64());
     let this_value = this_value.map(|_| receiver.get_nanbox_f64());
     let ret = match hook {
-        InspectCustomHook::Own(_) => crate::closure::js_closure_call3(
-            closure.map_or(std::ptr::null(), |c| c.get_raw_const_ptr()),
-            crate::codegen_abi::JsThis::from_f64(receiver.get_nanbox_f64()),
-            remaining,
-            options_arg,
-            undef_arg,
-        ),
+        InspectCustomHook::Own(_) => closure
+            .expect("an own hook is rooted above")
+            .with_const_ptr(|hook| {
+                crate::closure::js_closure_call3(
+                    hook,
+                    crate::codegen_abi::JsThis::from_f64(receiver.get_nanbox_f64()),
+                    remaining,
+                    options_arg,
+                    undef_arg,
+                )
+            }),
         InspectCustomHook::Method {
             func_ptr,
             param_count,
