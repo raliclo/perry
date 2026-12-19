@@ -122,3 +122,29 @@ fn decode_past_the_string_limit_is_a_plain_error() {
     }
     assert_eq!(crate::exception::js_has_exception(), 0);
 }
+
+#[test]
+fn array_buffer_transfer_of_a_detached_buffer_is_a_type_error() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    crate::gc::register_runtime_handle_root_scanner_for_tests();
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let source = scope.root_raw_mut_ptr(super::js_array_buffer_new(8));
+    let addr = source.get_raw_mut_ptr::<super::BufferHeader>() as usize;
+    super::detach_array_buffer(addr);
+    for (preserve, method) in [(true, "transfer"), (false, "transferToFixedLength")] {
+        let caught = crate::exception::catch_thrown(|| {
+            super::detach::array_buffer_transfer(addr, &[], preserve)
+        })
+        .expect_err("transfer of a detached buffer throws");
+        let err = crate::value::js_nanbox_get_pointer(caught.value()) as *const ErrorHeader;
+        unsafe {
+            assert!(crate::error::ptr_is_native_error(err as usize));
+            assert_eq!((*err).error_kind, ERROR_KIND_TYPE_ERROR);
+            assert_eq!(
+                text((*err).message),
+                format!("Cannot perform ArrayBuffer.prototype.{method} on a detached ArrayBuffer")
+            );
+        }
+    }
+    assert_eq!(crate::exception::js_has_exception(), 0);
+}

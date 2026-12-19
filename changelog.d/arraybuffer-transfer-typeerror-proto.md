@@ -1,0 +1,1 @@
+`ArrayBuffer.prototype.transfer` and `transferToFixedLength` throw real `TypeError`s: the error for a detached (or detach-keyed) buffer was an `Error` named `TypeError`, so `e instanceof TypeError` was `false`. `transferToFixedLength` on a detached buffer names itself in the message, as in Node.
