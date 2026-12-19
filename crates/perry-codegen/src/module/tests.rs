@@ -321,6 +321,64 @@ fn split_modules_do_not_export_colliding_string_constants() {
 }
 
 #[test]
+fn split_modules_do_not_export_colliding_class_first_evaluation_words() {
+    // Two bundler chunks each declare a class the minifier named `t`, in a
+    // position that may evaluate more than once, so each module defines a
+    // first-evaluation word for template `t`. Splitting gives that private
+    // word one strong owner on ELF (`make_unique_owner_global`); named only
+    // by the template, both modules exported `perry_class_first_eval.t` and
+    // GNU ld refused the link with `multiple definition`. On Mach-O the
+    // replicated `linkonce_odr` copies would instead fold into ONE word, so
+    // one module's class would read the other's first evaluation.
+    fn split_module(prefix: &str) -> (String, Vec<String>) {
+        let mut m = LlModule::new("x86_64-unknown-linux-gnu");
+        m.set_symbol_prefix(prefix);
+        let template = "t".to_string();
+        crate::expr::class_first_evaluation::emit_flag_globals(
+            &mut m,
+            prefix,
+            std::iter::once(&template),
+        );
+        let flag = crate::expr::class_first_evaluation::flag_global_name(prefix, &template);
+        // Two functions read the word, so a 2-way split has one owning unit
+        // and one unit that reaches it across the boundary.
+        for fname in ["f", "g"] {
+            let f = m.define_function(format!("perry_fn_{prefix}__{fname}"), I64, vec![]);
+            let e = f.create_block("entry");
+            let seen = e.load(I64, &flag);
+            e.ret(I64, &seen);
+        }
+        let units = m.render_codegen_units(2);
+        assert_eq!(units.len(), 2, "two functions → two units");
+        (flag, units)
+    }
+    let (flag_a, units_a) = split_module("chunk_a_js");
+    let (flag_b, units_b) = split_module("chunk_b_js");
+    assert_eq!(flag_a, "@perry_class_first_eval_chunk_a_js__t");
+    assert_ne!(flag_a, flag_b);
+
+    let mut strong: Vec<String> = units_a
+        .iter()
+        .chain(units_b.iter())
+        .flat_map(|u| strong_global_definitions(u))
+        .collect();
+    for flag in [&flag_a, &flag_b] {
+        assert!(
+            strong.iter().any(|s| s == flag),
+            "subject is live: the owning unit's copy of {flag} is a strong ELF definition"
+        );
+    }
+    let n = strong.len();
+    strong.sort();
+    strong.dedup();
+    assert_eq!(
+        strong.len(),
+        n,
+        "a strong global is defined in two units — GNU ld would reject the link"
+    );
+}
+
+#[test]
 fn string_constants_without_a_prefix_keep_the_bare_name() {
     // Single-module fixtures never set a prefix; their `@.str.N` spelling
     // stays exactly as before so nothing downstream shifts.

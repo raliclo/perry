@@ -86,8 +86,15 @@ pub fn function_wrapper(prefix: &str, name: &str) -> String {
     format!("__perry_wrap_{}", function(prefix, name))
 }
 
-pub fn class_first_evaluation(template: &str) -> String {
-    format!("@perry_class_first_eval.{}", encode_identifier(template))
+/// The first-evaluation word of a class template (with its `@`). The template
+/// name is only module-unique (a minifier reuses `t` in every chunk), and
+/// codegen-unit splitting promotes this private word to a strong symbol, so
+/// the source-module prefix keeps two modules' words apart at link time.
+pub fn class_first_evaluation(prefix: &str, template: &str) -> String {
+    format!(
+        "@perry_class_first_eval_{prefix}__{}",
+        encode_identifier(template)
+    )
 }
 
 pub fn class_keys(prefix: &str, class: &str) -> String {
@@ -173,5 +180,13 @@ mod tests {
             function("m", "f$generic"),
             format!("{}$generic", function("m", "f"))
         );
+    }
+
+    #[test]
+    fn class_first_evaluation_words_are_unique_across_modules() {
+        let a = class_first_evaluation(&module_prefix("chunks/a.js"), "t");
+        let b = class_first_evaluation(&module_prefix("chunks/b.js"), "t");
+        assert_eq!(a, "@perry_class_first_eval_chunks_a_js__t");
+        assert_ne!(a, b);
     }
 }
