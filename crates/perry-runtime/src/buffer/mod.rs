@@ -45,6 +45,8 @@ mod numeric_read;
 mod numeric_write;
 mod own_props;
 pub(crate) mod pool;
+#[cfg(test)]
+mod pool_tests;
 mod query;
 mod resizable;
 /// #10873: resizable ArrayBuffer storage model + view relength.

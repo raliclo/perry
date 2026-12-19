@@ -199,6 +199,10 @@ pub(crate) fn array_buffer_transfer(addr: usize, args: &[f64], preserve_resizabi
     if is_detached_buffer(addr) {
         throw_type_error("Cannot perform ArrayBuffer.prototype.transfer on a detached ArrayBuffer");
     }
+    // A marked buffer (the Buffer pool, `markAsUntransferable`) is not detachable in node.
+    if crate::clone_markers::is_untransferable(crate::value::js_nanbox_pointer(addr as i64)) {
+        throw_type_error("ArrayBuffer is not detachable and could not be cloned.");
+    }
     #[cfg(feature = "native-host-objects")]
     if super::external::has_detach_key(addr) {
         throw_type_error("ArrayBuffer has a detach key and cannot be transferred");

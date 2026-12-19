@@ -58,6 +58,11 @@ pub(crate) fn alloc_view(size: u32, len: u32) -> *mut BufferHeader {
                 let base = (POOL_ALIGNMENT as usize - addr % POOL_ALIGNMENT as usize)
                     % POOL_ALIGNMENT as usize;
                 POOL_BASE.with(|cell| cell.set(base as u32));
+                // node's `createPool()` also runs `markAsUntransferable(allocPool)`:
+                // detaching the shared pool would wipe every Buffer placed in it.
+                crate::clone_markers::mark_untransferable(crate::value::js_nanbox_pointer(
+                    pool as i64,
+                ));
             }
             let start = offset.get();
             let view = super::store::new_view(
