@@ -25,6 +25,7 @@
 typedef void (*void_fn)(void);
 typedef int (*tick_fn)(void);
 typedef size_t (*probe_fn)(void);
+typedef void (*init_layouts_fn)(const void *);
 
 static void *open_image(const char *path, int mode) {
   void *handle = dlopen(path, mode);
@@ -67,6 +68,14 @@ int main(int argc, char **argv) {
     return 1;
   }
 
+  /* A library image exports its layout image, and the runtime must be bound
+     to it before any runtime state exists: plain js_gc_init binds the
+     runtime's own image, and the app's module init then aborts on the
+     mismatch. An image compiled with dynamic layouts exports none. */
+  init_layouts_fn gc_init_with_layouts =
+      (init_layouts_fn)symbol(runtime, "js_gc_init_with_layouts");
+  dlerror();
+  const void *layout_image = dlsym(app, "perry_program_layout_image_v1");
   void_fn module_init = (void_fn)symbol(app, "perry_module_init");
   tick_fn run_microtasks =
       (tick_fn)symbol(runtime, "js_promise_run_microtasks_event_loop");
@@ -78,7 +87,11 @@ int main(int argc, char **argv) {
   void_fn run_stdlib_pump = (void_fn)symbol(runtime, "js_run_stdlib_pump");
   void_fn wait_for_event = (void_fn)symbol(runtime, "js_wait_for_event");
 
-  gc_init();
+  if (layout_image != NULL) {
+    gc_init_with_layouts(layout_image);
+  } else {
+    gc_init();
+  }
   module_init();
   for (;;) {
     run_microtasks();
