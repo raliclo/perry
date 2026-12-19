@@ -3465,9 +3465,9 @@ declare module "perry/ui" {
   /** stdlib */
   export function widgetClearChildren(...args: any[]): any;
   /** stdlib */
-  export function widgetLockPointer(...args: any[]): any;
-  /** stdlib */
   export function widgetElement(...args: any[]): any;
+  /** stdlib */
+  export function widgetLockPointer(...args: any[]): any;
   /** stdlib */
   export function widgetMatchParentHeight(...args: any[]): any;
   /** stdlib */

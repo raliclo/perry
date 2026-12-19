@@ -1272,7 +1272,7 @@ fn spread_through_iterator_method(
     dest: Option<&crate::gc::RuntimeHandle<'_>>,
 ) -> (*mut ArrayHeader, bool) {
     use crate::value::js_nanbox_get_pointer;
-    let scope = crate::gc::RuntimeHandleScope::new();
+    let _scope = crate::gc::RuntimeHandleScope::new();
     if !is_callable_value(method_h.get_nanbox_f64()) {
         throw_iterator_method_not_callable();
     }

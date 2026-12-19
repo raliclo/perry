@@ -2760,8 +2760,8 @@ Total: 2940 entries across 107 modules.
 - `widgetAnimateOpacity` — module
 - `widgetAnimatePosition` — module
 - `widgetClearChildren` — module
-- `widgetLockPointer` — module
 - `widgetElement` — module
+- `widgetLockPointer` — module
 - `widgetMatchParentHeight` — module
 - `widgetMatchParentWidth` — module
 - `widgetOnDrop` — module
