@@ -66,6 +66,8 @@ impl Relocations {
             "perry_typed_parse_keys_",
             "perry_typed_shape_mask_",
             "perry_v8_",
+            "perry_gacc_site_",
+            "perry_wpfacts_cids_",
         ];
         if !FAMILIES.iter().any(|p| name.starts_with(p)) {
             return;
@@ -202,5 +204,33 @@ mod empty_prefix_tests {
             &mut symbols,
         );
         assert_eq!(symbols.get(".str.3").map(String::as_str), Some(".str.11"));
+    }
+}
+
+#[cfg(test)]
+mod site_family_tests {
+    use super::*;
+    /// A worker numbers its sites from 0; the merge moves every site word
+    /// it defines past the module's, or two workers' words collide.
+    #[test]
+    fn global_accessor_and_class_id_site_words_are_relocated() {
+        let r = Relocations::new("m", 100, 0, 0);
+        let mut symbols = HashMap::new();
+        r.add_definition(
+            "@perry_gacc_site_m__3 = private global i64 0, align 8",
+            &mut symbols,
+        );
+        r.add_definition(
+            "@perry_wpfacts_cids_m__4 = private constant [1 x i32] [i32 7], align 4",
+            &mut symbols,
+        );
+        assert_eq!(
+            symbols.get("perry_gacc_site_m__3").map(String::as_str),
+            Some("perry_gacc_site_m__103")
+        );
+        assert_eq!(
+            symbols.get("perry_wpfacts_cids_m__4").map(String::as_str),
+            Some("perry_wpfacts_cids_m__104")
+        );
     }
 }
