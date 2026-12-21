@@ -84,6 +84,15 @@ impl EcSigningKey {
         }
     }
 
+    /// The private scalar as a JWK `d`: big-endian, the curve's field length.
+    pub(crate) fn scalar_bytes(&self) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(match self {
+            EcSigningKey::P256(k) => k.to_bytes().to_vec(),
+            EcSigningKey::P384(k) => k.to_bytes().to_vec(),
+            EcSigningKey::P521(k) => k.to_bytes().to_vec(),
+        })
+    }
+
     pub(crate) fn public_key(&self) -> EcPublicKey {
         match self {
             EcSigningKey::P256(k) => EcPublicKey::P256(k.public_key()),
@@ -152,6 +161,15 @@ impl EcPublicKey {
             EcPublicKey::P521(k) => k.to_public_key_pem(Default::default()),
         };
         pem.ok()
+    }
+
+    /// The JWK `crv` name and the uncompressed SEC1 point `04 || x || y`.
+    pub(crate) fn jwk_point(&self) -> (&'static str, Vec<u8>) {
+        match self {
+            EcPublicKey::P256(k) => ("P-256", k.to_sec1_point(false).as_bytes().to_vec()),
+            EcPublicKey::P384(k) => ("P-384", k.to_sec1_point(false).as_bytes().to_vec()),
+            EcPublicKey::P521(k) => ("P-521", k.to_sec1_point(false).as_bytes().to_vec()),
+        }
     }
 
     fn field_len(&self) -> usize {
@@ -225,12 +243,19 @@ pub(crate) fn ec_curve_asym_type(name: &str) -> Option<u8> {
     }
 }
 
-/// A fresh P-384 or P-521 key pair as `(private PKCS#8 PEM, public SPKI PEM)`.
-/// P-256 keeps its existing generator (it also serves the JWK encodings).
+/// A fresh P-256, P-384 or P-521 key pair as
+/// `(private PKCS#8 PEM, public SPKI PEM)`.
 pub(crate) fn generate_ec_pem_pair(asym_type: u8) -> Option<(String, String)> {
     use p256::pkcs8::EncodePrivateKey;
     let mut rng = rand::rng();
     let (private, public) = match asym_type {
+        ASYM_EC_P256 => {
+            let k = p256::SecretKey::generate_from_rng(&mut rng);
+            (
+                k.to_pkcs8_pem(Default::default()).ok()?.to_string(),
+                k.public_key().to_public_key_pem(Default::default()).ok()?,
+            )
+        }
         ASYM_EC_P384 => {
             let k = p384::SecretKey::generate_from_rng(&mut rng);
             (

@@ -504,52 +504,32 @@ unsafe fn generate_rsa_key_pair(options: f64) -> Result<*mut ObjectHeader, RsaKe
 pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_ec_p256(
     options_bits: f64,
 ) -> *mut ObjectHeader {
-    use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
-
-    // JWK encodings of `secp384r1` / `secp521r1` are still P-256-only.
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let options_handle = scope.root_nanbox_f64(options_bits);
     refuse_unencryptable_keygen(options_handle.get_nanbox_f64());
     let options = || options_handle.get_nanbox_f64().to_bits();
-    let wants_jwk = keygen_encoding_wants_jwk(options(), b"publicKeyEncoding")
-        || keygen_encoding_wants_jwk(options(), b"privateKeyEncoding");
-    let curve = object_field_string(options(), b"namedCurve").and_then(|c| ec_curve_asym_type(&c));
-    let wide_curve = match curve {
-        Some(t @ (ASYM_EC_P384 | ASYM_EC_P521)) if !wants_jwk => Some(t),
-        _ => None,
+    // A curve name Perry does not implement still generates P-256 (#17011).
+    let asym_type = match object_field_string(options(), b"namedCurve")
+        .and_then(|curve| ec_curve_asym_type(&curve))
+    {
+        Some(t @ (ASYM_EC_P384 | ASYM_EC_P521)) => t,
+        _ => ASYM_EC_P256,
     };
-    let (asym_type, p256_key, private_pem, public_pem) = if let Some(asym_type) = wide_curve {
-        let Some((private_pem, public_pem)) = generate_ec_pem_pair(asym_type) else {
-            return js_object_alloc(0, 0);
-        };
-        (asym_type, None, private_pem, public_pem)
-    } else {
-        let private_key = match generate_p256_secret_key() {
-            Some(key) => key,
-            None => return js_object_alloc(0, 0),
-        };
-        let private_pem = private_key
-            .to_pkcs8_pem(Default::default())
-            .map(|pem| pem.to_string())
-            .unwrap_or_default();
-        let public_pem = private_key
-            .public_key()
-            .to_public_key_pem(Default::default())
-            .unwrap_or_default();
-        (ASYM_EC_P256, Some(private_key), private_pem, public_pem)
+    let Some((private_pem, public_pem)) = generate_ec_pem_pair(asym_type) else {
+        return js_object_alloc(0, 0);
     };
-    let jwk_key = |field: &[u8]| {
-        p256_key
-            .as_ref()
-            .filter(|_| keygen_encoding_wants_jwk(options(), field))
-    };
-    let public_as_jwk = jwk_key(b"publicKeyEncoding");
-    let private_as_jwk = jwk_key(b"privateKeyEncoding");
+    let public_as_jwk = keygen_encoding_wants_jwk(options(), b"publicKeyEncoding");
+    let private_as_jwk = keygen_encoding_wants_jwk(options(), b"privateKeyEncoding");
+    let jwk_key = (public_as_jwk || private_as_jwk)
+        .then(|| parse_ec_signing_key_pem(&private_pem))
+        .flatten();
+    let public_as_jwk = jwk_key.as_ref().filter(|_| public_as_jwk);
+    let private_as_jwk = jwk_key.as_ref().filter(|_| private_as_jwk);
 
     let obj = scope.root_raw_mut_ptr(js_object_alloc(0, 2));
 
     if let Some(private_key) = public_as_jwk {
-        if let Some(public_jwk) = ec_p256_public_jwk_object(&private_key.public_key()) {
+        if let Some(public_jwk) = ec_public_jwk_object(&private_key.public_key()) {
             set_object_value_field(
                 obj.get_raw_mut_ptr(),
                 b"publicKey",
@@ -562,7 +542,7 @@ pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_ec_p256(
     }
 
     if let Some(private_key) = private_as_jwk {
-        if let Some(private_jwk) = ec_p256_private_jwk_object(private_key) {
+        if let Some(private_jwk) = ec_private_jwk_object(private_key) {
             set_object_value_field(
                 obj.get_raw_mut_ptr(),
                 b"privateKey",

@@ -104,18 +104,21 @@ fn rsa_key() -> RsaPrivateKey {
     crate::crypto::rsa_keygen::generate_rsa_key(1024, 65537).expect("RSA keygen")
 }
 
-fn p256_key() -> P256SecretKey {
-    P256SecretKey::from_slice(&[7u8; 32]).expect("a valid P-256 scalar")
+fn ec_key(asym_type: u8) -> EcSigningKey {
+    let (private_pem, _) =
+        crate::crypto::ec_sign::generate_ec_pem_pair(asym_type).expect("EC keygen");
+    parse_ec_signing_key_pem(&private_pem).expect("the generated PEM parses")
 }
 
-fn p256_members(key: &P256SecretKey) -> Vec<(&'static [u8], String)> {
-    let point = key.public_key().to_sec1_point(false);
+fn ec_members(key: &EcSigningKey) -> Vec<(&'static [u8], String)> {
+    let (crv, point) = key.public_key().jwk_point();
+    let coordinate = (point.len() - 1) / 2;
     let b64u = |bytes: &[u8]| perry_base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
     vec![
         (b"kty", "EC".into()),
-        (b"x", b64u(&point.as_bytes()[1..33])),
-        (b"y", b64u(&point.as_bytes()[33..65])),
-        (b"crv", "P-256".into()),
+        (b"x", b64u(&point[1..=coordinate])),
+        (b"y", b64u(&point[1 + coordinate..])),
+        (b"crv", crv.into()),
     ]
 }
 
@@ -148,24 +151,39 @@ fn rsa_private_jwk_members_survive_a_moving_collection() {
     members_survive_moving_collections(move || unsafe { rsa_private_jwk_object(&key) }, expected);
 }
 
+const EC_CURVES: [(u8, &str, usize); 3] = [
+    (crate::crypto::ec_sign::ASYM_EC_P256, "P-256", 43),
+    (crate::crypto::ec_sign::ASYM_EC_P384, "P-384", 64),
+    (crate::crypto::ec_sign::ASYM_EC_P521, "P-521", 88),
+];
+
 #[test]
-fn p256_public_jwk_members_survive_a_moving_collection() {
-    let public = p256_key().public_key();
-    let expected = p256_members(&p256_key());
-    members_survive_moving_collections(
-        move || unsafe { ec_p256_public_jwk_object(&public) },
-        expected,
-    );
+fn ec_public_jwk_members_survive_a_moving_collection() {
+    for (asym_type, crv, encoded_len) in EC_CURVES {
+        let key = ec_key(asym_type);
+        let expected = ec_members(&key);
+        assert_eq!(expected[3].1, crv);
+        assert_eq!(expected[1].1.len(), encoded_len);
+        let public = key.public_key();
+        members_survive_moving_collections(
+            move || unsafe { ec_public_jwk_object(&public) },
+            expected,
+        );
+    }
 }
 
 #[test]
-fn p256_private_jwk_members_survive_a_moving_collection() {
-    let key = p256_key();
-    let mut expected = p256_members(&key);
-    let d = perry_base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.to_bytes());
-    expected.push((b"d", d));
-    members_survive_moving_collections(
-        move || unsafe { ec_p256_private_jwk_object(&key) },
-        expected,
-    );
+fn ec_private_jwk_members_survive_a_moving_collection() {
+    for (asym_type, _, encoded_len) in EC_CURVES {
+        let key = ec_key(asym_type);
+        let mut expected = ec_members(&key);
+        let d = perry_base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(key.scalar_bytes().as_slice());
+        assert_eq!(d.len(), encoded_len);
+        expected.push((b"d", d));
+        members_survive_moving_collections(
+            move || unsafe { ec_private_jwk_object(&key) },
+            expected,
+        );
+    }
 }

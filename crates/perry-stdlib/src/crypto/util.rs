@@ -1,4 +1,6 @@
-use super::ec_sign::{parse_ec_public_key_pem, parse_ec_signing_key_pem};
+use super::ec_sign::{
+    parse_ec_public_key_pem, parse_ec_signing_key_pem, EcPublicKey, EcSigningKey,
+};
 pub(super) use crate::common::handle::{get_handle_mut, register_handle, Handle};
 pub(super) use aes::{Aes128, Aes192, Aes256};
 pub(super) use cbc::{
@@ -18,9 +20,7 @@ pub(super) use num_bigint::BigUint as RsaBigUint;
 pub(super) use p256::ecdh::diffie_hellman as p256_diffie_hellman;
 pub(super) use p256::ecdsa::SigningKey as P256EcdsaSigningKey;
 pub(super) use p256::elliptic_curve::sec1::ToSec1Point;
-pub(super) use p256::pkcs8::{
-    EncodePrivateKey as P256EncodePrivateKey, EncodePublicKey as P256EncodePublicKey,
-};
+pub(super) use p256::pkcs8::EncodePrivateKey as P256EncodePrivateKey;
 pub(super) use p256::{PublicKey as P256PublicKey, SecretKey as P256SecretKey};
 pub(super) use perry_base64::Engine as _;
 pub(super) use perry_runtime::{
@@ -977,34 +977,33 @@ pub(crate) unsafe fn rsa_private_jwk_object(
     ])
 }
 
-pub(crate) unsafe fn ec_p256_public_jwk_object(
-    public_key: &P256PublicKey,
-) -> Option<*mut ObjectHeader> {
-    ec_p256_jwk_object(public_key, None)
+pub(crate) unsafe fn ec_public_jwk_object(public_key: &EcPublicKey) -> Option<*mut ObjectHeader> {
+    let (crv, point) = public_key.jwk_point();
+    ec_jwk_object(crv, &point, None)
 }
 
-pub(crate) unsafe fn ec_p256_private_jwk_object(
-    private_key: &P256SecretKey,
+pub(crate) unsafe fn ec_private_jwk_object(
+    private_key: &EcSigningKey,
 ) -> Option<*mut ObjectHeader> {
-    let d = private_key.to_bytes();
-    ec_p256_jwk_object(&private_key.public_key(), Some(d.as_slice()))
+    let (crv, point) = private_key.public_key().jwk_point();
+    ec_jwk_object(crv, &point, Some(private_key.scalar_bytes().as_slice()))
 }
 
 /// node's EC JWK member order: `kty`, `x`, `y`, `crv`, then `d` for a private
-/// key.
-unsafe fn ec_p256_jwk_object(
-    public_key: &P256PublicKey,
+/// key. `point` is the uncompressed SEC1 point `04 || x || y`.
+unsafe fn ec_jwk_object(
+    crv: &str,
+    point: &[u8],
     secret: Option<&[u8]>,
 ) -> Option<*mut ObjectHeader> {
-    let point = public_key.to_sec1_point(false);
-    let bytes = point.as_bytes();
-    if bytes.len() != 65 || bytes[0] != 0x04 {
+    let coordinate = point.len() / 2;
+    if point.len() != 1 + 2 * coordinate || point[0] != 0x04 {
         return None;
     }
     let b64u = |bytes: &[u8]| perry_base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    let (x, y) = (b64u(&bytes[1..33]), b64u(&bytes[33..65]));
+    let (x, y) = (b64u(&point[1..=coordinate]), b64u(&point[1 + coordinate..]));
     let d = secret.map(b64u);
-    let public: [(&[u8], &str); 4] = [(b"kty", "EC"), (b"x", &x), (b"y", &y), (b"crv", "P-256")];
+    let public: [(&[u8], &str); 4] = [(b"kty", "EC"), (b"x", &x), (b"y", &y), (b"crv", crv)];
     let mut fields = public.to_vec();
     if let Some(d) = &d {
         fields.push((b"d", d));
@@ -1041,27 +1040,41 @@ pub(super) unsafe fn jwk_rsa_public_to_pem(jwk_bits: u64) -> Option<String> {
 }
 
 pub(super) unsafe fn jwk_ec_private_to_pem(jwk_bits: u64) -> Option<String> {
-    let kty = object_field_string(jwk_bits, b"kty")?;
-    let crv = object_field_string(jwk_bits, b"crv")?;
-    if kty != "EC" || crv != "P-256" {
+    if object_field_string(jwk_bits, b"kty")? != "EC" {
         return None;
     }
+    let crv = object_field_string(jwk_bits, b"crv")?;
     let d = object_field_string(jwk_bits, b"d")?;
     let bytes = perry_base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(d.as_bytes())
-        .ok()?;
-    let key = P256SecretKey::from_slice(&bytes).ok()?;
-    key.to_pkcs8_pem(Default::default())
         .ok()
-        .map(|pem| pem.to_string())
+        .map(Zeroizing::new)?;
+    let pem = match crv.as_str() {
+        "P-256" => P256SecretKey::from_slice(&bytes)
+            .ok()?
+            .to_pkcs8_pem(Default::default()),
+        "P-384" => p384::SecretKey::from_slice(&bytes)
+            .ok()?
+            .to_pkcs8_pem(Default::default()),
+        "P-521" => p521::SecretKey::from_slice(&bytes)
+            .ok()?
+            .to_pkcs8_pem(Default::default()),
+        _ => return None,
+    };
+    pem.ok().map(|pem| pem.to_string())
 }
 
 pub(super) unsafe fn jwk_ec_public_to_pem(jwk_bits: u64) -> Option<String> {
-    let kty = object_field_string(jwk_bits, b"kty")?;
-    let crv = object_field_string(jwk_bits, b"crv")?;
-    if kty != "EC" || crv != "P-256" {
+    if object_field_string(jwk_bits, b"kty")? != "EC" {
         return None;
     }
+    let crv = object_field_string(jwk_bits, b"crv")?;
+    let coordinate = match crv.as_str() {
+        "P-256" => 32,
+        "P-384" => 48,
+        "P-521" => 66,
+        _ => return None,
+    };
     let x = object_field_string(jwk_bits, b"x")?;
     let y = object_field_string(jwk_bits, b"y")?;
     let x_bytes = perry_base64::engine::general_purpose::URL_SAFE_NO_PAD
@@ -1070,15 +1083,19 @@ pub(super) unsafe fn jwk_ec_public_to_pem(jwk_bits: u64) -> Option<String> {
     let y_bytes = perry_base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(y.as_bytes())
         .ok()?;
-    if x_bytes.len() != 32 || y_bytes.len() != 32 {
+    if x_bytes.len() != coordinate || y_bytes.len() != coordinate {
         return None;
     }
-    let mut sec1 = Vec::with_capacity(65);
+    let mut sec1 = Vec::with_capacity(1 + 2 * coordinate);
     sec1.push(0x04);
     sec1.extend_from_slice(&x_bytes);
     sec1.extend_from_slice(&y_bytes);
-    let public = P256PublicKey::from_sec1_bytes(&sec1).ok()?;
-    public.to_public_key_pem(Default::default()).ok()
+    let public = match coordinate {
+        32 => EcPublicKey::P256(P256PublicKey::from_sec1_bytes(&sec1).ok()?),
+        48 => EcPublicKey::P384(p384::PublicKey::from_sec1_bytes(&sec1).ok()?),
+        _ => EcPublicKey::P521(p521::PublicKey::from_sec1_bytes(&sec1).ok()?),
+    };
+    public.to_public_key_pem()
 }
 
 /// Owned UTF-8 text of secret bytes; invalid UTF-8 is cleared before it drops.
@@ -1138,12 +1155,10 @@ pub(super) unsafe fn crypto_key_input_to_public_pem(value_bits: u64) -> Option<S
                     return parse_rsa_private_key_pem(&private_pem)
                         .and_then(|k| rsa_public_key_to_pem(&RsaPublicKey::from(&k)));
                 }
-                if let Some(private_pem) = jwk_ec_private_to_pem(key_bits) {
-                    if let Some(v) = parse_p256_verifying_key_pem(&private_pem) {
-                        return P256PublicKey::from(&v)
-                            .to_public_key_pem(Default::default())
-                            .ok();
-                    }
+                if let Some(public) = jwk_ec_private_to_pem(key_bits)
+                    .and_then(|private_pem| parse_ec_public_key_pem(&private_pem))
+                {
+                    return public.to_public_key_pem();
                 }
             }
             return jwk_rsa_public_to_pem(key_bits).or_else(|| jwk_ec_public_to_pem(key_bits));
@@ -1156,12 +1171,10 @@ pub(super) unsafe fn crypto_key_input_to_public_pem(value_bits: u64) -> Option<S
                 return parse_rsa_private_key_pem(&private_pem)
                     .and_then(|k| rsa_public_key_to_pem(&RsaPublicKey::from(&k)));
             }
-            if let Some(private_pem) = jwk_ec_private_to_pem(value_bits) {
-                if let Some(v) = parse_p256_verifying_key_pem(&private_pem) {
-                    return P256PublicKey::from(&v)
-                        .to_public_key_pem(Default::default())
-                        .ok();
-                }
+            if let Some(public) = jwk_ec_private_to_pem(value_bits)
+                .and_then(|private_pem| parse_ec_public_key_pem(&private_pem))
+            {
+                return public.to_public_key_pem();
             }
         }
         return jwk_rsa_public_to_pem(value_bits).or_else(|| jwk_ec_public_to_pem(value_bits));
