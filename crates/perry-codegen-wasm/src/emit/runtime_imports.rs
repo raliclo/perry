@@ -21,6 +21,10 @@ pub(super) struct RuntimeImports {
     /// Index of the first `NUM_IMPORTS` entry; the rest follow in order. None when the
     /// program has no `%`, `**` or `Math.*` (`WasmModuleEmitter::uses_num_imports`).
     pub(super) num_base: Option<u32>,
+    /// `(op, base_addr) -> exception flag`: Map get/set/has/delete in one bridge. None when
+    /// the program has no such call (`WasmModuleEmitter::uses_map_call`); the calls then
+    /// take their own bridges.
+    pub(super) map_call: Option<u32>,
 }
 
 /// Number operations imported with f64 parameters and result, in import order. They take

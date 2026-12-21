@@ -1759,3 +1759,6 @@ mod web_number_ops;
 
 #[path = "array_take_tests.rs"]
 mod array_take;
+
+#[path = "map_direct_tests.rs"]
+mod map_direct;
