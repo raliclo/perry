@@ -18,4 +18,48 @@ pub(super) struct RuntimeImports {
     pub(super) handle_strict_eq: u32,
     pub(super) method_get_ref: u32, // (base_addr) -> externref transient { r, m, f }
     pub(super) method_invoke_ref: u32, // (ref, arg_count, base_addr, is_spread) -> i64 NaN-boxed result
+    /// Index of the first `NUM_IMPORTS` entry; the rest follow in order.
+    pub(super) num_base: u32,
+}
+
+/// Number operations imported with f64 parameters and result, in import order. They take
+/// plain numbers only, so no NaN-boxed payload crosses and the runtime passes them to wasm
+/// unwrapped: V8 calls a `Math` builtin imported this way without entering JS.
+pub(super) const NUM_IMPORTS: &[(&str, usize)] = &[
+    ("num_mod", 2),
+    ("num_pow", 2),
+    ("num_atan2", 2),
+    ("num_hypot", 2),
+    ("num_imul", 2),
+    ("num_log", 1),
+    ("num_log2", 1),
+    ("num_log10", 1),
+    ("num_log1p", 1),
+    ("num_exp", 1),
+    ("num_expm1", 1),
+    ("num_sin", 1),
+    ("num_cos", 1),
+    ("num_tan", 1),
+    ("num_asin", 1),
+    ("num_acos", 1),
+    ("num_atan", 1),
+    ("num_sinh", 1),
+    ("num_cosh", 1),
+    ("num_tanh", 1),
+    ("num_asinh", 1),
+    ("num_acosh", 1),
+    ("num_atanh", 1),
+    ("num_cbrt", 1),
+    ("num_clz32", 1),
+];
+
+impl RuntimeImports {
+    /// The function index of `NUM_IMPORTS` entry `name`.
+    pub(super) fn num(&self, name: &str) -> u32 {
+        let pos = NUM_IMPORTS
+            .iter()
+            .position(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name} is not in NUM_IMPORTS"));
+        self.num_base + pos as u32
+    }
 }

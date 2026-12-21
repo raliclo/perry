@@ -49,7 +49,7 @@ impl WasmModuleEmitter {
             idx
         };
 
-        let rt = RuntimeImports {
+        let mut rt = RuntimeImports {
             string_new: add_import("string_new", t_i32_i32_void),
             try_end: add_import("try_end", t_void),
             has_exception: add_import("has_exception", t_void_i32),
@@ -63,7 +63,18 @@ impl WasmModuleEmitter {
             method_get_ref: add_import("method_get_ref", t_i32_externref),
             // (ref, arg_count, base_addr, is_spread) -> i64 result
             method_invoke_ref: add_import("method_invoke_ref", t_method_invoke_ref),
+            num_base: 0,
         };
+        // Number operations imported with f64 parameters and result (NUM_IMPORTS), after
+        // the bridge imports; `rt.num(name)` is the function index of one.
+        let t_num1 = self.get_type_idx(vec![ValType::F64], vec![ValType::F64]);
+        let t_num2 = self.get_type_idx(vec![ValType::F64, ValType::F64], vec![ValType::F64]);
+        for (i, &(name, arity)) in runtime_imports::NUM_IMPORTS.iter().enumerate() {
+            let idx = add_import(name, if arity == 1 { t_num1 } else { t_num2 });
+            if i == 0 {
+                rt.num_base = idx;
+            }
+        }
         self.num_imports = import_entries.len() as u32;
         self.rt = Some(rt);
 
