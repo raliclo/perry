@@ -1,0 +1,1 @@
+- wasm: unify generic, computed, and spread method calls on two-step `method_get_ref`/`method_invoke_ref` dispatch and drop zero-arg `toString()` coercion to `String(x)`.
