@@ -222,7 +222,9 @@ def is_runtime_realm_atomic(sources: dict, path: Path, declared: str) -> bool:
     match = re.fullmatch(
         r"(?:(crate|self|super(?:::\s*super)*)::\s*)?"
         r"((?:[a-z_][a-z0-9_]*::\s*)*)"
-        r"(RealmAtomic(?:I64|U64))",
+        r"(RealmAtomic(?:I64|U64))"
+        # The wrapper is generic over its backing slot's resolver type.
+        r"(?:\s*<\s*[A-Za-z_][A-Za-z0-9_]*\s*,?\s*>)?",
         declared,
     )
     if not match:
