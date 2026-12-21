@@ -16,9 +16,7 @@ impl<'a> FuncEmitCtx<'a> {
         self.block_depth += 1;
         self.exception_handlers
             .push((self.block_depth, self.frame_bytes(), finally));
-        for stmt in body {
-            self.emit_stmt(func, stmt, returning);
-        }
+        self.emit_stmts(func, body, returning);
         self.exception_handlers.pop();
         self.block_depth -= 1;
         func.instruction(&Instruction::End);
@@ -124,6 +122,19 @@ impl<'a> FuncEmitCtx<'a> {
         func.instruction(&Instruction::End);
     }
 
+    /// Emits `stmts` in order; an array pattern `try_emit_array_take` admits runs as one bridge.
+    pub(super) fn emit_stmts(&mut self, func: &mut Function, stmts: &[Stmt], returning: bool) {
+        let mut at = 0;
+        while at < stmts.len() {
+            if let Some(covered) = self.try_emit_array_take(func, &stmts[at..], returning) {
+                at += covered;
+            } else {
+                self.emit_stmt(func, &stmts[at], returning);
+                at += 1;
+            }
+        }
+    }
+
     pub(super) fn emit_stmt(&mut self, func: &mut Function, stmt: &Stmt, in_returning_func: bool) {
         self.returns_value = in_returning_func;
         match stmt {
@@ -185,14 +196,10 @@ impl<'a> FuncEmitCtx<'a> {
                 func.instruction(&Instruction::Call(self.emitter.inline_ops.is_truthy));
                 func.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
                 self.block_depth += 1;
-                for s in then_branch {
-                    self.emit_stmt(func, s, in_returning_func);
-                }
+                self.emit_stmts(func, then_branch, in_returning_func);
                 if let Some(else_stmts) = else_branch {
                     func.instruction(&Instruction::Else);
-                    for s in else_stmts {
-                        self.emit_stmt(func, s, in_returning_func);
-                    }
+                    self.emit_stmts(func, else_stmts, in_returning_func);
                 }
                 self.block_depth -= 1;
                 func.instruction(&Instruction::End);
@@ -230,9 +237,7 @@ impl<'a> FuncEmitCtx<'a> {
                 func.instruction(&Instruction::I32Eqz);
                 func.instruction(&Instruction::BrIf(1)); // break to outer block
 
-                for s in body {
-                    self.emit_stmt(func, s, in_returning_func);
-                }
+                self.emit_stmts(func, body, in_returning_func);
 
                 func.instruction(&Instruction::Br(0)); // continue (loop back)
                 self.block_depth -= 1;
@@ -272,9 +277,7 @@ impl<'a> FuncEmitCtx<'a> {
                     false
                 };
 
-                for s in body {
-                    self.emit_stmt(func, s, in_returning_func);
-                }
+                self.emit_stmts(func, body, in_returning_func);
 
                 self.emit_expr(func, condition);
                 func.instruction(&Instruction::Call(self.emitter.inline_ops.is_truthy));
@@ -383,9 +386,7 @@ impl<'a> FuncEmitCtx<'a> {
                     false
                 };
 
-                for s in body {
-                    self.emit_stmt(func, s, in_returning_func);
-                }
+                self.emit_stmts(func, body, in_returning_func);
 
                 // Close inner body block; continue lands here, then falls to update.
                 if label_pushed {
@@ -541,16 +542,12 @@ impl<'a> FuncEmitCtx<'a> {
                         func.instruction(&Instruction::Call(self.emitter.inline_ops.js_strict_eq));
                         func.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
                         self.block_depth += 1;
-                        for s in &case.body {
-                            self.emit_stmt(func, s, in_returning_func);
-                        }
+                        self.emit_stmts(func, &case.body, in_returning_func);
                         self.block_depth -= 1;
                         func.instruction(&Instruction::End);
                     } else {
                         // default:
-                        for s in &case.body {
-                            self.emit_stmt(func, s, in_returning_func);
-                        }
+                        self.emit_stmts(func, &case.body, in_returning_func);
                         has_matched = true;
                     }
                 }
