@@ -971,7 +971,7 @@ pub(crate) fn try_lower_store(
 ) -> Result<Option<String>> {
     let Some((kind, proven)) = selected_kind(ctx, object, element_offset)
         .or_else(|| binding_store_kind(ctx, object, element_offset))
-        .or_else(|| initialized_binding_kind(ctx, object).map(|kind| (kind, false)))
+        .or_else(|| initialized_binding_kind(ctx, object).map(|kind| (kind, Proof::Brand)))
     else {
         return Ok(None);
     };
