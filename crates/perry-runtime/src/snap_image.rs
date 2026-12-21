@@ -100,6 +100,21 @@ fn executable_tls_size() -> (usize, usize) {
     size
 }
 
+/// The executable's `__executable_start`, `__data_start` and `_end`, each 0
+/// when the runtime is not linked into the executable. The census reads them
+/// here: two `extern_weak` declarations of one symbol in a crate collide.
+#[cfg(target_os = "linux")]
+pub(crate) fn executable_bounds() -> (usize, usize, usize) {
+    // SAFETY: an extern_weak static reads as the symbol's address, or null.
+    unsafe {
+        (
+            __executable_start as usize,
+            __data_start as usize,
+            _end as usize,
+        )
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn js_snap_image_begin(
