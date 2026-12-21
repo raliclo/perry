@@ -192,14 +192,20 @@ pub(crate) fn jsvalue_string_content(value: f64) -> Option<String> {
     if ptr.is_null() {
         return Some(String::new());
     }
-    unsafe {
-        let bytes = std::slice::from_raw_parts(ptr, len as usize);
-        Some(
-            std::str::from_utf8(bytes)
-                .unwrap_or("[invalid utf8]")
-                .to_string(),
-        )
+    // A lone surrogate prints as U+FFFD, as node's UTF-8 stream writes it.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len as usize) };
+    Some(crate::string::wtf8::to_string_lossy(bytes))
+}
+
+/// The WTF-8 bytes of a string-shaped JSValue, lone surrogates kept, for the
+/// inspect quoting that escapes them.
+pub(crate) fn jsvalue_string_wtf8(value: f64) -> Option<Vec<u8>> {
+    let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    let (ptr, len) = crate::string::str_bytes_from_jsvalue(value, &mut scratch)?;
+    if ptr.is_null() {
+        return Some(Vec::new());
     }
+    Some(unsafe { std::slice::from_raw_parts(ptr, len as usize) }.to_vec())
 }
 /// Format a BigInt JSValue as its Node literal form (digits + `n`),
 /// e.g. `5n`, `-12345678901234567890n`. Returns `"0n"` on a null ptr
@@ -773,9 +779,9 @@ pub(crate) fn format_jsvalue(value: f64, depth: usize) -> String {
                         let elem_jsval = JSValue::from_bits(elem.to_bits());
                         // Quote string elements like Node's util.inspect: 'hello'
                         if elem_jsval.is_any_string() {
-                            let s = jsvalue_string_content(elem).unwrap_or_default();
+                            let s = jsvalue_string_wtf8(elem).unwrap_or_default();
                             return value_repr::ArrayEntry::new(
-                                array_layout::inspect_string_value(&s, depth + 1),
+                                array_layout::inspect_wtf8_value(&s, depth + 1),
                                 false,
                             );
                         }
@@ -1581,8 +1587,8 @@ fn format_jsvalue_for_json(value: f64, depth: usize) -> String {
             // A string value is quoted and escaped the way node's
             // `util.inspect` prints it. SSO + heap strings handled
             // identically via the central decoder.
-            let s = jsvalue_string_content(value).unwrap_or_default();
-            array_layout::inspect_string_value(&s, depth)
+            let s = jsvalue_string_wtf8(value).unwrap_or_default();
+            array_layout::inspect_wtf8_value(&s, depth)
         } else if jsval.is_bigint() {
             let ptr = jsval.as_bigint_ptr();
             if ptr.is_null() {
