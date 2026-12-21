@@ -455,6 +455,12 @@ fn compute_object_cache_key_with_env(
         "native_routing",
         &perry_codegen::program_native_routing_key(),
     );
+    // The entry seeds `globalThis.AsyncLocalStorage` when a module lies under
+    // one of these directories.
+    h.field(
+        "nextjs_server_dirs",
+        &perry_codegen::program_nextjs_server_dirs_key(),
+    );
     // #5247: `--debug-symbols` flips per-call `js_set_call_location` emission,
     // which changes the emitted IR (and `.o` bytes). Without this in the key,
     // toggling the flag would serve the previously-cached object and the

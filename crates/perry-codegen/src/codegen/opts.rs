@@ -6,19 +6,50 @@
 //! (`perry_codegen::AppMetadata`, etc.) is unchanged.
 
 /// Next.js wall 54 (part 2): true for a module discovered under a standalone
-/// bundle's `.next/server/**` tree (page/route/chunk modules loaded by a
-/// runtime-computed path). Matched by the `.next` then `server` path-component
-/// sequence so it never false-matches a user file merely named `next` or a
-/// `node_modules/.next-*` package. The driver uses it for init classification
-/// (these modules must be eager so they self-register under their path at
-/// startup) and topo ordering (chunks before the page loaders that `R.c()`
-/// them); the entry uses it to decide the `globalThis.AsyncLocalStorage` seed.
+/// bundle's `<distDir>/server/**` tree (page/route/chunk modules loaded by a
+/// runtime-computed path). The default `.next` is matched by the `.next` then
+/// `server` path-component sequence so it never false-matches a user file
+/// merely named `next` or a `node_modules/.next-*` package; a custom `distDir`
+/// by the directories the driver discovered
+/// ([`set_program_nextjs_server_dirs`]). The driver uses it for init
+/// classification (these modules must be eager so they self-register under
+/// their path at startup) and topo ordering (chunks before the page loaders
+/// that `R.c()` them); the entry uses it to decide the
+/// `globalThis.AsyncLocalStorage` seed.
 pub fn is_nextjs_runtime_module(path: &std::path::Path) -> bool {
     path.components()
         .map(|c| c.as_os_str())
         .collect::<Vec<_>>()
         .windows(2)
         .any(|w| w[0] == ".next" && w[1] == "server")
+        || PROGRAM_NEXTJS_SERVER_DIRS
+            .read()
+            .unwrap()
+            .iter()
+            .any(|dir| path.starts_with(dir))
+}
+
+/// The canonical `<distDir>/server` directories of the compile's Next.js
+/// standalone build. Set once by the compile driver before any module codegen
+/// runs, and folded into the object-cache key.
+static PROGRAM_NEXTJS_SERVER_DIRS: std::sync::RwLock<Vec<std::path::PathBuf>> =
+    std::sync::RwLock::new(Vec::new());
+
+/// Record the compile's Next.js server directories. See
+/// [`PROGRAM_NEXTJS_SERVER_DIRS`].
+pub fn set_program_nextjs_server_dirs(dirs: Vec<std::path::PathBuf>) {
+    *PROGRAM_NEXTJS_SERVER_DIRS.write().unwrap() = dirs;
+}
+
+/// The compile's Next.js server directories as an object-cache key component.
+pub fn program_nextjs_server_dirs_key() -> String {
+    PROGRAM_NEXTJS_SERVER_DIRS
+        .read()
+        .unwrap()
+        .iter()
+        .map(|dir| dir.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("|")
 }
 
 /// Per-application metadata read from `perry.toml` by the CLI and baked into
