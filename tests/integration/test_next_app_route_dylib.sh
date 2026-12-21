@@ -178,9 +178,15 @@ compile_log="$scratch/compile.log"
     # express "unset", so the pin left this gate structurally unable to test the
     # default. `PERRY_LLVM_INPROCESS` is forwarded only when the caller sets it,
     # so a bisection can still select a backend explicitly.
+    #
+    # Well-known routing stays on. `node:http` (perry-host.js's createServer)
+    # has one implementation, perry-ext-http, and routing is what makes the app
+    # call it; the dylib link leaves those symbols undefined and the provider
+    # image, which links perry-ext-http, exports them (checked below).
+    # PERRY_DISABLE_WELL_KNOWN=1 removes that provider, so the compile refuses
+    # node:http before codegen.
     env \
         PERRY_NO_AUTO_OPTIMIZE=1 \
-        PERRY_DISABLE_WELL_KNOWN=1 \
         ${PERRY_LLVM_INPROCESS:+PERRY_LLVM_INPROCESS="$PERRY_LLVM_INPROCESS"} \
         PERRY_LLVM_CLANG="$llvm_clang" \
         PERRY_LLVM_OPT="$llvm_opt" \
