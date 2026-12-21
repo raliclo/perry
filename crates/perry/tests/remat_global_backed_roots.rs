@@ -24,6 +24,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 fn perry_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_perry"))
 }
@@ -118,6 +121,7 @@ fn global_backed_roots_survive_evacuation_when_rematerialized() {
     for key in GC_ENV_OVERRIDES {
         compile.env_remove(key);
     }
+    compile.envs(gc_verify::COMPILE_ENV);
     let compiled = compile.output().expect("run perry compile");
     assert!(
         compiled.status.success(),
@@ -193,6 +197,7 @@ fn global_backed_roots_survive_evacuation_when_rematerialized() {
                 "[{label}] no copying minor relocated anything, so this arm \
                  proved nothing about stale addresses"
             );
+            gc_verify::assert_verified(&stderr, label);
         }
     }
 }
