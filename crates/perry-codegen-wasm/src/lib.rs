@@ -52,12 +52,52 @@ pub struct WebFile {
 }
 
 /// Third-party files the page loads before the Perry program starts
-/// (`--web-css`, `--web-script`, `--web-module`), each URL as written.
+/// (`--web-css`, `--web-script`, `--web-module`), each URL as written; a stylesheet
+/// may also be a local file (`PageStyle`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageLibraries {
-    pub styles: Vec<String>,
+    pub styles: Vec<PageStyle>,
     pub scripts: Vec<String>,
     pub modules: Vec<ModuleLibrary>,
+}
+
+/// A `--web-css` stylesheet: a URL the page links as written, or a local file, which the
+/// split layout writes beside the page under a hashed name and the single-file page inlines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageStyle {
+    Url(String),
+    File { stem: String, bytes: Vec<u8> },
+}
+
+impl PageStyle {
+    /// Reads `--web-css VALUE`: a remote URL stays a link; a value naming a local file is
+    /// that file. Anything else is linked as written, relative to the page.
+    pub fn from_arg(value: &str) -> std::io::Result<Self> {
+        let path = std::path::Path::new(value);
+        if is_remote_url(value) || !path.is_file() {
+            return Ok(Self::Url(value.to_string()));
+        }
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("style");
+        Ok(Self::File {
+            stem: stem.to_string(),
+            bytes: std::fs::read(path)?,
+        })
+    }
+}
+
+impl From<&str> for PageStyle {
+    fn from(url: &str) -> Self {
+        Self::Url(url.to_string())
+    }
+}
+
+/// A URL the page loads from elsewhere, never a file to copy: one with `://`,
+/// protocol-relative, or a `data:` / `blob:` URL.
+pub fn is_remote_url(value: &str) -> bool {
+    value.contains("://")
+        || value.starts_with("//")
+        || value.starts_with("data:")
+        || value.starts_with("blob:")
 }
 
 /// An ES module the boot imports; `global` names the `globalThis` property that
@@ -104,11 +144,17 @@ impl PageLibraries {
     /// run in document order, so these globals exist before Perry's scripts below them run.
     fn head_tags(&self) -> String {
         let mut tags = String::new();
-        for url in &self.styles {
-            tags.push_str(&format!(
-                "\n  <link rel=\"stylesheet\" href=\"{}\">",
-                html_escape(url)
-            ));
+        for style in &self.styles {
+            match style {
+                PageStyle::Url(url) => tags.push_str(&format!(
+                    "\n  <link rel=\"stylesheet\" href=\"{}\">",
+                    html_escape(url)
+                )),
+                PageStyle::File { bytes, .. } => tags.push_str(&format!(
+                    "\n  <style>\n{}\n  </style>",
+                    String::from_utf8_lossy(bytes).replace("</style", "<\\/style")
+                )),
+            }
         }
         for url in &self.scripts {
             tags.push_str(&format!(
@@ -117,6 +163,20 @@ impl PageLibraries {
             ));
         }
         tags
+    }
+
+    /// The split layout's copy: each local stylesheet becomes a hashed file the page links.
+    fn with_style_files(&self) -> (Self, Vec<WebFile>) {
+        let mut files = Vec::new();
+        let mut libs = self.clone();
+        for style in &mut libs.styles {
+            if let PageStyle::File { stem, bytes } = style {
+                let file = hashed_file(stem, "css", std::mem::take(bytes));
+                *style = PageStyle::Url(url_path_segment(&file.name));
+                files.push(file);
+            }
+        }
+        (libs, files)
     }
 
     /// A promise expression that settles once every module has been imported, in order,
@@ -179,10 +239,18 @@ pub fn compile_modules_to_wasm_html_with(
     let output = emit::compile_to_wasm_with_async(modules);
     let wasm_b64 = BASE64.encode(&output.wasm_bytes);
 
-    let runtime_js = if minify {
-        perry_codegen_js::minify::minify_js(&WASM_RUNTIME_JS)
+    // With the page's own stylesheets, the runtime's rules go in a cascade layer, so the
+    // reset the runtime inserts after every `<link>` does not override them.
+    let layered = !libs.styles.is_empty();
+    let runtime_js = if layered {
+        layer_reset_css(&WASM_RUNTIME_JS)
     } else {
         WASM_RUNTIME_JS.to_string()
+    };
+    let runtime_js = if minify {
+        perry_codegen_js::minify::minify_js(&runtime_js)
+    } else {
+        runtime_js
     };
 
     let async_inject = async_impls_js(&output);
@@ -201,7 +269,10 @@ window.__perryWasmB64 = "{wasm_b64}";
   </script>
 </body>
 </html>"#,
-        head = page_head(title, &format!("{}{}", inline_styles(), libs.head_tags())),
+        head = page_head(
+            title,
+            &format!("{}{}", inline_styles(layered), libs.head_tags())
+        ),
         runtime_js = runtime_js,
         async_inject = async_inject,
         ffi_comment = ffi_comment,
@@ -227,7 +298,8 @@ pub fn compile_modules_to_wasm_split(
     libs: &PageLibraries,
 ) -> Result<Vec<WebFile>> {
     let mut output = emit::compile_to_wasm_with_async(modules);
-    let css = hashed_file(SPLIT_RUNTIME_STEM, "css", PAGE_CSS.as_bytes().to_vec());
+    let (libs, style_files) = &libs.with_style_files();
+    let css = hashed_file(SPLIT_RUNTIME_STEM, "css", layered_page_css().into_bytes());
     let runtime = hashed_file(
         SPLIT_RUNTIME_STEM,
         "js",
@@ -279,11 +351,15 @@ pub fn compile_modules_to_wasm_split(
         name: format!("{stem}.html"),
         bytes: html.into_bytes(),
     };
-    Ok(vec![css, runtime, app, wasm, page])
+    let mut files = vec![css, runtime, app, wasm];
+    files.extend(style_files.iter().cloned());
+    files.push(page);
+    Ok(files)
 }
 
 fn split_runtime_js(minify: bool) -> String {
-    let runtime = WASM_RUNTIME_JS.replacen(RESET_STYLE_INSERT, RESET_STYLE_ADOPT, 1);
+    let runtime =
+        layer_reset_css(&WASM_RUNTIME_JS).replacen(RESET_STYLE_INSERT, RESET_STYLE_ADOPT, 1);
     let js = format!("{runtime}{WASM_BOOT_SPLIT_JS}");
     if minify {
         perry_codegen_js::minify::minify_js(&js)
@@ -297,6 +373,36 @@ const PAGE_CSS: &str = "    * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { width: 100vw; height: 100vh; overflow: hidden; }
     #perry-root { width: 100%; flex: 1 1 0%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 ";
+
+/// The cascade layer of the runtime's own rules. Unlayered rules beat layered ones whatever
+/// their order, so a page stylesheet (`--web-css`) overrides the runtime's reset, which
+/// the runtime adopts after every `<link>`. Without page rules the reset applies as before.
+const RUNTIME_LAYER_OPEN: &str = "@layer perry-runtime {\n";
+const RUNTIME_LAYER_CLOSE: &str = "}\n";
+
+/// The split layout's stylesheet: the page's rules in the runtime's layer.
+fn layered_page_css() -> String {
+    format!("{RUNTIME_LAYER_OPEN}{PAGE_CSS}{RUNTIME_LAYER_CLOSE}")
+}
+
+/// The start and end of the runtime's CSS reset text.
+const RESET_CSS_OPEN: &str = "  s.textContent = `\n";
+const RESET_CSS_CLOSE: &str = "\n  `;\n  document.head.appendChild(s);";
+
+/// `runtime` with its CSS reset in the runtime's layer.
+fn layer_reset_css(runtime: &str) -> String {
+    runtime
+        .replacen(
+            RESET_CSS_OPEN,
+            &format!("{RESET_CSS_OPEN}{RUNTIME_LAYER_OPEN}"),
+            1,
+        )
+        .replacen(
+            RESET_CSS_CLOSE,
+            &format!("\n{RUNTIME_LAYER_CLOSE}{}", &RESET_CSS_CLOSE[1..]),
+            1,
+        )
+}
 
 /// The runtime's CSS reset goes in through this line. The split runtime adopts the sheet
 /// instead, because a strict CSP (`style-src` without `'unsafe-inline'`) refuses `<style>`.
@@ -320,8 +426,12 @@ fn page_head(title: &str, styles: &str) -> String {
     )
 }
 
-fn inline_styles() -> String {
-    format!("<style>\n{PAGE_CSS}  </style>")
+fn inline_styles(layered: bool) -> String {
+    if layered {
+        format!("<style>\n{}  </style>", layered_page_css())
+    } else {
+        format!("<style>\n{PAGE_CSS}  </style>")
+    }
 }
 
 fn async_impls_js(output: &emit::WasmCompileOutput) -> String {

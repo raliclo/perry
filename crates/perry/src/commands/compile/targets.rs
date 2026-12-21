@@ -1523,7 +1523,22 @@ pub(super) fn compile_for_wasm(
     };
 
     let libs = perry_codegen_wasm::PageLibraries {
-        styles: args.web_css.clone(),
+        styles: args
+            .web_css
+            .iter()
+            .map(|spec| {
+                let style = perry_codegen_wasm::PageStyle::from_arg(spec)
+                    .map_err(|e| anyhow!("--web-css {spec}: {e}"))?;
+                if matches!(style, perry_codegen_wasm::PageStyle::Url(_))
+                    && !perry_codegen_wasm::is_remote_url(spec)
+                {
+                    eprintln!(
+                        "  Warning: --web-css {spec}: no such file; the page links it as written"
+                    );
+                }
+                Ok(style)
+            })
+            .collect::<Result<_>>()?,
         scripts: args.web_script.clone(),
         modules: args
             .web_module
