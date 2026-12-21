@@ -214,3 +214,49 @@ console.log(typeof g.__returned, g.__returned === f, g.__returned());
         "function true called\nhost function called"
     );
 }
+
+/// A library in the shape of React: `h` returns a fresh plain object (an element), and
+/// `fire` calls the handlers it finds on what it is given.
+const ELEMENT_LIB: &str = r#"
+globalThis.ui = {
+  made: [],
+  h(type, props) { const el = {type, props}; this.made.push(el); return el; },
+  defaults() { const o = {callbacks: {}}; this.made.push(o); return o; },
+  fire(x) {
+    if (x.onClick) console.log("host click " + x.onClick(1));
+    if (x.callbacks && x.callbacks.onDone) console.log("host done " + x.callbacks.onDone(2));
+    if (x.props && x.props.onTap) console.log("host tap " + x.props.onTap(3));
+    if (x.kids) console.log("host kid same=" + (x.kids[0] === this.made[0]) + " " + x.kids[0].props.label);
+  },
+};
+"#;
+
+// An object a library returns is passed back to it as it is, and a closure the program
+// stores on it, directly, in an object it reads out of it, or with `Object.assign`, is
+// callable by the library.
+#[test]
+fn closures_stored_on_objects_a_library_returned_are_callable_by_it() {
+    assert_eq!(
+        run_web_source_with_dom(
+            r#"
+const ui: any = (globalThis as any).ui;
+const el = ui.h("li", {label: "a", onTap: (n: number) => "tap" + n});
+ui.fire({kids: [el], onClick: (n: number) => "click" + n});
+ui.fire(el);
+const click = (n: number) => "late" + n;
+el.onClick = click;
+ui.fire(el);
+console.log(el.onClick === click);
+const opts = ui.defaults();
+opts.callbacks.onDone = (n: number) => "done" + n;
+ui.fire(opts);
+const other = ui.h("p", {label: "b"});
+Object.assign(other, {onClick: (n: number) => "assigned" + n});
+ui.fire(other);
+"#,
+            &format!("{STUB_DOM}{ELEMENT_LIB}"),
+            "",
+        ),
+        "host click click1\nhost kid same=true a\nhost tap tap3\nhost click late1\nhost tap tap3\ntrue\nhost done done2\nhost click assigned1"
+    );
+}

@@ -106,6 +106,12 @@ const stringTable = [];
 const handleStore = new Map();
 let nextHandleId = 1;
 const objectHandles = new WeakMap();
+// Objects whose handle the handle GC dropped: with objectHandles, every object the
+// program has had, so one the host hands back is still known as the program's.
+const __programSeen = new WeakSet();
+// Objects a library function returned before the program had seen them (see
+// __noteHostResult): host objects whatever their prototype, never walked or viewed.
+const __hostMade = new WeakSet();
 // A Map, not the WeakMap: a registered symbol cannot be a weak key. A bigint is keyed
 // by value, so equal bigints share one handle and grow the store once per distinct value.
 const primitiveHandles = new Map();
@@ -223,6 +229,7 @@ function __collectHandles() {
       if (primitiveHandles.get(obj) === id) primitiveHandles.delete(obj);
     } else if (objectHandles.get(obj) === id) {
       objectHandles.delete(obj);
+      __programSeen.add(obj);
     }
   }
   const kept = new Set();
@@ -578,6 +585,7 @@ function buildImports() {
         if (rawTarget == null) throw new TypeError('Cannot convert undefined or null to object');
         const t = Object(rawTarget);
         const s = toJsValue(source);
+        __hostMade.delete(t);
         if (s != null) Object.assign(t, s);
         return isPointer(target) ? target : fromJsValue(t);
       },
@@ -3385,7 +3393,7 @@ const __memDispatch = {
   },
   object_get: (obj, key) => {
     if (!obj || typeof obj !== 'object') return undefined;
-    return obj[__hostKey(key)];
+    return __hostMadeRead(obj, obj[__hostKey(key)]);
   },
   // A literal's property is defined, so a setter on its prototype does not run.
   object_literal_define: (obj, key, value) => {
@@ -3417,7 +3425,7 @@ const __memDispatch = {
   object_super_get: (home, receiver, key) => __superGet(home, key, receiver),
   object_get_dynamic: (obj, key) => {
     if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
-    return obj[__hostKey(key)];
+    return __hostMadeRead(obj, obj[__hostKey(key)]);
   },
   object_set_dynamic: (obj, key, value, strict = 1) => __setProp(obj, key, value, strict, true),
   object_delete: (obj, key, strict = 1) => __deleteProp(obj, key, strict, false),
@@ -3572,6 +3580,7 @@ const __memDispatch = {
   object_assign: (target, source) => {
     if (target == null) throw new TypeError('Cannot convert undefined or null to object');
     const t = Object(target);
+    __hostMade.delete(t);
     if (source != null) Object.assign(t, source);
     return t;
   },
@@ -4244,7 +4253,7 @@ const __memDispatch = {
   class_get_field: (obj, name) => {
     if (obj === null || obj === undefined) __throwNullReceiver(obj, name);
     if (!__holdsProperties(obj) && typeof obj !== 'symbol') return undefined;
-    return obj[String(name)];
+    return __hostMadeRead(obj, obj[String(name)]);
   },
   class_set_field: (obj, name, value, strict = 1) => __setProp(obj, name, value, strict, false),
   // A named field is defined: an inherited accessor or read-only property does not see it.
@@ -7765,7 +7774,8 @@ const __uiMethodMap = {
 
 function __callHostFunction(fn, args, receiver = undefined) {
   try {
-    return __reflectApply(fn, receiver, __classMethodFns.has(fn) ? args : __hostArgs(fn, args, receiver));
+    if (__classMethodFns.has(fn)) return __reflectApply(fn, receiver, args);
+    return __noteHostResult(fn, __reflectApply(fn, receiver, __hostArgs(fn, args, receiver)));
   } catch (error) {
     __captureException(error);
     return undefined;
@@ -7921,6 +7931,11 @@ const __intrinsicApply = Function.prototype.apply;
 function __hostArgs(fn, args, receiver, callbacks = args.length) {
   if (__programArgFns.has(fn) || (fn === __intrinsicCall && __programArgFns.has(receiver))) return args;
   const wrap = __hostArgFor(fn === __intrinsicCall || fn === __intrinsicApply ? receiver : fn);
+  // The language's own functions (`Object.assign`) store the program's closures as they
+  // are, so an object they may write to is walked again from then on.
+  if (wrap === __hostCallback) {
+    for (const a of args) if (typeof a === 'object' && a !== null) __hostMade.delete(a);
+  }
   const hostArgs = args.map((a, i) => i < callbacks ? wrap(a) : a);
   if (__hostKeyFns.has(fn)) hostArgs[0] = __hostKey(args[0]);
   else if (__hostKeyFns.has(receiver)) {
@@ -7988,9 +8003,28 @@ function __globalClosureFn(closure) {
   }
   return fn;
 }
+// An object (not an array) a library function returns, a React element say, is a host
+// object when the program has never seen it, even with a plain prototype: `__hostArg`
+// then passes it as it is instead of walking it again inside every parent, and a
+// closure the program stores on it later reaches the host as a function
+// (`__hostStoredValue`). The language's own functions are left out: their results are
+// the program's. An array stays the program's, since `push` stores into it unconverted.
+function __noteHostResult(fn, result) {
+  if (result !== null && typeof result === 'object' && !Array.isArray(result)
+    && !objectHandles.has(result) && !__programSeen.has(result) && !__intrinsicFns.has(fn)) {
+    __hostMade.add(result);
+  }
+  return result;
+}
+// An object the program reads out of a host-made one may get a closure stored in it
+// (`opts.callbacks.onDone = f`), so the holder is walked again from then on.
+function __hostMadeRead(obj, value) {
+  if (typeof value === 'object' && value !== null && __hostMade.has(obj)) __hostMade.delete(obj);
+  return value;
+}
 // A literal, an array or a class instance the program made, not a host object.
 function __isProgramObject(v) {
-  if (v === null || typeof v !== 'object' || __PerryProxy.is(v) || hostViewTargets.has(v)) return false;
+  if (v === null || typeof v !== 'object' || __PerryProxy.is(v) || hostViewTargets.has(v) || __hostMade.has(v)) return false;
   const proto = Object.getPrototypeOf(v);
   if (proto === Object.prototype || proto === null || proto === Array.prototype) return true;
   return __classOf(v) !== undefined;
@@ -8357,7 +8391,7 @@ function __jsMethodInvoke(ref, args) {
     return __runWasmBoundary(() => __reflectApply(callee, receiver, args));
   }
   const callbacks = __arrayMethodCallbacks.get(callee) ?? args.length;
-  return __reflectApply(callee, receiver, __hostArgs(callee, args, receiver, callbacks));
+  return __noteHostResult(callee, __reflectApply(callee, receiver, __hostArgs(callee, args, receiver, callbacks)));
 }
 
 // Map's own get/set/has/delete as they were before user code ran, and each one
@@ -8554,8 +8588,13 @@ let _memU32 = null;
 let _memF64 = null;
 let _memDV = null;
 let _memLen = 0;
+let _memOf = null;
 
 function __refreshMem() {
+  // The memory is not shared, so growing it detaches the cached buffer (byteLength 0):
+  // an unchanged length means the views still cover it, without the `buffer` getter.
+  if (_memOf === wasmMemory && _memLen !== 0 && _memBuf.byteLength === _memLen) return;
+  _memOf = wasmMemory;
   const buf = wasmMemory && wasmMemory.buffer;
   if (!buf) {
     _memBuf = null;
