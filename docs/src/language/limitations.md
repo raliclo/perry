@@ -246,10 +246,13 @@ synchronous `new WebAssembly.Instance(module, imports)` constructor execute
 real modules in Perry's numeric function/import subset. This includes WASM
 bytes exposed through the embedded `import ... with { type: "file" }` loader;
 the JS-visible `memory.buffer` is synchronized before and after calls,
-numeric multi-value results use the standard array shape, and exported
-`externref` tables support `get`, `set`, and `grow`. Imported tables/memories,
-globals, general reference-valued function signatures, and streaming remain
-outside that subset.
+numeric multi-value results use the standard array shape, exported
+functions take and return `externref` values (any JavaScript value, with
+`null` as the null reference), and exported `externref` tables support `get`,
+`set`, and `grow`. A JavaScript value handed to wasm as an `externref` stays
+alive for the rest of the thread: the interpreter never reports that wasm
+dropped it. Imported tables/memories, globals, `funcref` parameters, and
+streaming remain outside that subset.
 
 Two spellings, two paths:
 

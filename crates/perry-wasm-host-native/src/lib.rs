@@ -1287,6 +1287,19 @@ fn call_export_c_abi(
     1
 }
 
+/// This host's export calls take numeric arguments only, so it reports no
+/// parameter kinds (`usize::MAX`) and the embedder encodes every argument as
+/// a number.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_wasm_host_instance_export_param_kinds(
+    _inst: *mut WasmInstanceHandle,
+    _handle: usize,
+    _out_kinds: *mut u8,
+    _capacity: usize,
+) -> usize {
+    usize::MAX
+}
+
 /// Call an export previously resolved by
 /// [`perry_wasm_host_instance_export_handle`].
 #[unsafe(no_mangle)]

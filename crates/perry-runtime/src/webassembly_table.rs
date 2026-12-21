@@ -124,6 +124,16 @@ fn link_table_function(table: f64, function: f64) {
     );
 }
 
+/// The payload a table element takes: a wasm function crosses as its
+/// external handle, so only an `externref` element needs [`to_externref`].
+fn element_payload(value: f64, is_null: i32, function: *mut c_void) -> u64 {
+    if is_null != 0 || !function.is_null() {
+        value.to_bits()
+    } else {
+        to_externref(value)
+    }
+}
+
 /// `WebAssembly.Table.prototype.get` (reached through the engine hook).
 pub(super) extern "C" fn js_webassembly_table_get(this: f64, index: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
@@ -182,7 +192,7 @@ pub(super) extern "C" fn js_webassembly_table_get(this: f64, index: f64) -> f64 
             crate::wasm_instance_state::from_owner(table.get_nanbox_f64()),
         )
     } else {
-        f64::from_bits(bits)
+        from_externref(bits)
     };
     let values_ptr = JSValue::from_bits(values.get_nanbox_f64().to_bits())
         .as_pointer::<crate::array::ArrayHeader>()
@@ -201,16 +211,9 @@ pub(super) extern "C" fn js_webassembly_table_set(this: f64, index: f64, value: 
     let is_null = (value.get_nanbox_f64().to_bits() == crate::value::TAG_NULL) as i32;
     let index = index.max(0.0) as usize;
     let function = wasm_function_external(value.get_nanbox_f64());
+    let payload = element_payload(value.get_nanbox_f64(), is_null, function);
     let ok = if inst.is_null() {
-        unsafe {
-            perry_wasm_host_table_set(
-                external,
-                index,
-                value.get_nanbox_f64().to_bits(),
-                is_null,
-                function,
-            )
-        }
+        unsafe { perry_wasm_host_table_set(external, index, payload, is_null, function) }
     } else if let Some((name_ptr, name_len)) = extract_string_bytes(name.get_nanbox_f64()) {
         unsafe {
             perry_wasm_host_instance_table_set(
@@ -218,7 +221,7 @@ pub(super) extern "C" fn js_webassembly_table_set(this: f64, index: f64, value: 
                 name_ptr.cast(),
                 name_len,
                 index,
-                value.get_nanbox_f64().to_bits(),
+                payload,
                 is_null,
                 function,
             )
@@ -258,6 +261,7 @@ pub(super) extern "C" fn js_webassembly_table_grow(this: f64, delta: f64, value:
     let mut old_len = 0usize;
     let delta = delta.max(0.0) as usize;
     let function = wasm_function_external(value.get_nanbox_f64());
+    let value_bits = element_payload(value.get_nanbox_f64(), is_null, function);
     let ok = if inst.is_null() {
         unsafe {
             perry_wasm_host_table_grow(external, delta, value_bits, is_null, function, &mut old_len)
