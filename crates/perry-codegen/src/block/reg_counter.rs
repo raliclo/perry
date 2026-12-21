@@ -113,6 +113,10 @@ pub struct RegCounter {
     /// key proven below 2^32 - 1 (`index_key::wide_i32`). Its Number is its
     /// `uitofp`.
     unsigned_index_i32s: RefCell<HashSet<String>>,
+    /// The constructor symbols whose bodies the emitter is lowering inline
+    /// into this function, outermost first (`super(...)`'s parent body).
+    /// Every call emitted meanwhile names them (`LlInst::Call::frame`).
+    inline_frames: RefCell<Vec<String>>,
 }
 
 impl RegCounter {
@@ -152,7 +156,25 @@ impl RegCounter {
             cold_arm_labels: RefCell::new(HashSet::new()),
             exact_i64_doubles: RefCell::new(HashMap::new()),
             unsigned_index_i32s: RefCell::new(HashSet::new()),
+            inline_frames: RefCell::new(Vec::new()),
         }
+    }
+
+    pub(crate) fn push_inline_frame(&self, symbol: String) {
+        self.inline_frames.borrow_mut().push(symbol);
+    }
+
+    pub(crate) fn pop_inline_frame(&self) {
+        self.inline_frames.borrow_mut().pop();
+    }
+
+    /// The inline frames of a call emitted now, innermost first.
+    pub(crate) fn inline_frame_attr(&self) -> Option<Box<str>> {
+        let frames = self.inline_frames.borrow();
+        (!frames.is_empty()).then(|| {
+            let names: Vec<&str> = frames.iter().rev().map(String::as_str).collect();
+            names.join(",").into_boxed_str()
+        })
     }
 
     /// The block `label` is a slow arm the emitter created itself.

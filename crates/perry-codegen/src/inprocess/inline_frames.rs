@@ -156,6 +156,31 @@ fn has_string_attr(inst: LLVMValueRef, callee: Option<LLVMValueRef>, key: &str) 
     }
 }
 
+/// The frames codegen inlined around `inst` itself, innermost first
+/// ([`crate::inst::INLINE_FRAME_ATTR`]).
+fn emitter_frames(inst: LLVMValueRef) -> Vec<String> {
+    let key = crate::inst::INLINE_FRAME_ATTR;
+    unsafe {
+        let attr = LLVMGetCallSiteStringAttribute(
+            inst,
+            LLVMAttributeFunctionIndex,
+            key.as_ptr().cast(),
+            key.len() as u32,
+        );
+        if attr.is_null() {
+            return Vec::new();
+        }
+        let mut len = 0u32;
+        let ptr = LLVMGetStringAttributeValue(attr, &mut len);
+        let bytes = std::slice::from_raw_parts(ptr.cast::<u8>(), len as usize);
+        String::from_utf8_lossy(bytes)
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+}
+
 fn called_function(inst: LLVMValueRef) -> Option<LLVMValueRef> {
     unsafe {
         let callee = LLVMGetCalledValue(inst);
@@ -298,7 +323,15 @@ pub(super) fn prepare(module: &Module<'_>, mut scopes: Scopes) -> Option<Prepare
         .filter(|&f| is_definition(f) && has_fn_enum_attr(f, always))
         .map(|f| f as usize)
         .collect();
-    if inlinable.is_empty() {
+    // Calls in a body codegen inlined itself carry their frames already.
+    let emitter_marked: Vec<LLVMValueRef> = all
+        .iter()
+        .copied()
+        .filter(|&f| is_definition(f))
+        .flat_map(instructions)
+        .filter(|&i| may_record(i) && !emitter_frames(i).is_empty())
+        .collect();
+    if inlinable.is_empty() && emitter_marked.is_empty() {
         return None;
     }
     let frames: HashSet<String> = all
@@ -310,6 +343,9 @@ pub(super) fn prepare(module: &Module<'_>, mut scopes: Scopes) -> Option<Prepare
     let ctx = unsafe { LLVMGetModuleContext(module.as_mut_ptr()) };
     let noinline = unsafe { LLVMCreateEnumAttribute(ctx, enum_kind("noinline"), 0) };
     let nomerge = unsafe { LLVMCreateEnumAttribute(ctx, enum_kind("nomerge"), 0) };
+    for &inst in &emitter_marked {
+        unsafe { LLVMAddCallSiteAttribute(inst, LLVMAttributeFunctionIndex, nomerge) };
+    }
 
     // Bodies with a call that can record frames, and `nomerge` on those calls:
     // two such calls inlined into one caller must keep their own records.
@@ -703,12 +739,15 @@ pub(super) fn stamp(module: &Module<'_>, prepared: &Prepared, emit_asm: bool) ->
             if !is_call(inst) {
                 continue;
             }
+            let emitted = emitter_frames(inst);
             let loc = unsafe { LLVMInstructionGetDebugLoc(inst) };
-            if loc.is_null() {
-                continue;
-            }
-            let mut at = unsafe { LLVMDILocationGetInlinedAt(loc) };
-            if at.is_null() || !may_record(inst) {
+            let mut at = if loc.is_null() {
+                std::ptr::null_mut()
+            } else {
+                unsafe { LLVMDILocationGetInlinedAt(loc) }
+            };
+            let inlined = !at.is_null();
+            if (!inlined && emitted.is_empty()) || !may_record(inst) {
                 // Not inlined, or frame-silent (gc-leaf, intrinsic, asm).
                 continue;
             }
@@ -736,14 +775,17 @@ pub(super) fn stamp(module: &Module<'_>, prepared: &Prepared, emit_asm: bool) ->
             };
             // Innermost first; the last `inlinedAt` is in `f` itself, whose
             // frame is the physical one.
-            let mut chain = vec![scope_name(unsafe { LLVMDILocationGetScope(loc) })?];
-            loop {
-                let next = unsafe { LLVMDILocationGetInlinedAt(at) };
-                if next.is_null() {
-                    break;
+            let mut chain = Vec::new();
+            if !at.is_null() {
+                chain.push(scope_name(unsafe { LLVMDILocationGetScope(loc) })?);
+                loop {
+                    let next = unsafe { LLVMDILocationGetInlinedAt(at) };
+                    if next.is_null() {
+                        break;
+                    }
+                    chain.push(scope_name(unsafe { LLVMDILocationGetScope(at) })?);
+                    at = next;
                 }
-                chain.push(scope_name(unsafe { LLVMDILocationGetScope(at) })?);
-                at = next;
             }
             // One frame per JS call: only a body owns one. A function inlined
             // on the way that owns none (a boxed entry, a trampoline, a
@@ -774,11 +816,22 @@ pub(super) fn stamp(module: &Module<'_>, prepared: &Prepared, emit_asm: bool) ->
             if !prepared.frames.contains(&fname) && chain.last() == Some(&fname) {
                 chain.pop();
             }
+            // The emitter's frames are inside the innermost body the inliner
+            // copied (or inside `f`). One it cannot name is left out.
+            let emitted: Vec<String> = emitted
+                .iter()
+                .filter_map(|n| frame_function(module, n))
+                .collect();
+            chain.splice(0..0, emitted);
             if chain.is_empty() {
                 // Every frame of this call is physical.
                 continue;
             }
             if !has_stack_maps(f) || !emit_asm {
+                if !inlined {
+                    // Only the emitter's frames, and no record to carry them.
+                    continue;
+                }
                 return Err(anyhow!(
                     "R-INLINE-FRAMES: `{fname}` holds an inlined call that can record frames \
                      (in `{}`) but has no stack-map record to name its chain; such a body \

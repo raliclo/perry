@@ -633,6 +633,16 @@ impl LlFunction {
         self.reg_counter.push_eh_scope_entry(scope);
     }
 
+    /// R-INLINE-FRAMES for a body the emitter inlines (`super(...)`'s
+    /// parent constructor): calls emitted until the pop name `symbol`'s frame.
+    pub(crate) fn push_inline_frame(&self, symbol: String) {
+        self.reg_counter.push_inline_frame(symbol);
+    }
+
+    pub(crate) fn pop_inline_frame(&self) {
+        self.reg_counter.pop_inline_frame();
+    }
+
     pub fn pop_eh_scope(&self) -> Option<crate::block::EhScope> {
         self.reg_counter.pop_eh_scope()
     }

@@ -1140,6 +1140,7 @@ mod tests {
             gc_leaf: false,
             no_inline: false,
             cold: false,
+            frame: None,
         }
     }
 

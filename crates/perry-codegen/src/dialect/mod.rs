@@ -1819,6 +1819,7 @@ impl<'ctx, 'm> FnReader<'ctx, 'm> {
                 gc_leaf,
                 no_inline,
                 cold,
+                frame,
             } => {
                 let mut argv: Vec<BasicMetadataValueEnum> = Vec::with_capacity(args.len());
                 let mut argtys: Vec<inkwell::types::BasicMetadataTypeEnum> =
@@ -1875,6 +1876,13 @@ impl<'ctx, 'm> FnReader<'ctx, 'm> {
                     site.add_attribute(
                         inkwell::attributes::AttributeLoc::Function,
                         self.ctx.create_string_attribute("gc-leaf-function", ""),
+                    );
+                }
+                if let Some(frame) = frame {
+                    site.add_attribute(
+                        inkwell::attributes::AttributeLoc::Function,
+                        self.ctx
+                            .create_string_attribute(crate::inst::INLINE_FRAME_ATTR, frame),
                     );
                 }
                 if let Some(d) = dst {

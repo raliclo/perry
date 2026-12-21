@@ -19,6 +19,7 @@ pub(crate) struct OwnedCounter {
     cold_arm_labels: RefCell<HashSet<String>>,
     exact_i64_doubles: RefCell<HashMap<String, String>>,
     unsigned_index_i32s: RefCell<HashSet<String>>,
+    inline_frames: RefCell<Vec<String>>,
 }
 impl RegCounter {
     pub(crate) fn into_owned(self) -> OwnedCounter {
@@ -42,6 +43,7 @@ impl RegCounter {
             cold_arm_labels,
             exact_i64_doubles,
             unsigned_index_i32s,
+            inline_frames,
         } = self;
         drop((preserve_none_fns, fn_infos));
         OwnedCounter {
@@ -62,6 +64,7 @@ impl RegCounter {
             cold_arm_labels,
             exact_i64_doubles,
             unsigned_index_i32s,
+            inline_frames,
         }
     }
 }
@@ -85,6 +88,7 @@ impl OwnedCounter {
             cold_arm_labels,
             exact_i64_doubles,
             unsigned_index_i32s,
+            inline_frames,
         } = self;
         RegCounter {
             value,
@@ -104,6 +108,7 @@ impl OwnedCounter {
             cold_arm_labels,
             exact_i64_doubles,
             unsigned_index_i32s,
+            inline_frames,
             preserve_none_fns: RefCell::new(None),
             fn_infos: RefCell::new(None),
         }

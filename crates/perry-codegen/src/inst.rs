@@ -30,6 +30,10 @@ use crate::types::LlvmType;
 /// `spec_preserve_none_tests` asserts define/call agreement module-wide.
 pub(crate) const PRESERVE_NONE_CC: &str = "preserve_nonecc";
 
+/// Call-site attribute naming the frames of bodies codegen inlined itself
+/// (`inprocess/inline_frames.rs` prepends them to the call's chain).
+pub(crate) const INLINE_FRAME_ATTR: &str = "perry-inline-frame";
+
 #[derive(Clone)]
 pub enum LoadFlavor {
     Plain,
@@ -233,6 +237,9 @@ pub enum LlInst {
         /// The call sits in a slow arm the emitter created
         /// (`LlFunction::create_cold_block`): the site says `cold`.
         cold: bool,
+        /// The constructors inlined by the emitter around this call,
+        /// innermost first ([`INLINE_FRAME_ATTR`]).
+        frame: Option<Box<str>>,
     },
     /// Opaque-pointer indirect call. The callee operand itself is a `ptr`;
     /// argument types remain explicit at the call site.
@@ -440,6 +447,7 @@ impl LlInst {
                 gc_leaf,
                 no_inline,
                 cold,
+                frame,
             } => {
                 out.push_str("  ");
                 if let Some(d) = dst {
@@ -463,6 +471,9 @@ impl LlInst {
                 }
                 if *gc_leaf {
                     out.push_str(" \"gc-leaf-function\"");
+                }
+                if let Some(frame) = frame {
+                    let _ = write!(out, " \"{INLINE_FRAME_ATTR}\"=\"{frame}\"");
                 }
             }
             LlInst::CallIndirect {

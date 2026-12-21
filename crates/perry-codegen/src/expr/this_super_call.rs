@@ -8,6 +8,10 @@ use anyhow::Result;
 use perry_hir::Expr;
 
 use crate::lower_call::{bind_inline_constructor_params, restore_inline_constructor_scope};
+
+#[cfg(test)]
+#[path = "super_inline_frame_tests.rs"]
+mod inline_frame_tests;
 use crate::nanbox::{double_literal, POINTER_MASK_I64};
 use crate::rooting::{self, Repr};
 use crate::types::{DOUBLE, I1, I32, I64, PTR};
@@ -1697,7 +1701,23 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
                 let caller_try_depth = ctx.try_depth;
                 ctx.try_depth = 0;
                 crate::verify_facts::body_entry(ctx, parent_ctor.id, "");
+                // The parent body has no frame of its own here: every call in
+                // it names the parent's constructor as an inlined frame, so
+                // `err.stack` lists it (#17255, R-INLINE-FRAMES).
+                let parent_frame = ctx
+                    .methods
+                    .get(&(
+                        effective_parent_name.clone(),
+                        format!("{effective_parent_name}_constructor"),
+                    ))
+                    .cloned();
+                if let Some(symbol) = parent_frame.clone() {
+                    ctx.func.push_inline_frame(symbol);
+                }
                 let lower_result = crate::stmt::lower_stmts(ctx, &parent_ctor.body);
+                if parent_frame.is_some() {
+                    ctx.func.pop_inline_frame();
+                }
                 ctx.try_depth = caller_try_depth;
                 lower_result?;
                 ctx.class_stack.pop();

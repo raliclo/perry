@@ -221,6 +221,11 @@ impl LlBlock {
             crate::inst::LlInst::CallIndirect { cold, .. } => *cold = self.cold_call_sites(),
             _ => {}
         }
+        if let crate::inst::LlInst::Call { callee, frame, .. } = &mut inst {
+            if !callee.starts_with("llvm.") && !callee.starts_with("js_shadow_") {
+                *frame = self.counter.inline_frame_attr();
+            }
+        }
         self.instructions.push(inst);
     }
 
@@ -1073,6 +1078,7 @@ impl LlBlock {
                 gc_leaf: false,
                 no_inline: false,
                 cold: false,
+                frame: None,
             });
             return r;
         }
@@ -1612,9 +1618,20 @@ impl LlBlock {
             debug_assert!(
                 cold_attr.is_empty() || !crate::gc_call_effects::site_never_cold(func_name)
             );
+            let frame_attr = self.inline_frame_site_attr();
             self.emit(format!(
-                "{} = invoke {}{} @{}({}){}{}{} to label %{} unwind label %{}",
-                r, cc, ret_ty, func_name, arg_str, cold_attr, inline_attr, leaf_attr, cont, lpad
+                "{} = invoke {}{} @{}({}){}{}{}{} to label %{} unwind label %{}",
+                r,
+                cc,
+                ret_ty,
+                func_name,
+                arg_str,
+                cold_attr,
+                inline_attr,
+                leaf_attr,
+                frame_attr,
+                cont,
+                lpad
             ));
             self.emit_inline_label(&cont);
         } else {
@@ -1627,6 +1644,7 @@ impl LlBlock {
                 gc_leaf,
                 no_inline,
                 cold: false,
+                frame: None,
             });
         }
         if let Some((guid, index)) = fallback {
@@ -1661,9 +1679,10 @@ impl LlBlock {
             debug_assert!(
                 cold_attr.is_empty() || !crate::gc_call_effects::site_never_cold(func_name)
             );
+            let frame_attr = self.inline_frame_site_attr();
             self.emit(format!(
-                "invoke {}void @{}({}){} to label %{} unwind label %{}",
-                cc, func_name, arg_str, cold_attr, cont, lpad
+                "invoke {}void @{}({}){}{} to label %{} unwind label %{}",
+                cc, func_name, arg_str, cold_attr, frame_attr, cont, lpad
             ));
             self.emit_inline_label(&cont);
         } else {
@@ -1676,6 +1695,7 @@ impl LlBlock {
                 gc_leaf: false,
                 no_inline: false,
                 cold: false,
+                frame: None,
             });
         }
         if let Some((guid, index)) = fallback {
@@ -1822,6 +1842,13 @@ impl LlBlock {
     /// (`PERRY_COLD_PATHS`).
     fn cold_call_sites(&self) -> bool {
         self.counter.is_cold_arm(&self.label) && crate::module::cold_paths_enabled()
+    }
+
+    fn inline_frame_site_attr(&self) -> String {
+        self.counter
+            .inline_frame_attr()
+            .map(|f| format!(" \"{}\"=\"{f}\"", crate::inst::INLINE_FRAME_ATTR))
+            .unwrap_or_default()
     }
 
     fn cold_site_attr(&self) -> &'static str {
