@@ -39,15 +39,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
-// ELF linker-defined symbols; the executable's bounds are weak, as in
-// `snap_image`, so a runtime linked as a shared object still loads.
+// ELF linker-defined section bounds. The executable's own bounds come from
+// `snap_image::executable_bounds`: a crate declares a weak symbol once.
 unsafe extern "C" {
-    #[linkage = "extern_weak"]
-    static __data_start: *const u8;
-    #[linkage = "extern_weak"]
-    static _end: *const u8;
-    #[linkage = "extern_weak"]
-    static __executable_start: *const u8;
     static __start_perry_strings: u8;
     static __stop_perry_strings: u8;
     static __start_perry_layouts: u8;
@@ -129,9 +123,7 @@ pub(super) fn start(anchor: (usize, usize), tls_block: (usize, usize), program_t
         TRANS.lock().unwrap_or_else(|e| e.into_inner()).owner = Some(std::thread::current().id());
         LIVE_ON.store(true, Relaxed);
     }
-    // SAFETY: an extern_weak static reads as the symbol's address, or null.
-    let lo = unsafe { __data_start } as usize;
-    let hi = unsafe { _end } as usize;
+    let (_, lo, hi) = crate::snap_image::executable_bounds();
     let own = std::ptr::addr_of!(BASELINE) as usize;
     let b = Box::new(Baseline {
         before,
@@ -313,7 +305,10 @@ pub(super) fn at_init(id: u32, out: &str, holds: bool, birth: &dyn Fn(usize) -> 
                 sect(&__start_perry_atoms, &__stop_perry_atoms),
             ],
             tls: (b.tls.0, b.tls.0 + b.tls.1.len()),
-            exe: (__executable_start as usize, _end as usize),
+            exe: {
+                let (start, _, end) = crate::snap_image::executable_bounds();
+                (start, end)
+            },
         }
     };
     if LIVE_ON.load(Relaxed) {
