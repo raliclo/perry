@@ -220,7 +220,10 @@ pub fn guard_imported(module: &mut Module, reads: &[(ImportedClassRead, String)]
     if reads.is_empty() {
         return;
     }
-    let guard = Imported { reads };
+    let guard = Imported {
+        reads,
+        temps: Default::default(),
+    };
     for stmt in &mut module.init {
         rw_stmt(stmt, &guard);
     }
@@ -267,6 +270,15 @@ pub fn strip_unused_markers(module: &mut Module) {
 trait Guard {
     /// The check an access `expr` takes, when `expr` reads a guarded class.
     fn check_for(&self, expr: &Expr) -> Option<Expr>;
+
+    /// The value of class `class` as an operand: what `instanceof` reads when
+    /// its static form moves the check behind its left operand.
+    fn class_value(&self, class: &str) -> Expr {
+        Expr::ClassRef(class.to_string())
+    }
+
+    /// `ScopedTemp` binding `id` to `value` is entered (`Some`) or left (`None`).
+    fn scoped_temp(&self, _id: LocalId, _value: Option<&Expr>) {}
 }
 
 /// The class an expression reads by name.
@@ -305,6 +317,8 @@ impl Guard for Local<'_> {
 
 struct Imported<'a> {
     reads: &'a [(ImportedClassRead, String)],
+    /// Temps bound to a namespace (`ns?.C` binds `ns` once): temp -> namespace.
+    temps: std::cell::RefCell<HashMap<LocalId, String>>,
 }
 
 impl Guard for Imported<'_> {
@@ -318,8 +332,11 @@ impl Guard for Imported<'_> {
             object, property, ..
         } = expr
         {
-            let Expr::ExternFuncRef { name, .. } = object.as_ref() else {
-                return None;
+            let temps = self.temps.borrow();
+            let name = match object.as_ref() {
+                Expr::ExternFuncRef { name, .. } => name,
+                Expr::LocalGet(id) => temps.get(id)?,
+                _ => return None,
             };
             self.reads.iter().find_map(|(read, binding)| match read {
                 ImportedClassRead::Namespace { namespace, member }
@@ -337,6 +354,26 @@ impl Guard for Imported<'_> {
             param_types: Vec::new(),
             return_type: Type::Any,
         })
+    }
+
+    fn class_value(&self, class: &str) -> Expr {
+        Expr::ExternFuncRef {
+            name: class.to_string(),
+            param_types: Vec::new(),
+            return_type: Type::Any,
+        }
+    }
+
+    fn scoped_temp(&self, id: LocalId, value: Option<&Expr>) {
+        let mut temps = self.temps.borrow_mut();
+        match value {
+            Some(Expr::ExternFuncRef { name, .. }) => {
+                temps.insert(id, name.clone());
+            }
+            _ => {
+                temps.remove(&id);
+            }
+        }
     }
 }
 
@@ -501,8 +538,29 @@ fn rw_expr(expr: &mut Expr, g: &dyn Guard) {
     if tdz_check::for_each_check_value_mut(expr, &mut |value| rw_expr(value, g)) {
         return;
     }
+    if let Expr::ScopedTemp { id, value, body } = expr {
+        rw_expr(value, g);
+        g.scoped_temp(*id, Some(value));
+        rw_expr(body, g);
+        g.scoped_temp(*id, None);
+        return;
+    }
     walk_expr_children_mut(expr, &mut |child| rw_expr(child, g));
     if let Some(check) = g.check_for(expr) {
+        // The left operand runs before the class is read, so a check that may
+        // throw goes behind it, as the right operand.
+        if let Expr::InstanceOf {
+            expr: operand,
+            ty,
+            ty_expr: ty_expr @ None,
+        } = expr
+        {
+            if !is_inert(operand) {
+                let value = g.class_value(ty);
+                *ty_expr = Some(Box::new(Expr::Sequence(vec![check, value])));
+                return;
+            }
+        }
         let access = std::mem::replace(expr, Expr::Undefined);
         *expr = Expr::Sequence(vec![check, access]);
     } else {
@@ -513,7 +571,9 @@ fn rw_expr(expr: &mut Expr, g: &dyn Guard) {
 /// `(guard, C).p` becomes `(guard, C.p)`, and likewise for a call, `new` or
 /// `instanceof` whose class operand carries the guard: the class operand is
 /// evaluated first, and the access keeps the shape later passes recognize (a
-/// static member read, a static call, a class `instanceof`).
+/// static member read, a static call, a class `instanceof`). An `instanceof`
+/// whose left operand is not inert keeps the guard on its right operand, which
+/// runs after the left one.
 fn lift(expr: &mut Expr) {
     let operand = match expr {
         Expr::PropertyGet { object, .. } | Expr::IndexGet { object, .. } => object.as_mut(),
@@ -521,9 +581,10 @@ fn lift(expr: &mut Expr) {
         | Expr::CallSpread { callee, .. }
         | Expr::NewDynamic { callee, .. } => callee.as_mut(),
         Expr::InstanceOf {
+            expr: operand,
             ty_expr: Some(ty_expr),
             ..
-        } => ty_expr.as_mut(),
+        } if is_inert(operand) => ty_expr.as_mut(),
         _ => return,
     };
     let Expr::Sequence(parts) = operand else {
@@ -537,6 +598,21 @@ fn lift(expr: &mut Expr) {
     *operand = inner;
     let access = std::mem::replace(expr, Expr::Undefined);
     *expr = Expr::Sequence(vec![guard, access]);
+}
+
+/// An operand whose evaluation has no effect a dead-zone check can reorder.
+fn is_inert(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::LocalGet(_)
+            | Expr::This
+            | Expr::Undefined
+            | Expr::Null
+            | Expr::Bool(_)
+            | Expr::Number(_)
+            | Expr::Integer(_)
+            | Expr::String(_)
+    )
 }
 
 #[cfg(test)]

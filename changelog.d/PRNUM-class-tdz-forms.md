@@ -1,0 +1,1 @@
+- The class dead-zone check covers more read forms (#16670): `f() instanceof C` runs `f()` before throwing, `ns?.C` and a namespace re-exported by name (`export { ns } from` of an `export * as ns`) throw like `ns.C`, and a name two `export *` bind differently is not treated as the class one of them exports.

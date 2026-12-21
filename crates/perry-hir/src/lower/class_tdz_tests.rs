@@ -163,3 +163,58 @@ fn removing_markers_keeps_each_class_on_its_first_statement() {
     assert!(!has_marker(&module));
     assert_eq!(first(&module), before);
 }
+
+/// #16670: an `instanceof` with an effectful left operand runs it before the
+/// check, which moves to the right operand; an inert one keeps the class form.
+#[test]
+fn an_effectful_instanceof_operand_runs_before_the_check() {
+    let mut module = lower(
+        "function lhs(): any { return {}; }\n\
+         let x: any = {};\n\
+         try { lhs() instanceof C; } catch (e) {}\n\
+         try { x instanceof C; } catch (e) {}\n\
+         class C {}\n\
+         export {};",
+    );
+    apply_local(&mut module, false);
+    assert_eq!(class_checks(&module), ["C", "C"], "{module:#?}");
+    let mut right_operand_checks = 0;
+    tdz_check::for_each_module_expr(&module, &mut |expr| {
+        if let Expr::InstanceOf { expr, ty_expr, .. } = expr {
+            match ty_expr.as_deref() {
+                Some(Expr::Sequence(parts)) => {
+                    assert!(matches!(expr.as_ref(), Expr::Call { .. }), "{expr:?}");
+                    assert!(tdz_check::checked_binding(&parts[0]).is_some());
+                    assert!(matches!(&parts[1], Expr::ClassRef(c) if c == "C"));
+                    right_operand_checks += 1;
+                }
+                None => assert!(matches!(expr.as_ref(), Expr::LocalGet(_)), "{expr:?}"),
+                other => panic!("{other:?}"),
+            }
+        }
+    });
+    assert_eq!(right_operand_checks, 1, "{module:#?}");
+}
+
+/// #16670: `ns?.C` binds the namespace to a temp; the member read through the
+/// temp is guarded like `ns.C`.
+#[test]
+fn an_optional_namespace_member_read_is_guarded() {
+    let mut module = lower(
+        "import * as nsA from './a';\n\
+         export function g() { return [nsA?.C, (nsA as any)?.D]; }",
+    );
+    let binding = "__perry_class_binding_C__from_a".to_string();
+    guard_imported(
+        &mut module,
+        &[(
+            ImportedClassRead::Namespace {
+                namespace: "nsA".into(),
+                member: "C".into(),
+            },
+            binding.clone(),
+        )],
+    );
+    let ir = format!("{module:?}");
+    assert_eq!(ir.matches(binding.as_str()).count(), 1, "{ir}");
+}
