@@ -176,8 +176,8 @@ static mut PROBE: u64 = 0x1234_5678;
 fn a_changed_data_word_naming_a_cell_is_a_root_word() {
     let text = b"root word probe string, long enough to stay a heap cell!!";
     let s = crate::string::js_string_from_bytes(text.as_ptr(), text.len() as u32);
-    let lo = std::ptr::addr_of!(__data_start) as usize;
-    let hi = std::ptr::addr_of!(_end) as usize;
+    let lo = unsafe { __data_start } as usize;
+    let hi = unsafe { _end } as usize;
     let base = Baseline {
         data: copy(lo, hi),
         tls: (0, Vec::new()),
@@ -269,8 +269,8 @@ static PROBE_TLS: std::cell::Cell<u64> = std::cell::Cell::new(0x77);
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 fn probe_baseline() -> (Baseline, usize) {
-    let lo = std::ptr::addr_of!(__data_start) as usize;
-    let hi = std::ptr::addr_of!(_end) as usize;
+    let lo = unsafe { __data_start } as usize;
+    let hi = unsafe { _end } as usize;
     let mut fs = 0usize;
     // SAFETY: ARCH_GET_FS stores the thread pointer.
     unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1003, &mut fs as *mut usize) };
@@ -316,7 +316,7 @@ fn a_runtime_thread_local_word_written_after_the_baseline_is_a_root_word() {
 #[test]
 fn a_word_the_capture_writes_after_the_first_copy_is_not_a_root_word() {
     let probe = std::ptr::addr_of_mut!(PROBE);
-    let lo = std::ptr::addr_of!(__data_start) as usize;
+    let lo = unsafe { __data_start } as usize;
     let (mut base, _) = probe_baseline();
     let want = (probe as usize - lo) as u64;
     // SAFETY: a test-owned static, written by the tests that use it.
@@ -617,7 +617,7 @@ fn module_inits_registered_in_the_path_registry_become_a_replay_record() {
         .iter()
         .find(|r| r.key == key)
         .expect("the entry is in the record");
-    let exe = std::ptr::addr_of!(__executable_start) as usize;
+    let exe = unsafe { __executable_start } as usize;
     assert_eq!(
         r.init_off,
         (registry_probe_init as *const () as usize - exe) as u64
