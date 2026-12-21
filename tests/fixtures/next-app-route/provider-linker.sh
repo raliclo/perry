@@ -65,7 +65,11 @@ if [[ "$saw_runtime_rlib" != true ]]; then
         # into the one-character glob `?`, so the line still names that export.
         passthrough=()
         rewritten=""
+        output=""
+        previous=""
         for argument in "${original_arguments[@]}"; do
+            [[ "$previous" == -o ]] && output=$argument
+            previous=$argument
             if [[ "$argument" == -Wl,--version-script=* ]]; then
                 rewritten=$(mktemp "${TMPDIR:-/tmp}/perry-next-version-script.XXXXXX")
                 perl -ne 'chomp; if (/^(\s*)(.+);$/ && $2 ne "*" && $2 ne "}") {
@@ -77,6 +81,13 @@ if [[ "$saw_runtime_rlib" != true ]]; then
             fi
             passthrough+=("$argument")
         done
+        # rustc's dylib exports list only Rust items. The runtime's C and IR
+        # shims (`perry_trap_call`, from build.rs's native archives) are left
+        # local, yet the stdlib provider calls them through the runtime's
+        # inlined code, as a static link resolves them from the archive.
+        if [[ -n "$rewritten" && "${output##*/}" == libperry_runtime*.so ]]; then
+            perl -0pi -e 's/^(\s*global:\s*\n)/$1    perry_*;\n/m or die "version script has no global list\n"' "$rewritten"
+        fi
         status=0
         "$real_cc" "${passthrough[@]}" || status=$?
         [[ -n "$rewritten" ]] && rm -f "$rewritten"
