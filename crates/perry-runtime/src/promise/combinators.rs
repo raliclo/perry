@@ -435,8 +435,11 @@ pub(super) fn combinator_items(value: f64, step_protocol: bool) -> Result<Combin
     }
     let jsval = JSValue::from_bits(value.to_bits());
     if jsval.is_any_string() {
+        // An inline (SSO) string has no header behind its bits: the unified
+        // accessor gives every string a `StringHeader`.
+        let string = crate::value::js_get_string_pointer_unified(value);
         return Ok(CombinatorItems::Listed(crate::array::js_array_clone(
-            crate::value::js_nanbox_get_pointer(value) as *const crate::array::ArrayHeader,
+            string as *const crate::array::ArrayHeader,
         )));
     }
     if !jsval.is_pointer() {

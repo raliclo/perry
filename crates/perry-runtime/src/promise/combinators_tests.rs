@@ -227,3 +227,19 @@ fn promise_all_with_shared_pending_input_resolves_both() {
         );
     }
 }
+
+#[test]
+fn iterable_to_array_steps_an_inline_short_string() {
+    for (bytes, heap) in [(&b"abc"[..], false), (&b"abc"[..], true)] {
+        let value = if heap {
+            let s = crate::string::js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32);
+            f64::from_bits(crate::value::JSValue::string_ptr(s).bits())
+        } else {
+            f64::from_bits(crate::value::JSValue::short_string_unchecked(bytes).bits())
+        };
+        let arr = combinator_iterable_to_array(value).expect("a string is iterable");
+        assert_eq!(unsafe { (*arr).length }, 3, "heap={heap}");
+        let first = crate::value::JSValue::from_bits(js_array_get_f64(arr, 0).to_bits());
+        assert!(first.is_any_string(), "heap={heap}");
+    }
+}
