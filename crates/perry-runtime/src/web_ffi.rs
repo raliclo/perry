@@ -10,7 +10,7 @@
 //!
 //! An object of the page is an ordinary object here ([`PAGE_OBJECT`]) whose payload is
 //! the id the host keeps it under. Its prototype asks the page for its text, its JSON
-//! and its `then`. [`sweep`] tells the host which ids the collector has freed.
+//! and its `then`. [`release_dead`] tells the host which ids the collector has freed.
 //! [`members`] reads, calls and iterates it on the page.
 
 use crate::closure::{ClosureHeader, JsThis};
@@ -27,6 +27,8 @@ mod table;
 mod tests;
 #[cfg(test)]
 use tests::page::*;
+#[cfg(test)]
+mod weak_tests;
 
 /// U+FDD0, a noncharacter: no text a program means to show starts with it.
 const MARK: &[u8] = "\u{FDD0}".as_bytes();
@@ -50,18 +52,22 @@ const MAX_FUNCTION_ID: u32 = i32::MAX as u32;
 
 #[derive(Default)]
 struct Pages {
-    /// The `WeakRef` of each page object the program was given, by id.
+    /// Each page object the program was given, by id, held weakly: [`scan`] only
+    /// rewrites a moved object and [`prune_dead_pages`] replaces a dead one with
+    /// [`DEAD`]. An id stays taken until [`release_dead`] told the host of it.
     live: IdTable,
-    /// The size of `live` that runs the next [`sweep`].
-    sweep_at: usize,
+    /// The ids whose object died, in the order the collector found them.
+    dead: Vec<u32>,
 }
+
+/// The slot of a page object that died and whose id the host still holds.
+const DEAD: f64 = f64::from_bits(crate::value::TAG_NULL);
 
 // The shape every page object after the first is born in.
 crate::birth_memo!(static PAGE_BIRTH);
 
 /// What one page object is taken to cost the page, so holding many drives a collection.
 const PAGE_OBJECT_BYTES: usize = 1024;
-const MIN_SWEEP: usize = 64;
 
 crate::perry_thread_local! {
     static TEXT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -198,10 +204,15 @@ pub extern "C" fn perry_web_ffi_page_id(bits: u64) -> u32 {
 /// The program's object for the page object `id`, or `undefined` once it was collected.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_web_ffi_page_object(id: u32) -> u64 {
-    let weak = PAGES.with(|pages| pages.borrow().live.get(id));
-    weak.map_or(crate::value::TAG_UNDEFINED, |weak| {
-        crate::weakref::js_weakref_deref(weak).to_bits()
-    })
+    let object = PAGES.with(|pages| pages.borrow().live.get(id));
+    match object.map(f64::to_bits) {
+        Some(bits) if JSValue::from_bits(bits).is_pointer() => {
+            // The table does not trace it, so a mark in progress may not have seen it.
+            gc::gc_weak_read_shade(bits);
+            bits
+        }
+        _ => crate::value::TAG_UNDEFINED,
+    }
 }
 
 /// Makes the program's object for a page object the host stores under the id that
@@ -210,38 +221,41 @@ pub extern "C" fn perry_web_ffi_page_object(id: u32) -> u64 {
 pub extern "C" fn perry_web_ffi_page_new() -> u64 {
     register();
     members::OPS.set(&members::PAGE_OPS);
-    sweep();
+    release_dead();
     let Some(id) = PAGES.with(|pages| pages.borrow().live.next_id(u32::MAX)) else {
         return crate::value::TAG_UNDEFINED;
     };
-    let scope = RuntimeHandleScope::new();
+    // A collection here only marks ids dead, so `id` is still the one `insert` takes.
     // Exotic: the page answers reads the object's shape cannot (`members::read`).
     let object =
         native_payload::alloc_memo_exotic_read(&PAGE_OBJECT, id, PAGE_OBJECT_BYTES, &PAGE_BIRTH);
-    let object = scope.root_nanbox_f64(object);
-    let weak = crate::weakref::js_weakref_new(object.get_nanbox_f64());
-    let weak = js_nanbox_pointer(weak as i64);
-    let stored = PAGES.with(|pages| pages.borrow_mut().live.insert(weak, u32::MAX));
+    let stored = PAGES.with(|pages| pages.borrow_mut().live.insert(object, u32::MAX));
     debug_assert_eq!(stored, Some(id));
-    object.get_nanbox_u64()
+    object.to_bits()
 }
 
-/// Releases the page objects whose `WeakRef` the collector has cleared. Running only
-/// when the table has doubled keeps the cost of each new object constant.
-fn sweep() {
+/// Tells the host of each id whose object died, then frees the id: the host has
+/// forgotten it before any new object can take it.
+fn release_dead() {
+    let dead = PAGES.with(|pages| std::mem::take(&mut pages.borrow_mut().dead));
+    for id in dead {
+        unsafe { perry_page_release(id) };
+        PAGES.with(|pages| pages.borrow_mut().live.remove(id));
+    }
+}
+
+/// The `gc::dead_owner` prune of the page table: marks each page object this
+/// collection found dead, before the collector can reuse its memory.
+pub(crate) fn prune_dead_pages(is_dead: &dyn Fn(usize) -> bool) {
     PAGES.with(|pages| {
         let pages = &mut *pages.borrow_mut();
-        if pages.live.len() < pages.sweep_at.max(MIN_SWEEP) {
-            return;
-        }
-        pages.live.retain(|id, weak| {
-            let alive = !crate::weakref::weakref_is_cleared(weak);
-            if !alive {
-                unsafe { perry_page_release(id) };
+        for (index, slot) in pages.live.slots_mut().iter_mut().enumerate() {
+            let value = JSValue::from_bits(slot.to_bits());
+            if value.is_pointer() && is_dead(value.as_pointer::<u8>() as usize) {
+                *slot = DEAD;
+                pages.dead.push(index as u32 + 1);
             }
-            alive
-        });
-        pages.sweep_at = pages.live.len() * 2;
+        }
     });
 }
 
@@ -252,8 +266,8 @@ fn scan(visitor: &mut gc::RuntimeRootVisitor<'_>) {
         }
     });
     PAGES.with(|pages| {
-        for weak in pages.borrow_mut().live.slots_mut() {
-            visitor.visit_nanbox_f64_slot(weak);
+        for object in pages.borrow_mut().live.slots_mut() {
+            visitor.visit_metadata_nanbox_f64_slot(object);
         }
     });
     FUNCTIONS.with(|functions| {
