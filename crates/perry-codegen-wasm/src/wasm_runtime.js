@@ -2914,6 +2914,13 @@ function __arrayIterationPatched() {
 function __isObject(v) {
   return v !== null && (typeof v === "object" || typeof v === "function");
 }
+function __invokeCallable(fn, thisArg, args) {
+  const result = typeof fn === "function"
+    ? __reflectApply(fn, thisArg, args)
+    : __memDispatch.reflect_apply(fn, thisArg, args);
+  __memDispatch.propagate_exception(true);
+  return result;
+}
 function __iteratorClose(iter) {
   const ret = iter.return;
   if (ret === undefined || ret === null) return;
@@ -2922,16 +2929,45 @@ function __iteratorClose(iter) {
   if (!__isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
 }
 function __iteratorStep(iter, next, read) {
-  if (typeof next !== "function") throw new TypeError(`${String(next)} is not a function`);
-  const result = __reflectApply(next, iter, []);
+  if (__typeOf(next) !== "function") throw new TypeError(`${String(next)} is not a function`);
+  const result = __invokeCallable(next, iter, []);
   if (!__isObject(result)) throw new TypeError(`Iterator result ${String(result)} is not an object`);
   const done = Boolean(result.done);
   __iteratorStepValue = !done && read !== false ? result.value : undefined;
   return done;
 }
+// A value whose `[Symbol.iterator]` is a Perry closure, as a host iterable that drives
+// it through the program's `next` and `return`; any other value is returned as is.
+function __hostIterable(v) {
+  const iterate = v?.[Symbol.iterator];
+  if (typeof iterate === "function" || __typeOf(iterate) !== "function") return v;
+  return {
+    [Symbol.iterator]() {
+      const it = __invokeCallable(iterate, v, []);
+      const next = it.next;
+      return {
+        next() {
+          const done = __iteratorStep(it, next, true);
+          return { value: __iteratorStepValue, done };
+        },
+        return() {
+          __iteratorClose(it);
+          return { value: undefined, done: true };
+        },
+      };
+    },
+  };
+}
 function __iterableToArray(v) {
   if (Array.isArray(v)) return v;
-  if (v !== null && v !== undefined && typeof v[Symbol.iterator] === "function") return Array.from(v);
+  const iterate = v?.[Symbol.iterator];
+  if (__typeOf(iterate) === "function") {
+    const it = __invokeCallable(iterate, v, []);
+    const out = [];
+    const next = it.next;
+    while (!__iteratorStep(it, next, true)) out.push(__iteratorStepValue);
+    return out;
+  }
   const out = [];
   if (__isObject(v)) {
     const next = v.next;
@@ -2998,8 +3034,10 @@ const __memDispatch = {
     if (!done) while (!__iteratorStep(iter, next, true)) out.push(__iteratorStepValue);
     return out;
   },
-  rt_getIterator: (v) => v !== null && v !== undefined && typeof v[Symbol.iterator] === "function"
-    ? v[Symbol.iterator]() : v,
+  rt_getIterator: (v) => {
+    const iterate = v?.[Symbol.iterator];
+    return __typeOf(iterate) === "function" ? __invokeCallable(iterate, v, []) : v;
+  },
   rt_getAsyncIterator: (v) => {
     const own = v?.[Symbol.asyncIterator];
     const isAsync = own !== undefined && own !== null;
@@ -3447,18 +3485,19 @@ const __memDispatch = {
   array_reverse: (arr) => { if (__arrayOrTyped(arr)) arr.reverse(); return arr; },
   array_flat: (arr) => Array.isArray(arr) ? arr.flat() : [],
   array_is_array: (val) => Array.isArray(val) ? 1 : 0,
-  array_from: (val) => Array.from(val),
+  array_from: (val) => Array.from(__hostIterable(val)),
   // `Array.from(value, mapFn, thisArg)`: mapFn receives (element, index), with `this`
   // bound to thisArg. An undefined mapFn maps nothing; any other value that is not
   // callable is a TypeError before `value` is read. An exception mapFn left pending is
   // thrown here, so the host stops and closes the iterator.
   array_from_mapped: (val, fn, thisArg) => {
-    if (fn === undefined) return Array.from(val);
+    if (fn === undefined) return Array.from(__hostIterable(val));
     if (__typeOf(fn) !== 'function') {
       const what = fn === null ? 'object null' : typeof fn === 'string' ? `string "${fn}"`
         : ['object', 'bigint', 'symbol'].includes(typeof fn) ? typeof fn : `${typeof fn} ${fn}`;
       throw new TypeError(`${what} is not a function`);
     }
+    val = __hostIterable(val);
     return Array.from(val, (v, i) => {
       return __runWasmBoundary(() => __memDispatch.reflect_apply(fn, thisArg, [v, i]));
     });
@@ -3468,8 +3507,8 @@ const __memDispatch = {
   // overflows the stack for a large source.
   array_push_spread: (target, source) => {
     const iterate = source?.[Symbol.iterator];
-    if (Array.isArray(target) && typeof iterate === 'function') {
-      const it = __reflectApply(iterate, source, []);
+    if (Array.isArray(target) && __typeOf(iterate) === 'function') {
+      const it = __invokeCallable(iterate, source, []);
       const next = it.next;
       while (!__iteratorStep(it, next, true)) target.push(__iteratorStepValue);
     }
