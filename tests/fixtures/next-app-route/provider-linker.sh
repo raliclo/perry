@@ -57,6 +57,31 @@ if [[ "$saw_runtime_rlib" != true ]]; then
         exec "$real_cc" "${original_arguments[@]}" \
             -framework CoreFoundation -framework Foundation
     fi
+    if [[ "$host_os" == Linux ]]; then
+        # rustc writes the export names into its version script unquoted, one
+        # `name;` per line. A runtime fn_info export is spelled from its ABI
+        # builder tokens (`...::with_rest(1 );`), and GNU ld and lld reject the
+        # whole script at the first `(`. Turn each byte outside a plain symbol
+        # into the one-character glob `?`, so the line still names that export.
+        passthrough=()
+        rewritten=""
+        for argument in "${original_arguments[@]}"; do
+            if [[ "$argument" == -Wl,--version-script=* ]]; then
+                rewritten=$(mktemp "${TMPDIR:-/tmp}/perry-next-version-script.XXXXXX")
+                perl -ne 'chomp; if (/^(\s*)(.+);$/ && $2 ne "*" && $2 ne "}") {
+                    my ($indent, $name) = ($1, $2);
+                    $name =~ s/[^A-Za-z0-9_.\$]/?/g;
+                    print "$indent$name;\n";
+                } else { print "$_\n" }' "${argument#-Wl,--version-script=}" >"$rewritten"
+                argument="-Wl,--version-script=$rewritten"
+            fi
+            passthrough+=("$argument")
+        done
+        status=0
+        "$real_cc" "${passthrough[@]}" || status=$?
+        [[ -n "$rewritten" ]] && rm -f "$rewritten"
+        exit "$status"
+    fi
     exec "$real_cc" "${original_arguments[@]}"
 fi
 
