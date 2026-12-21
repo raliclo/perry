@@ -300,6 +300,15 @@ fn read_file_or_reject(path: &str) -> Result<Vec<u8>, f64> {
         .map_err(|err| unsafe { crate::fs::build_fs_error_value(&err, "open", path) })
 }
 
+/// The bytes and MIME type of a `Bun.file(path)` value used as a Fetch body
+/// (`new Response(Bun.file(path))`), or `None` for any other value. A file
+/// that cannot be read gives an empty body.
+pub fn bun_file_body(value: f64) -> Option<(Vec<u8>, &'static str)> {
+    let path = value_to_string(object_field(value, BUN_FILE_PATH_KEY)?);
+    let bytes = read_file_or_reject(&path).unwrap_or_default();
+    Some((bytes, mime_type_for_path(&path)))
+}
+
 extern "C" fn bun_file_text(closure: *const ClosureHeader, _this: crate::closure::JsThis) -> f64 {
     let path = value_to_string(captured(closure));
     match read_file_or_reject(&path) {

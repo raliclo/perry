@@ -119,6 +119,14 @@ pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
             }
         }
     }
+    // `new Response(Bun.file(path))`: the file's bytes, typed by its extension
+    // as Bun types them. A BunFile is a plain object, so without this arm the
+    // ToString fallback below sent `[object Object]`.
+    if let Some((bytes, mime)) = perry_runtime::bun_compat::bun_file_body(value) {
+        set_pending_fetch_body_bytes(Some(bytes));
+        set_pending_fetch_body_content_type(Some(mime));
+        return 0;
+    }
     // A heap-object body — a boxed `String` (hono's `raw()` / JSX `c.html()`
     // returns `new String(value)` with an `isEscaped` expando), an array, or a
     // plain object — is a `POINTER_TAG` value. `js_get_string_pointer_unified`
