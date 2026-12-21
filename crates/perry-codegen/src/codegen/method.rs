@@ -1252,7 +1252,15 @@ pub(super) fn compile_method(
         } else {
             None
         };
-        if !live_super && dynamic_parent_owner.is_none() && local_parent_ctor.is_none() {
+        // A `super(...)` that calls the parent's standalone constructor
+        // (`expr::super_frame`) stages the root through the parent there.
+        let super_calls_parent =
+            crate::expr::super_frame::called_parent(&ctx, class, method_body).is_some();
+        if !live_super
+            && dynamic_parent_owner.is_none()
+            && local_parent_ctor.is_none()
+            && !super_calls_parent
+        {
             let init_mode = if class.extends_name.is_some() {
                 crate::lower_call::FieldInitMode::AncestorsOnly
             } else if class.extends_expr.is_some() {

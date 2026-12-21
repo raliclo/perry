@@ -176,6 +176,15 @@ impl CaptureFill {
 /// declaration by `js_class_register_capture_values`) holds the correct
 /// captured values. `fill = None` keeps the prior `undefined` fill (no
 /// behavior change for non-capturing/unknown classes).
+pub(crate) fn constructor_param_values(
+    ctx: &mut FnCtx<'_>,
+    params: &[Param],
+    lowered_args: &[String],
+    capture_fill: Option<CaptureFill>,
+) -> Vec<String> {
+    inline_constructor_param_values_with_class(ctx, params, lowered_args, capture_fill)
+}
+
 fn inline_constructor_param_values_with_class(
     ctx: &mut FnCtx<'_>,
     params: &[Param],

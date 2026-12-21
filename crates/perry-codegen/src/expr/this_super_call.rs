@@ -1648,85 +1648,137 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
                     .get(effective_parent_name.as_str())
                     .copied()
                     .map(crate::lower_call::CaptureFill::backfill);
-                let saved_scope = bind_inline_constructor_params(
-                    ctx,
-                    &parent_ctor.params,
-                    &lowered_args,
-                    super_args,
-                    parent_capture_fill,
-                );
-                // #9081: the parent body is lowered into THIS function's
-                // frame, but the frame's slot map never saw the parent's
-                // locals — root them (and the params just bound) before any
-                // statement of the body can allocate.
-                crate::expr::root_inlined_ctor_pointer_locals(
-                    ctx,
-                    &parent_ctor.params,
-                    &parent_ctor.body,
-                );
-
-                let parent_is_derived = effective_parent_class.extends.is_some()
-                    || effective_parent_class.extends_name.is_some()
-                    || effective_parent_class.native_extends.is_some()
-                    || effective_parent_class.extends_expr.is_some();
-                let parent_result_slot = ctx.func.alloca_entry(DOUBLE);
-                ctx.block().store(
-                    DOUBLE,
-                    &double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)),
-                    &parent_result_slot,
-                );
-                let parent_after_idx = ctx.new_block("super.parent.return.after");
-                let parent_after_label = ctx.block_label(parent_after_idx);
-                ctx.inline_ctor_return.push(super::InlineCtorReturn {
-                    result_slot: parent_result_slot,
-                    after_label: parent_after_label.clone(),
-                    is_derived: parent_is_derived,
-                    family_run: None,
-                    bind_watch: None,
-                });
-                ctx.class_stack.push(effective_parent_name.clone());
-                if parent_is_derived {
-                    push_shared_super_called_slot(ctx);
-                }
-                // This body is inlined into the caller, but a `return` in the
-                // base constructor completes only that constructor.  It must
-                // not pop any `try` handlers belonging to the source-level
-                // `super()` call site. Keep the caller's EH scope active for
-                // emitted invokes while making return cleanup relative to the
-                // inlined body itself.
-                let caller_try_depth = ctx.try_depth;
-                ctx.try_depth = 0;
-                crate::verify_facts::body_entry(ctx, parent_ctor.id, "");
-                let lower_result = crate::stmt::lower_stmts(ctx, &parent_ctor.body);
-                ctx.try_depth = caller_try_depth;
-                lower_result?;
-                ctx.class_stack.pop();
-                let parent_return = ctx
-                    .inline_ctor_return
-                    .pop()
-                    .expect("super parent constructor return target");
-                if !ctx.block().is_terminated() {
-                    ctx.block().br(&parent_after_label);
-                }
-                ctx.current_block = parent_after_idx;
-                if parent_is_derived {
-                    pop_shared_super_called_slot(ctx);
-                }
-                let parent_raw = ctx.block().load(DOUBLE, &parent_return.result_slot);
-                if let Some(this_slot) = ctx.this_stack.last().cloned() {
-                    let inherited_this = ctx.block().load(DOUBLE, &this_slot);
-                    let effective_this = crate::lower_call::emit_ctor_return_override(
+                let called = current_class
+                    .constructor
+                    .as_ref()
+                    .and_then(|ctor| {
+                        super::super_frame::called_parent(ctx, current_class, &ctor.body)
+                    })
+                    .filter(|(name, _)| *name == effective_parent_name);
+                if called.is_some() {
+                    let symbol = ctx
+                        .methods
+                        .get(&(
+                            effective_parent_name.clone(),
+                            format!("{effective_parent_name}_constructor"),
+                        ))
+                        .cloned()
+                        .expect("super_frame::called_parent checked the symbol");
+                    let mut values = crate::lower_call::constructor_param_values(
                         ctx,
-                        &inherited_this,
-                        &parent_raw,
-                        parent_return.is_derived,
+                        &parent_ctor.params,
+                        &lowered_args,
+                        parent_capture_fill,
                     );
-                    bind_derived_this_after_super(ctx);
-                    super_binding_done = true;
-                    ctx.block().store(DOUBLE, &effective_this, &this_slot);
-                }
+                    let undef = double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
+                    values.resize(parent_ctor.params.len(), undef.clone());
+                    // Nothing between the argument values and the call can
+                    // collect; the receiver is read from its bound slot last.
+                    let this_box = match ctx.this_stack.last().cloned() {
+                        Some(slot) => ctx.block().load(DOUBLE, &slot),
+                        None => undef,
+                    };
+                    let mut call_args: Vec<(crate::types::LlvmType, &str)> =
+                        vec![(DOUBLE, this_box.as_str())];
+                    call_args.extend(values.iter().map(|v| (DOUBLE, v.as_str())));
+                    let parent_raw = ctx.block().call(DOUBLE, &symbol, &call_args);
+                    let parent_is_derived = effective_parent_class.extends.is_some()
+                        || effective_parent_class.extends_name.is_some()
+                        || effective_parent_class.native_extends.is_some()
+                        || effective_parent_class.extends_expr.is_some();
+                    if let Some(this_slot) = ctx.this_stack.last().cloned() {
+                        let inherited_this = ctx.block().load(DOUBLE, &this_slot);
+                        let effective_this = crate::lower_call::emit_ctor_return_override(
+                            ctx,
+                            &inherited_this,
+                            &parent_raw,
+                            parent_is_derived,
+                        );
+                        bind_derived_this_after_super(ctx);
+                        super_binding_done = true;
+                        ctx.block().store(DOUBLE, &effective_this, &this_slot);
+                    }
+                } else {
+                    let saved_scope = bind_inline_constructor_params(
+                        ctx,
+                        &parent_ctor.params,
+                        &lowered_args,
+                        super_args,
+                        parent_capture_fill,
+                    );
+                    // #9081: the parent body is lowered into THIS function's
+                    // frame, but the frame's slot map never saw the parent's
+                    // locals — root them (and the params just bound) before any
+                    // statement of the body can allocate.
+                    crate::expr::root_inlined_ctor_pointer_locals(
+                        ctx,
+                        &parent_ctor.params,
+                        &parent_ctor.body,
+                    );
 
-                restore_inline_constructor_scope(ctx, saved_scope);
+                    let parent_is_derived = effective_parent_class.extends.is_some()
+                        || effective_parent_class.extends_name.is_some()
+                        || effective_parent_class.native_extends.is_some()
+                        || effective_parent_class.extends_expr.is_some();
+                    let parent_result_slot = ctx.func.alloca_entry(DOUBLE);
+                    ctx.block().store(
+                        DOUBLE,
+                        &double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)),
+                        &parent_result_slot,
+                    );
+                    let parent_after_idx = ctx.new_block("super.parent.return.after");
+                    let parent_after_label = ctx.block_label(parent_after_idx);
+                    ctx.inline_ctor_return.push(super::InlineCtorReturn {
+                        result_slot: parent_result_slot,
+                        after_label: parent_after_label.clone(),
+                        is_derived: parent_is_derived,
+                        family_run: None,
+                        bind_watch: None,
+                    });
+                    ctx.class_stack.push(effective_parent_name.clone());
+                    if parent_is_derived {
+                        push_shared_super_called_slot(ctx);
+                    }
+                    // This body is inlined into the caller, but a `return` in the
+                    // base constructor completes only that constructor.  It must
+                    // not pop any `try` handlers belonging to the source-level
+                    // `super()` call site. Keep the caller's EH scope active for
+                    // emitted invokes while making return cleanup relative to the
+                    // inlined body itself.
+                    let caller_try_depth = ctx.try_depth;
+                    ctx.try_depth = 0;
+                    crate::verify_facts::body_entry(ctx, parent_ctor.id, "");
+                    let lower_result = crate::stmt::lower_stmts(ctx, &parent_ctor.body);
+                    ctx.try_depth = caller_try_depth;
+                    lower_result?;
+                    ctx.class_stack.pop();
+                    let parent_return = ctx
+                        .inline_ctor_return
+                        .pop()
+                        .expect("super parent constructor return target");
+                    if !ctx.block().is_terminated() {
+                        ctx.block().br(&parent_after_label);
+                    }
+                    ctx.current_block = parent_after_idx;
+                    if parent_is_derived {
+                        pop_shared_super_called_slot(ctx);
+                    }
+                    let parent_raw = ctx.block().load(DOUBLE, &parent_return.result_slot);
+                    if let Some(this_slot) = ctx.this_stack.last().cloned() {
+                        let inherited_this = ctx.block().load(DOUBLE, &this_slot);
+                        let effective_this = crate::lower_call::emit_ctor_return_override(
+                            ctx,
+                            &inherited_this,
+                            &parent_raw,
+                            parent_return.is_derived,
+                        );
+                        bind_derived_this_after_super(ctx);
+                        super_binding_done = true;
+                        ctx.block().store(DOUBLE, &effective_this, &this_slot);
+                    }
+
+                    restore_inline_constructor_scope(ctx, saved_scope);
+                }
             } else if let Some(_error_kind) = {
                 // Issue #573: walk the chain from `effective_parent_class`
                 // upward; if it terminates at an Error-like built-in,

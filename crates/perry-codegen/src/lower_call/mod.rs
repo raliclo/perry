@@ -208,7 +208,8 @@ pub(crate) use new::{
     emit_class_capture_writeback, lower_new, lower_new_checked, lower_new_member_captured,
 };
 pub(crate) use new_ctor_args::{
-    bind_inline_constructor_params, restore_inline_constructor_scope, CaptureFill,
+    bind_inline_constructor_params, constructor_param_values, restore_inline_constructor_scope,
+    CaptureFill,
 };
 // The derived-ctor no-super static-throw predicates (shared with the
 // standalone-ctor-symbol path in `codegen/method.rs`, which is the default
@@ -226,8 +227,8 @@ pub(crate) use new_helpers::{
 // `expr/this_super_call.rs`, which are the two places a derived constructor can
 // reach the base.
 pub(crate) use new_helpers::{
-    emit_native_instance_base_init, exotic_builtin_base_in_chain, native_instance_base_in_chain,
-    NativeInstanceBase,
+    emit_native_instance_base_init, exotic_builtin_base_in_chain, local_constructor_symbol_exists,
+    native_instance_base_in_chain, NativeInstanceBase,
 };
 // `extract_options_fields` is consumed by `expr.rs` as
 // `crate::lower_call::extract_options_fields` — keep that path stable.

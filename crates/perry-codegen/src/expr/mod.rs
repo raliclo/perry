@@ -3650,6 +3650,7 @@ pub(crate) mod static_method;
 pub(crate) mod store_census;
 mod string_regex_proc;
 pub(crate) mod super_constructor;
+pub(crate) mod super_frame;
 pub(crate) mod super_method;
 #[cfg(test)]
 mod super_property_set_order_tests;
