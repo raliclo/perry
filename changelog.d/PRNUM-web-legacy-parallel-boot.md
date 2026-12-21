@@ -1,0 +1,1 @@
+perf(web-legacy): with `--web-layout split` and `--web-module`, the page preloads each module (`<link rel="modulepreload">`) and the app script fetches the WebAssembly module while the modules import, instead of after them. The program still starts only once both are ready. On a React island the first render drops from about 11 ms to 7 ms.

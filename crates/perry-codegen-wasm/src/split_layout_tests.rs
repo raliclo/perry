@@ -240,6 +240,7 @@ const wasmBytes = Buffer.from("{wasm_b64}", "base64");
 const fetched = [];
 globalThis.fetch = async (url) => {{
   fetched.push(String(url));
+  globalThis.SIDE_AT_FETCH ??= String(globalThis.SIDE);
   return new Response(wasmBytes, {{headers: {{"Content-Type": {content_type:?}}}}});
 }};
 {runtime}
@@ -367,10 +368,36 @@ fn split_page_links_libraries_before_perry_with_no_inline_script() {
     assert!(at.windows(2).all(|w| w[0] < w[1]), "{page}");
     assert_eq!(page.matches("<script").count(), 4, "{page}");
     assert!(!page.contains("<style") && !page.contains("<script>"));
-    assert!(
-        !page.contains("lib.mjs"),
-        "modules load from the app script, not the page"
+    let preloads = [
+        "<link rel=\"modulepreload\" href=\"lib.mjs\">",
+        "<link rel=\"modulepreload\" href=\"side.mjs?x=1\">",
+    ];
+    for tag in preloads {
+        let at = page.find(tag).unwrap_or_else(|| panic!("{tag} in {page}"));
+        assert!(at < page.find("<script src=\"perry-runtime").unwrap(), "{page}");
+    }
+    assert_eq!(
+        page.matches("lib.mjs").count(),
+        1,
+        "modules run from the app script; the page only preloads them"
     );
+}
+
+#[test]
+fn split_app_script_fetches_the_module_while_the_imports_load() {
+    let dir = module_dir();
+    let base = format!("file://{}/", dir.display());
+    let files =
+        compile_modules_to_wasm_split(&modules(LIB_APP, "app"), "t", false, "app", &libs())
+            .unwrap();
+    let out = run_split_in_node_at(
+        &files,
+        "application/wasm",
+        r#"  console.log("side at fetch " + globalThis.SIDE_AT_FETCH);"#,
+        &base,
+    );
+    assert!(out.starts_with("lib 42 side set\n"), "{out}");
+    assert!(out.ends_with("side at fetch undefined"), "{out}");
 }
 
 fn module_dir() -> std::path::PathBuf {
