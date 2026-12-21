@@ -1519,9 +1519,11 @@ impl WasmModuleEmitter {
                     args.iter().map(|a| self.emit_js_expr(a, locals)).collect();
                 if !self.user_classes.contains(class_name.as_str()) {
                     // A host constructor (`Map`, `Error`, ...): the class name is a global.
+                    // A closure argument (a `Promise` executor) must be callable by the
+                    // host, as `new_dynamic` makes it for WASM code.
                     let host_args: Vec<String> = args_js
                         .iter()
-                        .map(|a| format!("toJsValue({})", a))
+                        .map(|a| format!("__hostCallback(toJsValue({}))", a))
                         .collect();
                     return format!(
                         "fromJsValue(new globalThis[{}]({}))",
