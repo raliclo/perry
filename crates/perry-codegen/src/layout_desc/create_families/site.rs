@@ -104,12 +104,13 @@ pub(super) fn literal_add_site(
     arg_count: usize,
 ) -> Option<Site> {
     let keys: Vec<String> = class.fields.iter().map(|f| f.name.clone()).collect();
+    let reached = chain_of(p, &m.borns).map_or_else(|| vec![None], |c| chain_names(m, &c));
     if keys.is_empty()
         || keys.len() != arg_count
         || class.fields.iter().any(|f| f.key_expr.is_some())
         || !keys.iter().all(|k| layout_key(k))
         || (1..keys.len()).any(|i| keys[..i].contains(&keys[i]))
-        || !keys.iter().all(|k| add_free(k))
+        || !keys.iter().all(|k| add_free(k, &reached))
     {
         return None;
     }
