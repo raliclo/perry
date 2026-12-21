@@ -1,0 +1,5 @@
+fix(web): a closure held in an object or array literal passed to a library function the page loaded — `gsap.to(el, { onUpdate, onComplete })`, a listener object, an options bag — is callable by the library on `--target web`/`--target wasm`, with the `this`, arguments and return value it calls it with, and keeps one identity across calls. The library sees a view of the object whose writes reach it; the program keeps its own object and closures, and the language's own functions (`Object.assign`, `Map#set`, `JSON.stringify`) see the closures as before.
+
+fix(web): `new Event(...)`, `new CustomEvent(...)`, `new EventTarget()`, `new DOMException(...)` and any other built-in constructor without a dedicated lowering construct the host's own object on `--target web`/`--target wasm`, so `dispatchEvent` and the other host APIs accept it, instead of a plain object.
+
+fix(web): a closure the program stores on a library or platform object — `mesh.onBeforeRender = () => ...` for three.js, `el.onclick = ...` — is a function the host can call on `--target web`/`--target wasm`, and the program reads the same closure back. A store on the global object keeps the closure as it is.
