@@ -3,10 +3,10 @@
   "tests": {
     "node-suite/wasi/lifecycle/cross-realm-memory": {
       "status": "parity_fail",
-      "issue": null,
+      "issue": "16344",
       "added": "2026-11-03",
-      "category": "untriaged",
-      "reason": ""
+      "category": "bug-open",
+      "reason": "The case creates its WebAssembly.Memory only inside a vm.runInNewContext string, so compile-time feature detection never sees WebAssembly and the wasm host is not linked; WASI.start/initialize then reject the Memory with ERR_INVALID_ARG_TYPE. Passes with --enable-wasm-runtime. Whether node:wasi or dynamic code should link the host is a maintainer decision (#16344)."
     }
   }
 }
