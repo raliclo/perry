@@ -1741,3 +1741,6 @@ mod new_target;
 
 #[path = "bigint_tests.rs"]
 mod bigint;
+
+#[path = "json_module_tests.rs"]
+mod json_module;
