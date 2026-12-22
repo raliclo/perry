@@ -791,6 +791,12 @@ pub(crate) fn lower_module_decl(
                                             "ClientRequest" | "IncomingMessage" | "ServerResponse",
                                             Some("http" | "node:http"),
                                         ) => None,
+                                        _ if ctx.is_buffer_blob_constructor(
+                                            class_ident.sym.as_ref(),
+                                        ) =>
+                                        {
+                                            None
+                                        }
                                         _ => module_name,
                                     };
                                     if let Some(native_module) = module_name {
@@ -850,6 +856,12 @@ pub(crate) fn lower_module_decl(
                                                 | "ServerResponse",
                                                 Some("http" | "node:http"),
                                             ) => None,
+                                            _ if ctx.is_buffer_blob_constructor(
+                                                class_ident.sym.as_ref(),
+                                            ) =>
+                                            {
+                                                None
+                                            }
                                             _ => module_name,
                                         };
                                         if let Some(native_module) = module_name {
@@ -1093,7 +1105,8 @@ pub(crate) fn lower_module_decl(
                                                 "DiffieHellman" | "DiffieHellmanGroup",
                                                 "crypto" | "node:crypto"
                                             )
-                                        );
+                                        ) || ctx
+                                            .is_buffer_blob_constructor(class_name_str);
                                         if !is_handle_backed_constructor {
                                             ctx.register_native_instance(
                                                 name.clone(),

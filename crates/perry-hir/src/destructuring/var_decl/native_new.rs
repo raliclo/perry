@@ -365,6 +365,7 @@ fn native_instance_for_new_ident(
     let module_name = match (class_name, module_name.as_deref()) {
         ("StringDecoder", Some("string_decoder")) => None,
         ("DiffieHellman" | "DiffieHellmanGroup", Some("crypto" | "node:crypto")) => None,
+        _ if ctx.is_buffer_blob_constructor(local_name) => None,
         _ => module_name,
     };
     module_name.map(|module| (module, class_name.to_string()))
