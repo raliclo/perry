@@ -79,13 +79,14 @@ struct DigestRefusal {
 }
 
 impl DigestRefusal {
-    /// `None` when no algorithm was given: `alg_ptr` is the unboxed `null` or
-    /// `undefined`, never a string.
+    /// The algorithm's name. `None` when none was given: `alg_ptr` is then the
+    /// unboxed `null` or `undefined`, never a string.
+    unsafe fn algorithm(alg_ptr: i64) -> Option<Vec<u8>> {
+        ((alg_ptr as usize) >= 0x1000).then(|| bytes_from_ptr(alg_ptr))
+    }
+
     unsafe fn for_ed25519(alg_ptr: i64) -> Option<Self> {
-        if (alg_ptr as usize) < 0x1000 {
-            return None;
-        }
-        let name = bytes_from_ptr(alg_ptr);
+        let name = Self::algorithm(alg_ptr)?;
         Some(if normalize_sign_algorithm(&name).is_some() {
             Self {
                 type_error: false,
@@ -100,10 +101,9 @@ impl DigestRefusal {
     /// The digest an RSA or EC key signs: the one `alg_ptr` names, or OpenSSL's
     /// default for no algorithm. Perry implements the SHA-1 and SHA-2 ones.
     unsafe fn digest(alg_ptr: i64) -> Result<RsaDigestKind, Self> {
-        if (alg_ptr as usize) < 0x1000 {
+        let Some(name) = Self::algorithm(alg_ptr) else {
             return Ok(RsaDigestKind::Sha256);
-        }
-        let name = bytes_from_ptr(alg_ptr);
+        };
         normalize_sign_algorithm(&name).ok_or_else(|| Self::unknown(&name))
     }
 
