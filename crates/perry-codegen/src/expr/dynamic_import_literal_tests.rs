@@ -101,11 +101,22 @@ fn import_attributes_keep_the_fallback() {
 #[test]
 fn the_match_arm_evaluates_its_target_inside_the_promise() {
     let ir = ir_of(LITERAL, &["./ui.ts"], &[("./ui.ts", "ui_ts")], false);
-    let arm = ir
+    // The lines that name the target, so a failure stays readable.
+    let target: Vec<&str> = ir
         .lines()
-        .find(|l| l.contains("call ") && l.contains("@js_module_dynamic_import_evaluate("))
-        .unwrap_or_else(|| panic!("no evaluate call in {ir}"));
+        .filter(|l| l.contains("ui_ts") || l.contains("dynamic_import"))
+        .collect();
+    let arm = target
+        .iter()
+        .find(|l| {
+            (l.contains("call ") || l.contains("invoke "))
+                && l.contains("@js_module_dynamic_import_evaluate(")
+        })
+        .unwrap_or_else(|| panic!("no evaluate call in {target:#?}"));
     assert!(arm.contains("ptr @ui_ts__init to i64"), "{arm}");
-    assert!(ir.contains("ptrtoint ptr @__perry_ns_ui_ts to i64"), "{ir}");
-    assert!(!calls(&ir, "@ui_ts__init()"), "{ir}");
+    assert!(
+        ir.contains("ptrtoint ptr @__perry_ns_ui_ts to i64"),
+        "{target:#?}"
+    );
+    assert!(!calls(&ir, "@ui_ts__init()"), "{target:#?}");
 }
