@@ -424,6 +424,10 @@ pub fn dispatch_request_property(req_id: usize, prop: &str) -> Option<f64> {
         REQUEST_REGISTRY.lock().unwrap().get(&req_id)?;
         return Some(request_body_value(req_id));
     }
+    if prop == "bodyUsed" {
+        REQUEST_REGISTRY.lock().unwrap().get(&req_id)?;
+        return Some(tagged_bool(request_body_is_used(req_id)));
+    }
     let snapshot = {
         let guard = REQUEST_REGISTRY.lock().unwrap();
         let req = guard.get(&req_id)?;
@@ -439,7 +443,6 @@ pub fn dispatch_request_property(req_id: usize, prop: &str) -> Option<f64> {
             "redirect" => RequestProp::Bytes(req.redirect.as_bytes().to_vec()),
             "integrity" => RequestProp::Bytes(req.integrity.as_bytes().to_vec()),
             "duplex" => RequestProp::Bytes(req.duplex.as_bytes().to_vec()),
-            "bodyUsed" => RequestProp::Ready(tagged_bool(req.body_used)),
             "keepalive" => RequestProp::Ready(tagged_bool(req.keepalive)),
             "signal" => RequestProp::Ready(req.signal),
             // Other Request properties not yet wired — fall through so other

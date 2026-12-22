@@ -199,8 +199,8 @@ pub(super) fn scan_fetch_roots_with<V: FetchRootVisitor>(visitor: &mut V) {
             if request.cached_headers != 0 {
                 visitor.visit_nanbox_u64_slot(&mut request.cached_headers);
             }
-            if let Some(error) = &mut request.body_error {
-                visitor.visit_nanbox_f64_slot(error);
+            if let Some(stream) = &mut request.body_stream {
+                visitor.visit_nanbox_u64_slot(stream);
             }
         }
     }

@@ -627,17 +627,6 @@ pub(crate) fn stream_id(value: f64) -> usize {
     }
 }
 
-/// The error a readable stream ended with, if any. A stream built from an
-/// iterable that threw keeps it in `pending_error_after_chunks` until a reader
-/// has popped the queued chunks, so check both.
-pub(crate) fn readable_stream_error(stream: RsRef) -> Option<f64> {
-    with_rs(stream, |s| match s.state {
-        ReadableState::Errored => Some(f64::from_bits(s.error_value())),
-        _ => s.pending_error_after_chunks().map(f64::from_bits),
-    })
-    .flatten()
-}
-
 // #1545: ONE id allocator shared across all five Web Streams registries.
 // Stream handles are `POINTER_TAG` registry handles in their own sub-band of
 // the handle band (`stream_value` / `stream_id`), disjoint from the

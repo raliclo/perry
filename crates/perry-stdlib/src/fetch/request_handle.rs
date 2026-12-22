@@ -47,9 +47,20 @@ fn request_fields_from_handle(
     maybe_handle: usize,
     inherit_body: bool,
 ) -> Option<Result<RequestFetchFields, RequestBodyUsed>> {
+    // The stream's own code runs while it is read: no guard may be held.
+    let streamed = if inherit_body {
+        match super::claim_request_stream(maybe_handle) {
+            Ok(stream) => stream.map(crate::streams::drain_readable_into_bytes),
+            Err(()) => return Some(Err(RequestBodyUsed)),
+        }
+    } else {
+        None
+    };
     let mut guard = super::REQUEST_REGISTRY.lock().unwrap();
     let req = guard.get_mut(&maybe_handle)?;
-    let body = if inherit_body && req.body.is_some() {
+    let body = if streamed.is_some() {
+        streamed
+    } else if inherit_body && req.body.is_some() {
         if req.body_used {
             return Some(Err(RequestBodyUsed));
         }

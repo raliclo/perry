@@ -357,7 +357,7 @@ pub(super) fn response_content_type(handle: f64) -> String {
         .unwrap_or_default()
 }
 
-fn request_content_type(handle: f64) -> String {
+pub(super) fn request_content_type(handle: f64) -> String {
     let id = handle_id(handle);
     REQUEST_REGISTRY
         .lock()
@@ -530,6 +530,9 @@ pub extern "C" fn js_request_get_signal(handle: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_request_blob(handle: f64) -> *mut perry_runtime::Promise {
     let _fetch_roots = lifecycle::pin_handles(&[handle]);
+    if let Some(promise) = body_read::read_request_stream(handle, body_read::Kind::Blob) {
+        return promise;
+    }
     let promise = perry_runtime::js_promise_new();
     let content_type = request_content_type(handle);
     match consume_request_body(handle) {
@@ -545,6 +548,9 @@ pub unsafe extern "C" fn js_request_blob(handle: f64) -> *mut perry_runtime::Pro
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_request_bytes(handle: f64) -> *mut perry_runtime::Promise {
     let _fetch_roots = lifecycle::pin_handles(&[handle]);
+    if let Some(promise) = body_read::read_request_stream(handle, body_read::Kind::Bytes) {
+        return promise;
+    }
     let promise = perry_runtime::js_promise_new();
     match consume_request_body(handle) {
         Ok(body) => resolve_bytes_promise(promise, body),
@@ -556,6 +562,9 @@ pub unsafe extern "C" fn js_request_bytes(handle: f64) -> *mut perry_runtime::Pr
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_request_form_data(handle: f64) -> *mut perry_runtime::Promise {
     let _fetch_roots = lifecycle::pin_handles(&[handle]);
+    if let Some(promise) = body_read::read_request_stream(handle, body_read::Kind::FormData) {
+        return promise;
+    }
     let promise = perry_runtime::js_promise_new();
     let content_type = request_content_type(handle);
     match consume_request_body(handle) {
