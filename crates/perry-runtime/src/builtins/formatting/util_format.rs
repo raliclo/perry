@@ -207,8 +207,8 @@ unsafe fn object_has_a_user_to_string(val: f64) -> bool {
 fn inspect_format_arg(val: f64) -> String {
     let jv = crate::value::JSValue::from_bits(val.to_bits());
     if jv.is_any_string() {
-        let s = jsvalue_string_content(val).unwrap_or_default();
-        super::array_layout::quote_inspect_string(&s)
+        let s = super::jsvalue_string_wtf8(val).unwrap_or_default();
+        super::array_layout::quote_inspect_wtf8(&s)
     } else {
         format_jsvalue(val, 0)
     }
@@ -233,7 +233,7 @@ pub extern "C" fn js_util_format(arr_ptr: *const crate::array::ArrayHeader) -> f
         let len = (*s_ptr).byte_len as usize;
         let data = (s_ptr as *const u8).add(std::mem::size_of::<crate::string::StringHeader>());
         let bs = std::slice::from_raw_parts(data, len);
-        std::str::from_utf8(bs).unwrap_or("").to_string()
+        crate::string::wtf8::to_string_lossy(bs)
     }
     // Node's `%d` is `Number(value)`, `%i` is `parseInt(value)` and `%f` is
     // `parseFloat(value)`; a Symbol formats as `NaN` for all three.
@@ -510,8 +510,8 @@ pub extern "C" fn js_util_inspect(value: f64, options: f64) -> f64 {
     let _compact_guard = InspectCompactGuard::new(compact);
     let jv = crate::value::JSValue::from_bits(value.to_bits());
     let out = if jv.is_any_string() {
-        let s = jsvalue_string_content(value).unwrap_or_default();
-        super::array_layout::quote_inspect_string(&s)
+        let s = super::jsvalue_string_wtf8(value).unwrap_or_default();
+        super::array_layout::quote_inspect_wtf8(&s)
     } else {
         format_jsvalue(value, 0)
     };

@@ -247,18 +247,28 @@ fn array_body(
 /// node `strEscape` + `addQuotes`: single quotes unless the text holds one;
 /// then double quotes, or backticks when it also holds a double quote.
 pub(crate) fn quote_inspect_string(s: &str) -> String {
+    quote_inspect_wtf8(s.as_bytes())
+}
+
+/// [`quote_inspect_string`] over a WTF-8 payload: a lone surrogate is
+/// escaped as `\udXXX`, as node's `strEscape` does (#17149).
+pub(crate) fn quote_inspect_wtf8(bytes: &[u8]) -> String {
+    let holds = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
     let mut quote = '\'';
-    if s.contains('\'') {
-        if !s.contains('"') {
+    if holds(b"'") {
+        if !holds(b"\"") {
             quote = '"';
-        } else if !s.contains('`') && !s.contains("${") {
+        } else if !holds(b"`") && !holds(b"${") {
             quote = '`';
         }
     }
-    let mut out = String::with_capacity(s.len() + 2);
+    let mut out = String::with_capacity(bytes.len() + 2);
     out.push(quote);
-    for c in s.chars() {
-        let code = c as u32;
+    for code in crate::string::wtf8::Wtf8Str::from_wtf8_bytes(bytes).code_points() {
+        let Some(c) = char::from_u32(code) else {
+            out.push_str(&format!("\\u{code:x}"));
+            continue;
+        };
         match c {
             '\'' if quote == '\'' => out.push_str("\\'"),
             '\\' => out.push_str("\\\\"),
@@ -282,6 +292,21 @@ pub(crate) fn quote_inspect_string(s: &str) -> String {
 /// quoted piece per source line, joined with ` +`.
 pub(crate) fn inspect_string_value(s: &str, depth: usize) -> String {
     inspect_string_pieces(s, depth, BREAK_LENGTH as f64).join(STRING_PIECE_SEPARATOR)
+}
+
+/// [`inspect_string_value`] over a WTF-8 payload.
+pub(crate) fn inspect_wtf8_value(bytes: &[u8], depth: usize) -> String {
+    // A lone surrogate is one UTF-16 unit, as its lossy U+FFFD is.
+    let len = utf16_len(&crate::string::wtf8::to_string_lossy(bytes));
+    let indentation = indentation_for_depth(depth);
+    if len > MIN_LINE_LENGTH && len + indentation + 4 > BREAK_LENGTH {
+        let pieces: Vec<String> = bytes
+            .split_inclusive(|b| *b == b'\n')
+            .map(quote_inspect_wtf8)
+            .collect();
+        return pieces.join(STRING_PIECE_SEPARATOR);
+    }
+    quote_inspect_wtf8(bytes)
 }
 
 pub(super) const STRING_PIECE_SEPARATOR: &str = " +\n  ";
@@ -369,6 +394,8 @@ mod tests {
         assert_eq!(quote_inspect_string("it's"), "\"it's\"");
         assert_eq!(quote_inspect_string("it's \"x\""), "`it's \"x\"`");
         assert_eq!(quote_inspect_string("a\nb\u{1}"), "'a\\nb\\x01'");
+        assert_eq!(quote_inspect_wtf8(b"\xED\xA0\x80a"), "'\\ud800a'");
+        assert_eq!(quote_inspect_wtf8(b"x\xED\xB0\x80'"), "\"x\\udc00'\"");
     }
 
     #[test]
