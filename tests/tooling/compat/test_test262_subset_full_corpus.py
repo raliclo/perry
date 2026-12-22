@@ -66,6 +66,12 @@ class FullCorpusTests(unittest.TestCase):
         self.assertIn("globalThis.assert = assert;", program)
         self.assertLess(program.index("globalThis.$DONE"), program.index("test();"))
 
+    def test_module_skips_a_harness_declaration_out_of_scope(self):
+        (self.harness / "nested.js").write_text("(function() {\nfunction hidden() {}\n})();")
+        meta = SUBSET.Meta(flags={"module"}, includes=["nested.js"])
+        program = SUBSET.assemble("test();", meta, self.harness, "")
+        self.assertIn('if (typeof hidden !== "undefined") globalThis.hidden = hidden;', program)
+
     def test_script_case_gets_no_global_publication_or_shim(self):
         program = SUBSET.assemble("test();", SUBSET.Meta(), self.harness, "")
         self.assertNotIn("globalThis.", program)

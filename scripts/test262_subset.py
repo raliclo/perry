@@ -289,9 +289,12 @@ def assemble(src: str, meta: Meta, harness: Path, preamble_text: str) -> str:
     if "module" in meta.flags:
         # A host evaluates the harness as a global script before the module;
         # concatenated here it would be module-scoped, so publish its
-        # top-level bindings (`asyncTest` checks `globalThis.$DONE`).
+        # top-level bindings (`asyncTest` checks `globalThis.$DONE`). The
+        # pattern also matches a declaration inside a harness IIFE
+        # (deepEqual.js `escapeKey`), which is not in scope here: guard each.
         names = sorted(set(_HARNESS_BINDING.findall("\n".join(parts))))
-        parts.append("".join(f"globalThis.{n} = {n};" for n in names))
+        parts.append("".join(
+            f'if (typeof {n} !== "undefined") globalThis.{n} = {n};' for n in names))
     parts.append(src)
     return "\n".join(parts)
 
