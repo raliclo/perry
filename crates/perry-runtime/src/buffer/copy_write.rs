@@ -139,6 +139,7 @@ mod tests {
             ("base64url", "_w==", 3, &[0xff]),
             ("latin1", "Aé", 4, &[0x41, 0xe9]),
             ("ascii", "Aé", 5, &[0x41, 0xe9]),
+            ("latin1 astral", "\u{1F600}", 4, &[0x3d, 0x00]),
             ("utf16le/ucs2", "Aé", 6, &[0x41, 0x00, 0xe9, 0x00]),
         ];
 
@@ -175,5 +176,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_string_with_a_lone_surrogate_encodes_by_code_unit() {
+        // "a", a lone U+D800, "b", as stored.
+        let text = b"a\xed\xa0\x80b";
+        let encode = |tag| super::super::buffer_string_bytes_for_encoding(text, tag).into_owned();
+        assert_eq!(encode(0), "a\u{fffd}b".as_bytes());
+        for one_byte in [4, 5] {
+            assert_eq!(encode(one_byte), [b'a', 0x00, b'b']);
+        }
+        assert_eq!(encode(6), [b'a', 0, 0x00, 0xd8, b'b', 0]);
     }
 }

@@ -301,9 +301,10 @@ unsafe fn signature_output(bytes: &[u8], encoding: Option<EncodingTag>) -> f64 {
     }
 }
 
-/// Bytes of a Writable `write`/`end` chunk; `end(cb)` passes a callback, not data.
-unsafe fn stream_chunk_bytes(arg: Option<f64>) -> Option<Vec<u8>> {
-    let arg = arg?;
+/// Bytes of a Writable `write`/`end` call's `chunk, encoding?`; `end(cb)` passes
+/// a callback, not data.
+unsafe fn stream_chunk_bytes(args: &[f64]) -> Option<Vec<u8>> {
+    let arg = *args.first()?;
     let value = JSValue::from_bits(arg.to_bits());
     if value.is_undefined() || value.is_null() {
         return None;
@@ -313,7 +314,25 @@ unsafe fn stream_chunk_bytes(arg: Option<f64>) -> Option<Vec<u8>> {
     {
         return None;
     }
-    Some(bytes_from_ptr(arg_ptr(arg)))
+    let encoding = if value.is_any_string() {
+        encoding_tag_from_arg(args.get(1).copied())
+    } else {
+        None
+    };
+    Some(string_or_source_bytes(
+        arg,
+        encoding.unwrap_or(EncodingTag(0)),
+    ))
+}
+
+/// `sign.update(data, inputEncoding?)` and `verify.update`, which read their
+/// arguments as `hash.update` does.
+unsafe fn update_signed_data(signed: &std::sync::Mutex<Vec<u8>>, args: &[f64]) {
+    let encoding = args.get(1).copied().unwrap_or_else(nanbox_undefined);
+    super::hash_handles::validate_update_encoding(args[0], encoding);
+    super::hash_handles::with_hash_update_bytes(&[args[0], encoding], |bytes| {
+        signed.lock().unwrap().extend_from_slice(bytes)
+    });
 }
 
 pub unsafe fn dispatch_sign(handle: i64, method: &str, args: &[f64]) -> f64 {
@@ -325,7 +344,7 @@ pub unsafe fn dispatch_sign(handle: i64, method: &str, args: &[f64]) -> f64 {
     // `sign`; a bare `end()` feeds nothing and stays allowed (#2963).
     let writes_data = match method {
         "update" | "write" | "sign" => true,
-        "end" => stream_chunk_bytes(args.first().copied()).is_some(),
+        "end" => stream_chunk_bytes(args).is_some(),
         _ => false,
     };
     if writes_data && h.finalized.load(std::sync::atomic::Ordering::Relaxed) {
@@ -336,21 +355,19 @@ pub unsafe fn dispatch_sign(handle: i64, method: &str, args: &[f64]) -> f64 {
     }
     match method {
         "update" if !args.is_empty() => {
-            let ptr = arg_ptr(args[0]);
-            let bytes = bytes_from_ptr(ptr);
-            h.data.lock().unwrap().extend_from_slice(&bytes);
+            update_signed_data(&h.data, args);
             perry_runtime::value::js_nanbox_pointer(handle as i64)
         }
         // Sign and Verify are Writable streams: `write` feeds `update` and
         // returns `true`, `end` feeds an optional last chunk and returns `this`.
         "write" if !args.is_empty() => {
-            if let Some(bytes) = stream_chunk_bytes(args.first().copied()) {
+            if let Some(bytes) = stream_chunk_bytes(args) {
                 h.data.lock().unwrap().extend_from_slice(&bytes);
             }
             js_bool(true)
         }
         "end" => {
-            if let Some(bytes) = stream_chunk_bytes(args.first().copied()) {
+            if let Some(bytes) = stream_chunk_bytes(args) {
                 h.data.lock().unwrap().extend_from_slice(&bytes);
             }
             perry_runtime::value::js_nanbox_pointer(handle as i64)
@@ -508,6 +525,21 @@ pub unsafe fn dispatch_ecdh_property(handle: i64, property: &str) -> f64 {
     js_class_method_bind(this_f64, name_bytes.as_ptr(), name_bytes.len())
 }
 
+/// The key argument of a DiffieHellman method, whose encoding follows it.
+unsafe fn dh_key_arg(args: &[f64]) -> Vec<u8> {
+    match ecdh_key_arg(args, 0, 1) {
+        Ok(key) => key.to_vec(),
+        Err(error) => error.throw(),
+    }
+}
+
+/// What a DiffieHellman method returns, in the encoding argument at `encoding`.
+unsafe fn dh_output(bytes: &[u8], args: &[f64], encoding: usize) -> f64 {
+    EcdhResult::bytes(bytes.to_vec(), args, encoding)
+        .into_value()
+        .unwrap_or_else(|error| error.throw())
+}
+
 pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -> f64 {
     let h = match get_handle_mut::<DiffieHellmanHandle>(handle) {
         Some(h) => h,
@@ -516,7 +548,6 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
 
     match method {
         "generateKeys" => {
-            let encoding = arg_string(args, 0);
             let private = {
                 let mut private_guard = h.private_key.lock().unwrap();
                 match private_guard.as_ref() {
@@ -530,12 +561,10 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
             };
             let public = dh_public_from_private(&h.prime, &h.generator, &private);
             *h.public_key.lock().unwrap() = Some(public.clone());
-            ecdh_output(&public, (!encoding.is_empty()).then_some(encoding.as_str()))
+            dh_output(&public, args, 0)
         }
         "computeSecret" | "dhComputeSecret" if !args.is_empty() => {
-            let input_encoding = arg_string(args, 1);
-            let output_encoding = arg_string(args, 2);
-            let other_public = decode_crypto_value(args[0], &input_encoding);
+            let other_public = dh_key_arg(args);
             let private = {
                 let mut private_guard = h.private_key.lock().unwrap();
                 match private_guard.as_ref() {
@@ -550,27 +579,11 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
                 }
             };
             let secret = dh_secret(&h.prime, &private, &other_public);
-            ecdh_output(
-                &secret,
-                (!output_encoding.is_empty()).then_some(output_encoding.as_str()),
-            )
+            dh_output(&secret, args, 2)
         }
-        "getPrime" | "dhGetPrime" => {
-            let encoding = arg_string(args, 0);
-            ecdh_output(
-                &h.prime,
-                (!encoding.is_empty()).then_some(encoding.as_str()),
-            )
-        }
-        "getGenerator" | "dhGetGenerator" => {
-            let encoding = arg_string(args, 0);
-            ecdh_output(
-                &h.generator,
-                (!encoding.is_empty()).then_some(encoding.as_str()),
-            )
-        }
+        "getPrime" | "dhGetPrime" => dh_output(&h.prime, args, 0),
+        "getGenerator" | "dhGetGenerator" => dh_output(&h.generator, args, 0),
         "getPublicKey" | "dhGetPublicKey" => {
-            let encoding = arg_string(args, 0);
             let public = {
                 let public_guard = h.public_key.lock().unwrap();
                 public_guard.as_ref().cloned()
@@ -583,10 +596,9 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
                     .map(|private| dh_public_from_private(&h.prime, &h.generator, private))
             })
             .unwrap_or_default();
-            ecdh_output(&public, (!encoding.is_empty()).then_some(encoding.as_str()))
+            dh_output(&public, args, 0)
         }
         "getPrivateKey" | "dhGetPrivateKey" => {
-            let encoding = arg_string(args, 0);
             let private = h
                 .private_key
                 .lock()
@@ -594,20 +606,15 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
                 .as_ref()
                 .cloned()
                 .unwrap_or_default();
-            ecdh_output(
-                &private,
-                (!encoding.is_empty()).then_some(encoding.as_str()),
-            )
+            dh_output(&private, args, 0)
         }
         "setPrivateKey" if !args.is_empty() => {
-            let encoding = arg_string(args, 1);
-            let private = decode_crypto_value(args[0], &encoding);
+            let private = dh_key_arg(args);
             *h.private_key.lock().unwrap() = Some(private);
             f64::from_bits(JSValue::undefined().bits())
         }
         "setPublicKey" if !args.is_empty() => {
-            let encoding = arg_string(args, 1);
-            let public = decode_crypto_value(args[0], &encoding);
+            let public = dh_key_arg(args);
             *h.public_key.lock().unwrap() = Some(public);
             f64::from_bits(JSValue::undefined().bits())
         }
@@ -651,7 +658,7 @@ pub unsafe fn dispatch_verify(handle: i64, method: &str, args: &[f64]) -> f64 {
     // `verify`; a bare `end()` feeds nothing and stays allowed (#2963).
     let writes_data = match method {
         "update" | "write" | "verify" => true,
-        "end" => stream_chunk_bytes(args.first().copied()).is_some(),
+        "end" => stream_chunk_bytes(args).is_some(),
         _ => false,
     };
     if writes_data && h.finalized.load(std::sync::atomic::Ordering::Relaxed) {
@@ -662,21 +669,19 @@ pub unsafe fn dispatch_verify(handle: i64, method: &str, args: &[f64]) -> f64 {
     }
     match method {
         "update" if !args.is_empty() => {
-            let ptr = arg_ptr(args[0]);
-            let bytes = bytes_from_ptr(ptr);
-            h.data.lock().unwrap().extend_from_slice(&bytes);
+            update_signed_data(&h.data, args);
             perry_runtime::value::js_nanbox_pointer(handle as i64)
         }
         // Sign and Verify are Writable streams: `write` feeds `update` and
         // returns `true`, `end` feeds an optional last chunk and returns `this`.
         "write" if !args.is_empty() => {
-            if let Some(bytes) = stream_chunk_bytes(args.first().copied()) {
+            if let Some(bytes) = stream_chunk_bytes(args) {
                 h.data.lock().unwrap().extend_from_slice(&bytes);
             }
             js_bool(true)
         }
         "end" => {
-            if let Some(bytes) = stream_chunk_bytes(args.first().copied()) {
+            if let Some(bytes) = stream_chunk_bytes(args) {
                 h.data.lock().unwrap().extend_from_slice(&bytes);
             }
             perry_runtime::value::js_nanbox_pointer(handle as i64)

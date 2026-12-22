@@ -78,8 +78,11 @@ pub(super) unsafe fn bytes_from_ptr(ptr: i64) -> Vec<u8> {
         };
         return data;
     }
-    // Fall back to StringHeader layout — the common case for literal
-    // strings passed to crypto functions.
+    decode_string_bytes_with_tag(&stored_text_from_ptr(ptr), EncodingTag(0))
+}
+
+/// The stored bytes of the string at `ptr`, for a caller that decodes them.
+pub(super) unsafe fn stored_text_from_ptr(ptr: i64) -> Vec<u8> {
     let hdr = ptr as *const StringHeader;
     let len = (*hdr).byte_len as usize;
     let data = (hdr as *const u8).add(std::mem::size_of::<StringHeader>());
@@ -614,16 +617,37 @@ pub(super) unsafe fn throw_unknown_encoding(name: &str) -> ! {
 /// and ascii keep the low byte of each UTF-16 code unit, and a lone surrogate
 /// is U+FFFD in UTF-8.
 pub(super) fn decode_string_bytes_with_tag(str_bytes: &[u8], tag: EncodingTag) -> Vec<u8> {
-    let units = || perry_runtime::punycode::decode_wtf8_to_utf16_units(str_bytes);
-    match tag.0 {
-        1 => perry_runtime::buffer::decode_hex(str_bytes),
-        2 | 3 => perry_runtime::buffer::decode_base64(str_bytes),
-        4 | 5 => units().iter().map(|&unit| unit as u8).collect(),
-        6 => units().iter().flat_map(|unit| unit.to_le_bytes()).collect(),
-        _ if std::str::from_utf8(str_bytes).is_err() => {
-            String::from_utf16_lossy(&units()).into_bytes()
-        }
-        _ => str_bytes.to_vec(),
+    perry_runtime::buffer::buffer_string_bytes_for_encoding(str_bytes, tag.0).into_owned()
+}
+
+/// The encoding of a string argument, as node's `getArrayBufferOrView` reads
+/// it: UTF-8 for anything but a non-empty string, and for "buffer".
+pub(super) unsafe fn string_arg_encoding(value: f64) -> EncodingTag {
+    let name = string_from_jsvalue(value.to_bits()).unwrap_or_default();
+    if name.is_empty() || name == "buffer" {
+        return EncodingTag(0);
+    }
+    encoding_tag_from_name(&name.to_ascii_lowercase())
+        .unwrap_or_else(|| throw_unknown_encoding(&name))
+}
+
+/// `options.encoding`: how `createHmac` and `createCipheriv` read a string key
+/// and `setAAD` a string.
+pub(super) unsafe fn options_encoding(options: f64) -> EncodingTag {
+    let encoding = object_field_value(options.to_bits(), b"encoding");
+    if encoding.is_undefined() || encoding.is_null() {
+        return EncodingTag(0);
+    }
+    let encoding = f64::from_bits(encoding.bits());
+    perry_runtime::validators::validate_string(encoding, "options.encoding");
+    string_arg_encoding(encoding)
+}
+
+/// The bytes of a string in `tag`, or of a byte source, whatever `tag` says.
+pub(super) unsafe fn string_or_source_bytes(value: f64, tag: EncodingTag) -> Vec<u8> {
+    match js_string_bytes(value.to_bits()) {
+        Some(text) => decode_string_bytes_with_tag(&text, tag),
+        None => bytes_from_ptr(super::x509::arg_ptr(value)),
     }
 }
 

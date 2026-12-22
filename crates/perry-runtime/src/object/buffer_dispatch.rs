@@ -1260,11 +1260,16 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             let value = args
                 .first()
                 .unwrap_or_else(|| f64::from_bits(crate::value::TAG_UNDEFINED));
-            let enc = if args.len() >= 4 {
-                crate::buffer::js_encoding_tag_from_value(args.at(3))
-            } else {
-                0
+            // `fill(value[, offset[, end]][, encoding])`: a string in the place
+            // of `offset` or `end` is the encoding.
+            let is_string = |i: usize| {
+                args.get(i)
+                    .is_some_and(|v| JSValue::from_bits(v.to_bits()).is_any_string())
             };
+            let enc_at = (1..3).find(|&i| is_string(i)).unwrap_or(3);
+            let enc = args
+                .get(enc_at)
+                .map_or(0, crate::buffer::js_encoding_tag_from_value);
             // A plain Uint8Array is a typed array: %TypedArray%.prototype.fill
             // (reached through the typed-array hook, so a binary without typed
             // arrays does not link it), not Buffer.prototype.fill.
@@ -1285,8 +1290,10 @@ pub(crate) unsafe fn dispatch_builtin_buffer_body(
             // Node skips coercion for an explicitly empty range. With no
             // offset the binding still converts even on a zero-length buffer.
             let supplied = |i: usize| {
-                args.get(i)
-                    .is_some_and(|v| !JSValue::from_bits(v.to_bits()).is_undefined())
+                i < enc_at
+                    && args
+                        .get(i)
+                        .is_some_and(|v| !JSValue::from_bits(v.to_bits()).is_undefined())
             };
             let (start, end) = if supplied(1) {
                 let start = arg_i32(1);

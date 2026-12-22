@@ -120,6 +120,40 @@ fn hash_update_borrows_the_visible_byte_span_and_ignores_string_encoding() {
 }
 
 #[test]
+fn hash_update_reads_a_string_in_its_encoding() {
+    use super::hash_handles::with_hash_update_bytes;
+    let text = "\u{e9}\u{1f600}";
+    let cases: [(&[u8], &[u8]); 6] = [
+        (b"latin1", &[0xe9, 0x3d, 0x00]),
+        (b"BINARY", &[0xe9, 0x3d, 0x00]),
+        (b"ascii", &[0xe9, 0x3d, 0x00]),
+        (b"ucs2", &[0xe9, 0x00, 0x3d, 0xd8, 0x00, 0xde]),
+        (b"utf8", text.as_bytes()),
+        (b"nope", text.as_bytes()),
+    ];
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let data = scope.root_nanbox_f64(unsafe { string_value(text.as_bytes()) });
+    for (name, expected) in cases {
+        let encoding = unsafe { string_value(name) };
+        unsafe {
+            with_hash_update_bytes(&[data.get_nanbox_f64(), encoding], |input| {
+                assert_eq!(input, expected, "{}", String::from_utf8_lossy(name))
+            });
+        }
+    }
+    // An encoding that is no string is not read as one.
+    unsafe {
+        with_hash_update_bytes(&[data.get_nanbox_f64(), 5.0], |input| {
+            assert_eq!(input, text.as_bytes())
+        });
+        // base64 input mixes alphabets and needs no padding.
+        with_hash_update_bytes(&[string_value(b"_-8"), string_value(b"base64")], |input| {
+            assert_eq!(input, [0xff, 0xef])
+        });
+    }
+}
+
+#[test]
 fn one_shot_hash_allocates_only_its_byte_result() {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let data = scope.root_nanbox_f64(bytes::from_slice(Brand::Buffer, b"payload"));

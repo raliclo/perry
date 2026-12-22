@@ -270,16 +270,17 @@ pub extern "C" fn js_buffer_byte_length_value(value: f64, encoding: f64) -> i32 
                     .all(|(x, y)| x.to_ascii_lowercase() == *y)
         }
 
+        // A lone surrogate is stored in the three bytes its U+FFFD replacement
+        // takes, so the stored length is the UTF-8 length.
+        let code_units = || crate::string::compute_utf16_len_wtf8(bytes) as usize;
         if eq_ascii_lower(enc_bytes, b"hex") {
-            return (len / 2) as i32;
+            return (code_units() / 2) as i32;
         }
         if eq_ascii_lower(enc_bytes, b"base64") || eq_ascii_lower(enc_bytes, b"base64url") {
             // Node's Buffer.byteLength assumes valid base64/base64url input
             // instead of decoding. It only discounts up to two trailing `=`
             // padding characters, then applies the 3/4 base64 ratio.
-            let mut code_units = std::str::from_utf8(bytes)
-                .map(|s| s.encode_utf16().count())
-                .unwrap_or(len);
+            let mut code_units = code_units();
             if code_units > 0 && bytes.last() == Some(&b'=') {
                 code_units -= 1;
                 if code_units > 1 && bytes.get(bytes.len().saturating_sub(2)) == Some(&b'=') {
@@ -292,22 +293,14 @@ pub extern "C" fn js_buffer_byte_length_value(value: f64, encoding: f64) -> i32 
             || eq_ascii_lower(enc_bytes, b"latin1")
             || eq_ascii_lower(enc_bytes, b"binary")
         {
-            // Node's Buffer.byteLength(str, 'ascii'|'latin1'|'binary') returns
-            // the input string's UTF-16 code-unit length (one byte per unit
-            // after the encoding's `& 0xFF` truncation). For astral chars this
-            // is 2, not 1 — so use `encode_utf16().count()`, not `chars().count()`.
-            return std::str::from_utf8(bytes)
-                .map(|s| s.encode_utf16().count() as i32)
-                .unwrap_or(len as i32);
+            return code_units() as i32;
         }
         if eq_ascii_lower(enc_bytes, b"ucs2")
             || eq_ascii_lower(enc_bytes, b"ucs-2")
             || eq_ascii_lower(enc_bytes, b"utf16le")
             || eq_ascii_lower(enc_bytes, b"utf-16le")
         {
-            return std::str::from_utf8(bytes)
-                .map(|s| (s.encode_utf16().count() * 2) as i32)
-                .unwrap_or((len * 2) as i32);
+            return (code_units() * 2) as i32;
         }
         len as i32
     }

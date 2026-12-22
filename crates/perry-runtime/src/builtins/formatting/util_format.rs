@@ -156,6 +156,9 @@ unsafe fn util_format_s_inspects(val: f64) -> bool {
     {
         return false;
     }
+    if boxed_primitive_payload(val).is_some() {
+        return true;
+    }
     // `try_read_gc_header` is the audited classifier: it rejects the handle
     // bands and anything that is not a real managed header, so no hand-rolled
     // address floor is needed (and the addr-class ratchet forbids one).
@@ -332,7 +335,11 @@ pub extern "C" fn js_util_format(arr_ptr: *const crate::array::ArrayHeader) -> f
             let jv = JSValue::from_bits(val.to_bits());
             match spec {
                 b's' => {
-                    if util_format_s_inspects(val) {
+                    if jv.is_bigint() {
+                        out.push_str(&format_bigint_literal(val));
+                    } else if val == 0.0 && val.is_sign_negative() {
+                        out.push_str("-0");
+                    } else if util_format_s_inspects(val) {
                         // Node: `inspect(value, { …opts, depth: 0,
                         // colors: false, compact: 3 })` — note depth 0, so a
                         // nested object collapses to `[Object]` (#9463).
@@ -561,6 +568,7 @@ mod s_placeholder_policy_tests {
         unsafe {
             // Primitives never inspect.
             assert!(!util_format_s_inspects(42.0));
+            assert!(util_format_s_inspects(js_boxed_number_new(42.0)));
             assert!(!util_format_s_inspects(f64::from_bits(
                 crate::value::TAG_UNDEFINED
             )));

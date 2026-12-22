@@ -830,7 +830,7 @@ unsafe fn openssl_cipher_error(error: (&str, &str, &str)) -> perry_runtime::erro
 
 pub(super) unsafe fn create_cipher_handle(
     alg_ptr: i64,
-    key_ptr: i64,
+    key: Zeroizing<Vec<u8>>,
     iv_ptr: i64,
     options_bits: f64,
     encrypt: bool,
@@ -840,12 +840,12 @@ pub(super) unsafe fn create_cipher_handle(
     let kind = CipherKind::parse(std::str::from_utf8(&alg_bytes).unwrap_or(""));
     drop(alg_bytes);
     let Some(kind) = kind else {
+        drop(key);
         perry_runtime::fs::validate::throw_error_with_code(
             "Unknown cipher",
             "ERR_CRYPTO_UNKNOWN_CIPHER",
         );
     };
-    let key = secret_bytes_from_ptr(key_ptr);
     let iv = bytes_from_ptr(iv_ptr);
     // node validates the IV before the key. GCM accepts any non-empty IV,
     // ChaCha20-Poly1305 a 96-bit nonce (RFC 8439), ECB none, key wrap 8
@@ -1060,7 +1060,7 @@ extern "C" fn cipher_set_aad_thunk(
 /// Node's argument checks for `createCipheriv`/`createDecipheriv`, run on the
 /// boxed values: `bytes_from_ptr` reads any other value as a `StringHeader`.
 /// A `null` IV unboxes to an empty one, which only ECB accepts.
-unsafe fn cipheriv_arg_ptrs(alg: f64, key: f64, iv: f64) -> (i64, i64, i64) {
+unsafe fn validate_cipheriv_args(alg: f64, key: f64, iv: f64) {
     perry_runtime::validators::validate_string(alg, "cipher");
     perry_runtime::validators::js_runtime_validate_crypto_key_arg(key, b"key".as_ptr(), 3);
     let iv_value = JSValue::from_bits(iv.to_bits());
@@ -1076,11 +1076,29 @@ unsafe fn cipheriv_arg_ptrs(alg: f64, key: f64, iv: f64) -> (i64, i64, i64) {
             iv,
         );
     }
-    let ptr = perry_runtime::value::js_ffi_arg_ptr;
-    (
-        ptr(alg),
-        ptr(key),
-        if iv_value.is_null() { 0 } else { ptr(iv) },
+}
+
+unsafe fn create_cipher_from_args(alg: f64, key: f64, iv: f64, options: f64, encrypt: bool) -> f64 {
+    validate_cipheriv_args(alg, key, iv);
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let alg = scope.root_nanbox_f64(alg);
+    let key = scope.root_nanbox_f64(key);
+    let iv = scope.root_nanbox_f64(iv);
+    let options = scope.root_nanbox_f64(options);
+    let encoding = options_encoding(options.get_nanbox_f64());
+    let key = Zeroizing::new(string_or_source_bytes(key.get_nanbox_f64(), encoding));
+    let iv = iv.get_nanbox_f64();
+    let iv_ptr = if JSValue::from_bits(iv.to_bits()).is_null() {
+        0
+    } else {
+        arg_ptr(iv)
+    };
+    create_cipher_handle(
+        arg_ptr(alg.get_nanbox_f64()),
+        key,
+        iv_ptr,
+        options.get_nanbox_f64(),
+        encrypt,
     )
 }
 
@@ -1096,8 +1114,7 @@ pub unsafe extern "C" fn js_crypto_create_cipheriv(
     iv: f64,
     options_bits: f64,
 ) -> f64 {
-    let (alg, key, iv) = cipheriv_arg_ptrs(alg, key, iv);
-    create_cipher_handle(alg, key, iv, options_bits, true)
+    create_cipher_from_args(alg, key, iv, options_bits, true)
 }
 
 /// `crypto.createDecipheriv(alg, key, iv)` — a new `Decipheriv` object for
@@ -1112,8 +1129,7 @@ pub unsafe extern "C" fn js_crypto_create_decipheriv(
     iv: f64,
     options_bits: f64,
 ) -> f64 {
-    let (alg, key, iv) = cipheriv_arg_ptrs(alg, key, iv);
-    create_cipher_handle(alg, key, iv, options_bits, false)
+    create_cipher_from_args(alg, key, iv, options_bits, false)
 }
 
 /// Run `update` / `final` / `getAuthTag` / `setAuthTag` / `setAAD` /
@@ -1730,6 +1746,13 @@ unsafe fn cipher_step(
     args: &[f64],
 ) -> f64 {
     let state_ptr: *mut CipherState = state_ptr;
+    if method == "update" {
+        if let Some(&data) = args.first() {
+            super::hash_handles::validate_update_data(args);
+            let encoding = args.get(1).copied().unwrap_or(nanbox_undefined());
+            super::hash_handles::validate_update_encoding(data, encoding);
+        }
+    }
     // #2962 — validate the Node Cipher/Decipher state machine BEFORE taking
     // the working lock below. The `throw_*` helpers `longjmp` out of this
     // frame, which would otherwise leave the per-handle `Mutex` locked on this
@@ -1885,9 +1908,8 @@ unsafe fn cipher_step(
             if state.encrypt || !state.kind.is_aead() {
                 return nanbox_undefined();
             }
-            let ptr = arg_ptr(args[0]);
-            let tag = bytes_from_ptr(ptr);
-            state.auth_tag = Some(tag);
+            let encoding = string_arg_encoding(args.get(1).copied().unwrap_or(nanbox_undefined()));
+            state.auth_tag = Some(string_or_source_bytes(args[0], encoding));
             this_root.get_nanbox_f64()
         }
         // `.setAAD(buf)` — bind additional authenticated data for GCM.
@@ -1897,8 +1919,11 @@ unsafe fn cipher_step(
             if args.is_empty() {
                 state.aad.clear();
             } else {
-                let ptr = arg_ptr(args[0]);
-                state.aad = bytes_from_ptr(ptr);
+                let scope = perry_runtime::gc::RuntimeHandleScope::new();
+                let aad = scope.root_nanbox_f64(args[0]);
+                let options = args.get(1).copied().unwrap_or(nanbox_undefined());
+                let encoding = options_encoding(options);
+                state.aad = string_or_source_bytes(aad.get_nanbox_f64(), encoding);
             }
             this_root.get_nanbox_f64()
         }

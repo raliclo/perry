@@ -1278,68 +1278,13 @@ pub(super) fn arg_ptr(arg: f64) -> i64 {
     perry_runtime::value::js_ffi_arg_ptr(arg)
 }
 
-pub(super) unsafe fn arg_bytes(args: &[f64], idx: usize) -> Vec<u8> {
-    args.get(idx)
-        .map(|arg| bytes_from_ptr(arg_ptr(*arg)))
-        .unwrap_or_default()
-}
-
-pub(super) unsafe fn arg_string(args: &[f64], idx: usize) -> String {
-    String::from_utf8(arg_bytes(args, idx)).unwrap_or_default()
-}
-
 pub(super) unsafe fn string_value(bytes: &[u8]) -> f64 {
     let s = js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32);
     nanbox_str(s)
 }
 
-pub(super) unsafe fn ecdh_output(bytes: &[u8], encoding: Option<&str>) -> f64 {
-    if matches!(encoding, Some(enc) if enc.eq_ignore_ascii_case("hex")) {
-        return string_value(perry_hex::encode(bytes).as_bytes());
-    }
-    if matches!(encoding, Some(enc) if enc.eq_ignore_ascii_case("base64")) {
-        let encoded = perry_base64::engine::general_purpose::STANDARD.encode(bytes);
-        return string_value(encoded.as_bytes());
-    }
-    nanbox_ptr(alloc_buffer_from_slice(bytes))
-}
-
-pub(super) unsafe fn decode_ecdh_input(ptr: i64, encoding: &str) -> Vec<u8> {
-    let bytes = bytes_from_ptr(ptr);
-    if encoding.eq_ignore_ascii_case("hex") {
-        let s = String::from_utf8(bytes).unwrap_or_default();
-        return perry_hex::decode(s).unwrap_or_default();
-    }
-    if encoding.eq_ignore_ascii_case("base64") {
-        let s = String::from_utf8(bytes).unwrap_or_default();
-        return perry_base64::engine::general_purpose::STANDARD
-            .decode(s.as_bytes())
-            .unwrap_or_default();
-    }
-    bytes
-}
-
+/// `value` as bytes. `encoding` applies to a string; an unknown one reads UTF-8.
 pub(super) unsafe fn decode_crypto_value(value: f64, encoding: &str) -> Vec<u8> {
-    decode_ecdh_input(arg_ptr(value), encoding)
-}
-
-pub(super) unsafe fn decode_hash_update_value(value: f64, encoding: &str) -> Vec<u8> {
-    let bytes = bytes_from_ptr(arg_ptr(value));
-    if encoding.eq_ignore_ascii_case("hex") {
-        // Buffer's hex decode: it stops at the first pair that is not hex.
-        return perry_runtime::buffer::decode_hex(&bytes);
-    }
-    if encoding.eq_ignore_ascii_case("base64") {
-        let s = String::from_utf8(bytes).unwrap_or_default();
-        return perry_base64::engine::general_purpose::STANDARD
-            .decode(s.as_bytes())
-            .unwrap_or_default();
-    }
-    if encoding.eq_ignore_ascii_case("base64url") {
-        let s = String::from_utf8(bytes).unwrap_or_default();
-        return perry_base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .decode(s.as_bytes())
-            .unwrap_or_default();
-    }
-    bytes
+    let tag = encoding_tag_from_name(&encoding.to_ascii_lowercase()).unwrap_or(EncodingTag(0));
+    string_or_source_bytes(value, tag)
 }

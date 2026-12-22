@@ -146,7 +146,7 @@ pub(crate) fn arm_crypto_hash_chain(
             Ok(nanbox_string_inline(blk, &result))
         }
         ("createHmac", "sha256")
-            if hmac_fast_ok && create_args.len() >= 2 && update_args.len() == 1 =>
+            if hmac_fast_ok && create_args.len() == 2 && update_args.len() == 1 =>
         {
             let key_box = lower_expr(ctx, &create_args[1])?;
             let data_box = lower_expr(ctx, &update_args[0])?;
@@ -202,12 +202,14 @@ pub(crate) fn arm_crypto_hash_chain(
             } else {
                 None
             };
-            let hash_options_root = if (create_method == "createHash" || create_method == "Hash")
-                && create_args.len() >= 2
-            {
-                Some(chain_group.lower(ctx, &create_args[1], true)?)
+            let options_at = if create_method == "createHash" || create_method == "Hash" {
+                1
             } else {
-                None
+                2
+            };
+            let options_root = match create_args.get(options_at) {
+                Some(options) => Some(chain_group.lower(ctx, options, true)?),
+                None => None,
             };
             let data_root = chain_group.lower(ctx, &update_args[0], true)?;
             let update_encoding_root = if update_args.len() >= 2 {
@@ -225,7 +227,7 @@ pub(crate) fn arm_crypto_hash_chain(
                 Some(root) => Some(chain_group.reread(ctx, root)?),
                 None => None,
             };
-            let hash_options_box_opt = match hash_options_root {
+            let options_box_opt = match options_root {
                 Some(root) => Some(chain_group.reread(ctx, root)?),
                 None => None,
             };
@@ -248,14 +250,26 @@ pub(crate) fn arm_crypto_hash_chain(
             // for `js_native_call_method`.
             let recv = if create_method == "createHmac" || create_method == "Hmac" {
                 let key_box = key_box_opt.expect("createHmac needs a key arg");
-                let key_handle = unbox_ffi_str_arg(blk, &key_box);
-                blk.call(
-                    DOUBLE,
-                    "js_crypto_create_hmac",
-                    &[(I64, &alg_handle), (I64, &key_handle)],
-                )
+                if let Some(options_box) = options_box_opt {
+                    blk.call(
+                        DOUBLE,
+                        "js_crypto_create_hmac_options",
+                        &[
+                            (DOUBLE, &alg_box),
+                            (DOUBLE, &key_box),
+                            (DOUBLE, &options_box),
+                        ],
+                    )
+                } else {
+                    let key_handle = unbox_ffi_str_arg(blk, &key_box);
+                    blk.call(
+                        DOUBLE,
+                        "js_crypto_create_hmac",
+                        &[(I64, &alg_handle), (I64, &key_handle)],
+                    )
+                }
             } else {
-                if let Some(options_box) = hash_options_box_opt {
+                if let Some(options_box) = options_box_opt {
                     blk.call(
                         DOUBLE,
                         "js_crypto_create_hash_options",
