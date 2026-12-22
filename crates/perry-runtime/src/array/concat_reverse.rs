@@ -615,9 +615,7 @@ unsafe fn fill_slots(
         let value_handle = scope.root_nanbox_f64(value);
         let capacity = (*arr).capacity as usize;
         let gap = start.saturating_sub(capacity);
-        if (gap <= super::indexing_support::DENSE_ARRAY_GAP_LIMIT as usize || end - start >= gap)
-            && !super::named_props::array_has_sparse_index_properties_resolved(arr)
-        {
+        if gap <= super::indexing_support::DENSE_ARRAY_GAP_LIMIT as usize || end - start >= gap {
             arr = clean_arr_ptr_mut(js_array_grow(arr, end as u32));
         }
         if end > (*arr).capacity as usize {

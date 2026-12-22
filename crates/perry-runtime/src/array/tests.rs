@@ -221,6 +221,24 @@ fn test_array_extend_past_unbacked_length_stays_sparse() {
     assert_eq!(js_array_get_f64(arr, 2_147_483_648), 9.0);
 }
 
+/// An append to a large bare length stays one sparse element that backs
+/// nothing. `fill` writes its whole range, so it grows over it once and takes
+/// in or overwrites the sparse elements there.
+#[test]
+fn test_array_fill_covers_sparse_elements() {
+    const N: u32 = 1_200_000;
+    let arr = js_array_constructor_single(f64::from(N));
+    let arr = js_array_set_f64_extend(arr, N, 5.0);
+    assert!(unsafe { (*arr).capacity } < 1024);
+    let arr = js_array_set_f64_extend(arr, N - 7, 6.0);
+    let arr = js_array_fill_range(arr, 1.0, 0.0, f64::from(N));
+    assert!(unsafe { (*arr).capacity } >= N);
+    for i in [0, N - 7, N - 1] {
+        assert_eq!(js_array_get_f64(arr, i), 1.0);
+    }
+    assert_eq!(js_array_get_f64(arr, N), 5.0);
+}
+
 /// Sequential growth (gap 0) must stay on the dense backing store past
 /// MAX_DENSE_ARRAY_GROW_LENGTH — routing it to string-keyed sparse properties
 /// is quadratic and hung the 10M-element 03_array_write benchmark for 6 hours

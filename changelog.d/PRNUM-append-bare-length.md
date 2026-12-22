@@ -1,0 +1,1 @@
+- `fill` on a large `new Array(n)` after an append (`a.push(x); a.fill(1)`) takes linear time again. One sparse element at the end kept the dense store from growing, so every write created a property.
