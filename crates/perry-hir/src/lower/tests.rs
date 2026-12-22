@@ -951,6 +951,24 @@ fn test_module_native_instance_index_last_wins() {
     );
 }
 
+/// A Blob or File of `node:buffer` is called through its prototype, as one of
+/// the global constructor is: a native-instance method call of no arguments
+/// also stands for a member read, and answers the method itself.
+#[test]
+fn an_imported_blob_is_no_native_instance() {
+    let source = "import { Blob, Blob as Data, File } from 'node:buffer';\n\
+                  const b = new Blob(['a']); b.text();\n\
+                  const f = new File(['a'], 'n'); f.bytes();\n\
+                  export const c = new Data(['a']); c.text();\n\
+                  export let d = new File(['a'], 'n'); d.text();\n\
+                  export const e = await new Blob(['a']); e.text();\n";
+    let parsed = perry_parser::parse_typescript(source, "blob.ts").expect("parses");
+    let module = super::lower_module(&parsed, "blob", "blob.ts").expect("lowers");
+    let text = format!("{module:?}");
+    assert!(!text.contains("NativeMethodCall"), "{text}");
+    assert!(module.exported_native_instances.is_empty(), "{text}");
+}
+
 /// A chain comfortably under the ceiling still lowers cleanly — the guard
 /// must not reject ordinary (if large) expressions.
 #[test]

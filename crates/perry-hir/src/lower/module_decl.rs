@@ -794,7 +794,10 @@ pub(crate) fn lower_module_decl(
                                         ) => None,
                                         _ if ctx
                                             .crypto_handle_constructor(class_ident.sym.as_ref())
-                                            .is_some() =>
+                                            .is_some()
+                                            || ctx.is_buffer_blob_constructor(
+                                                class_ident.sym.as_ref(),
+                                            ) =>
                                         {
                                             None
                                         }
@@ -855,7 +858,10 @@ pub(crate) fn lower_module_decl(
                                             ) => None,
                                             _ if ctx
                                                 .crypto_handle_constructor(class_ident.sym.as_ref())
-                                                .is_some() =>
+                                                .is_some()
+                                                || ctx.is_buffer_blob_constructor(
+                                                    class_ident.sym.as_ref(),
+                                                ) =>
                                             {
                                                 None
                                             }
@@ -1101,7 +1107,8 @@ pub(crate) fn lower_module_decl(
                                             )
                                         ) || ctx
                                             .crypto_handle_constructor(class_name_str)
-                                            .is_some();
+                                            .is_some()
+                                            || ctx.is_buffer_blob_constructor(class_name_str);
                                         if !is_handle_backed_constructor {
                                             ctx.register_native_instance(
                                                 name.clone(),

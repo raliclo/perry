@@ -1,0 +1,1 @@
+- `text()`, `bytes()`, `arrayBuffer()` and `stream()` of a `Blob` or `File` imported from `node:buffer` run the method again; called without arguments they returned the function itself.

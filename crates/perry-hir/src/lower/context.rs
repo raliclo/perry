@@ -1475,6 +1475,15 @@ impl LoweringContext {
         }
     }
 
+    /// Was `name` imported as `node:buffer`'s Blob or File? Their instances call
+    /// the methods the prototype holds, as those of the global constructors do.
+    pub(crate) fn is_buffer_blob_constructor(&self, name: &str) -> bool {
+        matches!(
+            self.lookup_native_module(name),
+            Some(("buffer" | "node:buffer", Some("Blob" | "File")))
+        )
+    }
+
     pub(crate) fn register_native_profile_type_alias(
         &mut self,
         local_name: String,
