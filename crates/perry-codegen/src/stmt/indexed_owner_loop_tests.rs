@@ -1267,13 +1267,22 @@ fn a_length_bound_admits_an_unbagged_view() {
 
 /// The type words the owner admission of `operate`'s receivers compares the
 /// header against: the operand of every `icmp eq` in a `bytes.inline.guard`
-/// block.
+/// block (a proven-kind owner) or in a `bytes.header` block the region enters
+/// with `indexed.owner.slow` as the miss (an unproven cell).
 fn owner_admission_types(ir: &str) -> std::collections::BTreeSet<String> {
+    let admitted: std::collections::BTreeSet<&str> = ir
+        .lines()
+        .filter(|l| l.contains("label %indexed.owner.slow."))
+        .filter_map(|l| l.split("label %").nth(1))
+        .filter_map(|l| l.split(',').next())
+        .filter(|l| l.starts_with("bytes.header."))
+        .collect();
     let mut types = std::collections::BTreeSet::new();
     let mut inside = false;
     for line in ir.lines() {
         if !line.starts_with(' ') && line.ends_with(':') {
-            inside = line.starts_with("bytes.inline.guard.");
+            let label = line.trim_end_matches(':');
+            inside = label.starts_with("bytes.inline.guard.") || admitted.contains(label);
         } else if inside && line.contains("icmp eq i64") {
             types.insert(line.rsplit(", ").next().unwrap().trim().to_owned());
         }
