@@ -636,8 +636,18 @@ pub(crate) fn node_buffer_in_place(
     if addr == 0 || !crate::buffer::is_node_buffer(addr) {
         return None;
     }
+    // The dispatcher may run a comparator: the receiver and the arguments
+    // stay rooted across it, as in `buffer_receiver`.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let _recv = scope.root_nanbox_f64(f64::from_bits(
+        crate::value::JSValue::pointer(addr as *const u8).bits(),
+    ));
     let result = unsafe {
-        crate::object::typed_array_proto_thunks::dispatch_uint8_buffer_method(addr, method, args)
+        crate::object::typed_array_proto_thunks::dispatch_uint8_buffer_method(
+            addr,
+            method,
+            scope.root_args(args),
+        )
     }?;
     Some((result.to_bits() & crate::value::POINTER_MASK) as *mut ArrayHeader)
 }
