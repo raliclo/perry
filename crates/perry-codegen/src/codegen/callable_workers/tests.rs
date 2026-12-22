@@ -510,3 +510,38 @@ fn callable_workers_size_index_wrappers_by_the_raw_body() {
     );
     assert_same(&serial, &compile(4));
 }
+
+/// Each closure that reads an accessor global (`performance`) mints a site
+/// word in the worker that lowers it; two workers must not mint one name.
+#[test]
+fn callable_workers_relocate_global_accessor_sites() {
+    let mut source = String::new();
+    for i in 0..72 {
+        source.push_str(&format!(
+            "const t{i} = (x: number) => performance.now() + x + {i};\n\
+             class P{i} {{ m(x: number) {{ return performance.now() - x; }} }}\n"
+        ));
+    }
+    source.push_str("console.log(t0(1) > 0, new P0().m(1) > 0);\n");
+    let ast = perry_parser::parse_typescript(&source, "gacc-workers.ts").unwrap();
+    let hir = perry_hir::lower_module(&ast, "gacc-workers", "gacc-workers.ts").unwrap();
+    let compile = |jobs| {
+        with_jobs(jobs, || {
+            crate::compile_module(
+                &hir,
+                crate::CompileOptions {
+                    emit_ir_only: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        })
+    };
+    let serial = compile(1);
+    assert!(
+        String::from_utf8_lossy(&serial).contains("perry_gacc_site_"),
+        "accessor-global sites must be live"
+    );
+    assert_same(&serial, &compile(4));
+    assert_same(&serial, &compile(3));
+}
