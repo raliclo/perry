@@ -197,6 +197,19 @@ impl<'a> FuncEmitCtx<'a> {
                         self.emit_memcall(func, "to_property_key", 1);
                         return true;
                     }
+                    // An identifier with no binding reads the host's real global:
+                    // `document`, `requestAnimationFrame`, a library's own global.
+                    let global_lookup = match name.as_str() {
+                        "js_global_get_or_throw_unresolved" => Some("global_get_or_throw"),
+                        "js_global_get_optional" => Some("global_property"),
+                        _ => None,
+                    };
+                    if let (Some(bridge), [key]) = (global_lookup, &args[..]) {
+                        self.emit_frame_begin(func, 1);
+                        self.emit_store_arg(func, 0, key);
+                        self.emit_memcall(func, bridge, 1);
+                        return true;
+                    }
                     if name == perry_hir::tdz_check::TDZ_CHECK_THEN {
                         if let Some(value) = args.get(2) {
                             self.emit_expr(func, value);
