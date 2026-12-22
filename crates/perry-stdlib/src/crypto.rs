@@ -19,7 +19,7 @@ mod hash;
 mod hash_chain;
 mod hash_handles;
 mod kdf;
-mod key_encoding;
+pub(crate) mod key_encoding;
 mod keys;
 mod mac;
 mod pkcs12;

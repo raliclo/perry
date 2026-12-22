@@ -191,12 +191,12 @@ pub(crate) fn parse_rsa_private_key_pem(pem: &str) -> Option<RsaPrivateKey> {
         .ok()
 }
 
-const PRIVATE_KEY_LABEL: &str = "PRIVATE KEY";
-const ENCRYPTED_PRIVATE_KEY_LABEL: &str = "ENCRYPTED PRIVATE KEY";
+pub(super) const PRIVATE_KEY_LABEL: &str = "PRIVATE KEY";
+pub(super) const ENCRYPTED_PRIVATE_KEY_LABEL: &str = "ENCRYPTED PRIVATE KEY";
 
 /// The PKCS#8 PEM inside an `ENCRYPTED PRIVATE KEY` PEM, or `None` when the
 /// passphrase does not open it.
-fn decrypt_private_pem(pem: &str, passphrase: &[u8]) -> Option<String> {
+pub(super) fn decrypt_private_pem(pem: &str, passphrase: &[u8]) -> Option<String> {
     use pkcs8::der::pem;
     let (_, der) = pem::decode_vec(pem.as_bytes()).ok()?;
     let key = rsa::pkcs8::EncryptedPrivateKeyInfoRef::try_from(der.as_slice())
@@ -266,9 +266,8 @@ pub(crate) unsafe fn refuse_jwk_export_encryption(options_bits: u64) {
     }
 }
 
-/// Throws when `privateKeyEncoding` asks to encrypt a key whose format is not
-/// `pem`, the only one this module encrypts. Node returns such a JWK in the
-/// clear; this refuses it.
+/// Throws when `privateKeyEncoding` asks to encrypt a JWK, which has no
+/// encrypted form. Node returns it in the clear.
 pub(super) unsafe fn refuse_unencryptable_keygen(options: f64) {
     let Some(encoding) = object_field_bits(options.to_bits(), b"privateKeyEncoding") else {
         return;
@@ -277,18 +276,9 @@ pub(super) unsafe fn refuse_unencryptable_keygen(options: f64) {
     let encoding = scope.root_nanbox_f64(f64::from_bits(encoding));
     let bits = || encoding.get_nanbox_f64().to_bits();
     let format = object_field_string(bits(), b"format").unwrap_or_default();
-    if format.eq_ignore_ascii_case("pem")
-        || encryption_passphrase(bits(), "options.privateKeyEncoding").is_none()
-    {
-        return;
-    }
-    if format.eq_ignore_ascii_case("jwk") {
+    if format == "jwk" && encryption_passphrase(bits(), "options.privateKeyEncoding").is_some() {
         throw_jwk_encryption();
     }
-    perry_runtime::fs::validate::throw_error_with_code(
-        "Encrypting a generated private key requires format 'pem'",
-        "ERR_CRYPTO_UNSUPPORTED_OPERATION",
-    )
 }
 
 /// A private key's PKCS#8 `pem` as an encoding option bag asks for it:
@@ -1141,6 +1131,18 @@ pub(super) unsafe fn jwk_okp_surrogate(jwk_bits: u64, private: bool) -> Option<Z
 pub(super) unsafe fn crypto_key_input_to_private_pem(value_bits: u64) -> Option<Zeroizing<String>> {
     let format = object_field_string(value_bits, b"format");
     if let Some(key_bits) = object_field_bits(value_bits, b"key") {
+        super::key_encoding::validate_input_format(value_bits);
+        if format.as_deref() == Some("der") {
+            // One text form per key, so that `equals` can compare it.
+            let pem = super::key_encoding::der_input_to_pem(value_bits, false);
+            let pkcs8 = super::key_encoding::pem_in_encoding(&pem, false, "pkcs8");
+            let pem = private_pem_or_surrogate(pkcs8.map_or(pem, Zeroizing::new));
+            if classify_private_key_surrogate(&pem).is_none() {
+                drop(pem);
+                super::key_encoding::throw_unreadable_key();
+            }
+            return Some(pem);
+        }
         if matches!(format.as_deref(), Some(f) if f.eq_ignore_ascii_case("jwk")) {
             return jwk_rsa_private_to_pem(key_bits)
                 .or_else(|| jwk_ec_private_to_pem(key_bits))
@@ -1175,6 +1177,13 @@ pub(super) unsafe fn crypto_key_input_to_private_pem(value_bits: u64) -> Option<
 pub(super) unsafe fn crypto_key_input_to_public_pem(value_bits: u64) -> Option<String> {
     let format = object_field_string(value_bits, b"format");
     if let Some(key_bits) = object_field_bits(value_bits, b"key") {
+        super::key_encoding::validate_input_format(value_bits);
+        if format.as_deref() == Some("der") {
+            let pem = super::key_encoding::der_input_to_pem(value_bits, true);
+            let public = public_pem_from_text(&pem);
+            drop(pem);
+            return Some(public.unwrap_or_else(|| super::key_encoding::throw_unreadable_key()));
+        }
         if matches!(format.as_deref(), Some(f) if f.eq_ignore_ascii_case("jwk")) {
             if object_field_string(key_bits, b"d").is_some() {
                 if let Some(private_pem) = jwk_rsa_private_to_pem(key_bits) {
@@ -1205,22 +1214,28 @@ pub(super) unsafe fn crypto_key_input_to_public_pem(value_bits: u64) -> Option<S
             .or_else(|| jwk_ec_public_to_pem(value_bits))
             .or_else(|| jwk_okp_surrogate(value_bits, false).map(|key| key.to_string()));
     }
-    let pem = String::from_utf8(bytes_from_value_bits(value_bits)?).ok()?;
-    let pem = curve25519_surrogate_from_pem(&pem).map_or(pem, |(surrogate, _)| surrogate);
-    if let Some(v) = parse_ec_public_key_pem(&pem) {
+    public_pem_from_text(&secret_utf8(bytes_from_value_bits(value_bits)?)?)
+}
+
+/// The public PEM, or surrogate, of a key's text; a private key yields its
+/// public half, as in node.
+fn public_pem_from_text(pem: &str) -> Option<String> {
+    let surrogate = curve25519_surrogate_from_pem(pem).map(|(surrogate, _)| surrogate);
+    let pem = surrogate.as_deref().unwrap_or(pem);
+    if let Some(v) = parse_ec_public_key_pem(pem) {
         return v.to_public_key_pem();
     }
-    if let Some(v) = parse_ed25519_public_surrogate(&pem) {
+    if let Some(v) = parse_ed25519_public_surrogate(pem) {
         return Some(ed25519_public_surrogate(&v));
     }
-    if let Some(v) = parse_x25519_public_surrogate(&pem) {
+    if let Some(v) = parse_x25519_public_surrogate(pem) {
         return Some(x25519_public_surrogate(&v));
     }
     // ML-KEM / ML-DSA: a private key yields its public key, as node does.
-    if let Some((_, public_der)) = pq_public_key_from_pem(&pem) {
+    if let Some((_, public_der)) = pq_public_key_from_pem(pem) {
         return Some(pq_public_pem(&public_der));
     }
-    parse_rsa_public_key_pem(&pem).and_then(|key| rsa_public_key_to_pem(&key))
+    parse_rsa_public_key_pem(pem).and_then(|key| rsa_public_key_to_pem(&key))
 }
 
 pub(super) unsafe fn key_input_uses_ieee_p1363(value_bits: u64) -> bool {
@@ -1254,40 +1269,32 @@ pub(super) unsafe fn keygen_encoding_wants_jwk(options_bits: u64, field: &[u8]) 
     )
 }
 
-/// A generated key as `generateKeyPairSync` returns it: the PEM text itself
-/// for a `format: "pem"` encoding, a KeyObject when the key has no encoding.
-/// Reading the encoding can run a getter, so a caller roots what it holds.
-pub(super) unsafe fn keygen_key_string(
+/// A generated key as `generateKeyPairSync` returns it: in the encoding its
+/// options ask for, or a KeyObject when they name none.
+pub(super) unsafe fn keygen_key_value(
     key: &str,
     options_bits: u64,
     kind: KeyKind,
     asym_type: u8,
-) -> *mut StringHeader {
-    let field: &[u8] = match kind {
-        KeyKind::Public => b"publicKeyEncoding",
-        KeyKind::Private => b"privateKeyEncoding",
+) -> f64 {
+    let field = match kind {
+        KeyKind::Public => "publicKeyEncoding",
+        KeyKind::Private => "privateKeyEncoding",
     };
-    let scope = perry_runtime::gc::RuntimeHandleScope::new();
-    let encoding = object_field_bits(options_bits, field)
-        .map(|bits| scope.root_nanbox_f64(f64::from_bits(bits)));
-    let encoding = encoding.filter(|encoding| {
-        object_field_string(encoding.get_nanbox_f64().to_bits(), b"format")
-            .is_some_and(|format| format.eq_ignore_ascii_case("pem"))
-    });
-    let Some(encoding) = encoding else {
+    let Some(encoding) = object_field_bits(options_bits, field.as_bytes()) else {
         let ptr = js_string_from_bytes(key.as_ptr(), key.len() as u32);
         mark_keyobject_string(ptr, kind, asym_type);
-        return ptr;
+        return nanbox_str(ptr);
     };
-    let mut pem = curve25519_pem_from_surrogate(key).unwrap_or_else(|| key.to_string());
-    if matches!(kind, KeyKind::Private) {
-        pem = private_pem_for_encoding(
-            pem,
-            encoding.get_nanbox_f64().to_bits(),
-            "options.privateKeyEncoding",
-        );
-    }
-    js_string_from_bytes(pem.as_ptr(), pem.len() as u32)
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let encoding = scope.root_nanbox_f64(f64::from_bits(encoding));
+    super::key_encoding::encoded_key(
+        key,
+        matches!(kind, KeyKind::Public),
+        asym_type,
+        &encoding,
+        &format!("options.{field}"),
+    )
 }
 
 /// `{ publicKey, privateKey }` for generated key text, each key encoded as
@@ -1306,8 +1313,8 @@ pub(super) unsafe fn keygen_pair_object(
         (&b"publicKey"[..], public, KeyKind::Public),
         (&b"privateKey"[..], private, KeyKind::Private),
     ] {
-        let value = keygen_key_string(key, options.get_nanbox_f64().to_bits(), kind, asym_type);
-        set_object_value_field(obj.get_raw_mut_ptr(), name, nanbox_str(value));
+        let value = keygen_key_value(key, options.get_nanbox_f64().to_bits(), kind, asym_type);
+        set_object_value_field(obj.get_raw_mut_ptr(), name, value);
     }
     obj.get_raw_mut_ptr()
 }

@@ -111,6 +111,16 @@ impl EcSigningKey {
         Some(pem.ok()?.to_string())
     }
 
+    pub(crate) fn to_sec1_pem(&self) -> Option<String> {
+        let pem = match self {
+            EcSigningKey::P256(k) => k.to_sec1_pem(Default::default()),
+            EcSigningKey::P384(k) => k.to_sec1_pem(Default::default()),
+            EcSigningKey::P521(k) => k.to_sec1_pem(Default::default()),
+            EcSigningKey::K256(k) => k.to_sec1_pem(Default::default()),
+        };
+        Some(pem.ok()?.to_string())
+    }
+
     pub(crate) fn asym_type(&self) -> u8 {
         match self {
             EcSigningKey::P256(_) => ASYM_EC_P256,

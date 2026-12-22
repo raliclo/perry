@@ -55,16 +55,13 @@ fn refusal(key_type: &str, format: &str) -> Option<String> {
 #[test]
 fn keygen_never_drops_an_encryption_request() {
     for key_type in ["rsa", "ec", "ed25519", "x25519", "ml-dsa-44", "ml-kem-512"] {
-        for (format, code) in [
-            ("jwk", "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS"),
-            ("der", "ERR_CRYPTO_UNSUPPORTED_OPERATION"),
-        ] {
-            assert_eq!(
-                refusal(key_type, format).as_deref(),
-                Some(code),
-                "{key_type} {format}"
-            );
+        assert_eq!(
+            refusal(key_type, "jwk").as_deref(),
+            Some("ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS"),
+            "{key_type} jwk"
+        );
+        for format in ["pem", "der"] {
+            assert_eq!(refusal(key_type, format), None, "{key_type} {format}");
         }
-        assert_eq!(refusal(key_type, "pem"), None, "{key_type} pem");
     }
 }

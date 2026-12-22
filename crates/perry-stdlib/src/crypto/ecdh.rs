@@ -5,7 +5,10 @@ pub unsafe extern "C" fn js_crypto_create_sign(alg_ptr: i64) -> f64 {
     let alg_bytes = bytes_from_ptr(alg_ptr);
     let alg = match normalize_sign_algorithm(&alg_bytes) {
         Some(alg) => alg,
-        None => return f64::from_bits(0x7FFC_0000_0000_0001),
+        None => perry_runtime::fs::validate::throw_type_error_with_code(
+            "Invalid digest",
+            "ERR_CRYPTO_INVALID_DIGEST",
+        ),
     };
     crate::crypto::install_at_birth();
     let handle: Handle = crate::common::register_reclaimable_handle(SignHandle {
@@ -21,7 +24,10 @@ pub unsafe extern "C" fn js_crypto_create_verify(alg_ptr: i64) -> f64 {
     let alg_bytes = bytes_from_ptr(alg_ptr);
     let alg = match normalize_sign_algorithm(&alg_bytes) {
         Some(alg) => alg,
-        None => return f64::from_bits(0x7FFC_0000_0000_0001),
+        None => perry_runtime::fs::validate::throw_type_error_with_code(
+            "Invalid digest",
+            "ERR_CRYPTO_INVALID_DIGEST",
+        ),
     };
     crate::crypto::install_at_birth();
     let handle: Handle = crate::common::register_reclaimable_handle(VerifyHandle {
@@ -284,6 +290,15 @@ unsafe fn stream_chunk_bytes(arg: Option<f64>) -> Option<Vec<u8>> {
     Some(bytes_from_ptr(arg_ptr(arg)))
 }
 
+/// Node's error of `createSign` and `createVerify` with a key that signs the
+/// message itself, such as Ed25519, instead of a digest.
+fn throw_unsupported_stream_key() -> ! {
+    perry_runtime::fs::validate::throw_error_with_code(
+        "Unsupported crypto operation",
+        "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+    )
+}
+
 pub unsafe fn dispatch_sign(handle: i64, method: &str, args: &[f64]) -> f64 {
     let h = match get_handle_mut::<SignHandle>(handle) {
         Some(h) => h,
@@ -339,9 +354,13 @@ pub unsafe fn dispatch_sign(handle: i64, method: &str, args: &[f64]) -> f64 {
                 let signature = signing_key.sign(h.alg, &data, p1363).unwrap_or_default();
                 return signature_output(&signature, output_encoding);
             }
-            let private_key = match parse_rsa_private_key_pem(&pem) {
-                Some(key) => key,
-                None => return f64::from_bits(0x7FFC_0000_0000_0001),
+            let Some(private_key) = parse_rsa_private_key_pem(&pem) else {
+                let known = classify_private_key_surrogate(&pem).is_some();
+                drop(pem);
+                if known {
+                    throw_unsupported_stream_key();
+                }
+                return nanbox_undefined();
             };
             let data = h.data.lock().unwrap().clone();
             let signature = if key_input_uses_rsa_pss(key_bits) {
@@ -674,9 +693,11 @@ pub unsafe fn dispatch_verify(handle: i64, method: &str, args: &[f64]) -> f64 {
                 let p1363 = key_input_uses_ieee_p1363(key_bits);
                 return js_bool(public_key.verify(h.alg, &data, &sig_bytes, p1363));
             }
-            let public_key = match parse_rsa_public_key_pem(&pem) {
-                Some(key) => key,
-                None => return js_bool(false),
+            let Some(public_key) = parse_rsa_public_key_pem(&pem) else {
+                if classify_public_key_surrogate(&pem).is_some() {
+                    throw_unsupported_stream_key();
+                }
+                return js_bool(false);
             };
             if key_input_uses_rsa_pss(key_bits) {
                 let signature = match RsaPssSignature::from_bytes_with_max_len(

@@ -93,12 +93,26 @@ impl DigestRefusal {
                 message: "error:1C80007A:Provider routines::invalid digest".to_string(),
             }
         } else {
-            Self {
-                type_error: true,
-                code: "ERR_CRYPTO_INVALID_DIGEST",
-                message: format!("Invalid digest: {}", String::from_utf8_lossy(&name)),
-            }
+            Self::unknown(&name)
         })
+    }
+
+    /// The digest an RSA or EC key signs: the one `alg_ptr` names, or OpenSSL's
+    /// default for no algorithm. Perry implements the SHA-1 and SHA-2 ones.
+    unsafe fn digest(alg_ptr: i64) -> Result<RsaDigestKind, Self> {
+        if (alg_ptr as usize) < 0x1000 {
+            return Ok(RsaDigestKind::Sha256);
+        }
+        let name = bytes_from_ptr(alg_ptr);
+        normalize_sign_algorithm(&name).ok_or_else(|| Self::unknown(&name))
+    }
+
+    fn unknown(name: &[u8]) -> Self {
+        Self {
+            type_error: true,
+            code: "ERR_CRYPTO_INVALID_DIGEST",
+            message: format!("Invalid digest: {}", String::from_utf8_lossy(name)),
+        }
     }
 
     fn throw(&self) -> ! {
@@ -155,11 +169,7 @@ unsafe fn sign_one_shot(
         };
         return Ok(alloc_buffer_from_slice(&signature.unwrap_or_default()));
     }
-    let alg = bytes_from_ptr(alg_ptr);
-    let alg = match normalize_sign_algorithm(&alg) {
-        Some(alg) => alg,
-        None => return Ok(alloc_buffer_from_slice(&[])),
-    };
+    let alg = DigestRefusal::digest(alg_ptr)?;
     if let Some(signing_key) = parse_ec_signing_key_pem(&pem) {
         let signature = signing_key
             .sign(alg, &data, key_input_uses_ieee_p1363(key_bits))
@@ -260,11 +270,7 @@ unsafe fn verify_one_shot(
                 && pq_verify(algorithm, &public_der, &data, &context, &sig_bytes),
         ));
     }
-    let alg = bytes_from_ptr(alg_ptr);
-    let alg = match normalize_sign_algorithm(&alg) {
-        Some(alg) => alg,
-        None => return Ok(js_bool(false)),
-    };
+    let alg = DigestRefusal::digest(alg_ptr)?;
     if let Some(public_key) = parse_ec_public_key_pem(&pem) {
         let p1363 = key_input_uses_ieee_p1363(key_bits);
         return Ok(js_bool(public_key.verify(alg, &data, &sig_bytes, p1363)));
@@ -565,8 +571,8 @@ unsafe fn generate_rsa_key_pair(options: f64) -> Result<*mut ObjectHeader, RsaKe
             );
         }
     } else {
-        let val = keygen_key_string(&public_pem, options_bits(), KeyKind::Public, 1);
-        set_object_value_field(obj.get_raw_mut_ptr(), b"publicKey", nanbox_str(val));
+        let val = keygen_key_value(&public_pem, options_bits(), KeyKind::Public, 1);
+        set_object_value_field(obj.get_raw_mut_ptr(), b"publicKey", val);
     }
 
     if private_as_jwk {
@@ -578,8 +584,8 @@ unsafe fn generate_rsa_key_pair(options: f64) -> Result<*mut ObjectHeader, RsaKe
             );
         }
     } else {
-        let val = keygen_key_string(&private_pem, options_bits(), KeyKind::Private, 1);
-        set_object_value_field(obj.get_raw_mut_ptr(), b"privateKey", nanbox_str(val));
+        let val = keygen_key_value(&private_pem, options_bits(), KeyKind::Private, 1);
+        set_object_value_field(obj.get_raw_mut_ptr(), b"privateKey", val);
     }
 
     Ok(obj.get_raw_mut_ptr())
@@ -607,8 +613,8 @@ pub unsafe extern "C-unwind" fn js_crypto_generate_key_pair_sync_ec_p256(
         }
     } else {
         let pem = public_key.to_public_key_pem().unwrap_or_default();
-        let val = keygen_key_string(&pem, options(), KeyKind::Public, asym_type);
-        set_object_value_field(obj.get_raw_mut_ptr(), b"publicKey", nanbox_str(val));
+        let val = keygen_key_value(&pem, options(), KeyKind::Public, asym_type);
+        set_object_value_field(obj.get_raw_mut_ptr(), b"publicKey", val);
     }
 
     if keygen_encoding_wants_jwk(options(), b"privateKeyEncoding") {
@@ -617,8 +623,8 @@ pub unsafe extern "C-unwind" fn js_crypto_generate_key_pair_sync_ec_p256(
         }
     } else {
         let pem = private_key.to_private_key_pem().unwrap_or_default();
-        let val = keygen_key_string(&pem, options(), KeyKind::Private, asym_type);
-        set_object_value_field(obj.get_raw_mut_ptr(), b"privateKey", nanbox_str(val));
+        let val = keygen_key_value(&pem, options(), KeyKind::Private, asym_type);
+        set_object_value_field(obj.get_raw_mut_ptr(), b"privateKey", val);
     }
 
     obj.get_raw_mut_ptr()

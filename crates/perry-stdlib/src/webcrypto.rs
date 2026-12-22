@@ -32,6 +32,7 @@ pub use self::{
 
 // GC buffer-sweep callback for dead CryptoKey buffers, installed by
 // `js_stdlib_init_dispatch`. Re-exported here so `util` stays a private module.
+pub(crate) use self::key_object::js_webcrypto_key_object_export_jwk;
 pub(crate) use self::util::crypto_key_buffer_died;
 
 /// Dispatcher for captured/dynamic `crypto.subtle.*` calls. Static

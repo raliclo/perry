@@ -118,7 +118,7 @@ fn is_byte_source(value: f64) -> bool {
 }
 
 /// The encoding `value` names; "buffer" reads a string as UTF-8.
-unsafe fn encoding_name(value: f64) -> Option<EncodingTag> {
+pub(super) unsafe fn encoding_name(value: f64) -> Option<EncodingTag> {
     let name = string_from_jsvalue(value.to_bits())?;
     if name == "buffer" {
         return Some(EncodingTag(0));
@@ -126,7 +126,7 @@ unsafe fn encoding_name(value: f64) -> Option<EncodingTag> {
     encoding_tag_from_name(&name.to_ascii_lowercase())
 }
 
-unsafe fn argument_bytes(value: f64, tag: EncodingTag) -> Vec<u8> {
+pub(super) unsafe fn argument_bytes(value: f64, tag: EncodingTag) -> Vec<u8> {
     match js_string_bytes(value.to_bits()) {
         Some(text) => decode_string_bytes_with_tag(&text, tag),
         None => super::mac::buffer_source_bytes(value).unwrap_or_default(),
