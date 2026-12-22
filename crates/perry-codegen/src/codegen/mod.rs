@@ -1132,6 +1132,7 @@ fn lower_module(
         local_generator_funcs,
         fixed_generator_funcs,
         async_step_closures: hir.async_step_closures.iter().copied().collect(),
+        defaulted_params: crate::scope_env::defaulted_params(hir),
         module_global_proven_types: std::collections::HashMap::new(),
         module_global_transfers: std::collections::HashMap::new(),
         funcs_reading_dynamic_this,
@@ -1552,6 +1553,7 @@ fn lower_module(
             &cross_module.wpfacts,
             &cross_module.local_generator_funcs,
             &cross_module.async_step_closures,
+            &cross_module.defaulted_params,
             &|id| i32_controls.contains(&id) || i1_controls.contains(&id),
         );
         cross_module.scope_map.admit_int_cells(cells);
