@@ -15,6 +15,5 @@
   surrogate is U+FFFD in `utf8` and itself in `utf16le`. The same holds for
   passwords, salts, keys and IVs. `buf.fill(text, encoding)` no longer ignores
   the encoding.
-- An EC JWK with an unknown `crv` throws `ERR_CRYPTO_INVALID_CURVE`,
-  `cipher.update` rejects data that is no string or view, and
-  `util.format("%s")` prints `1n`, `-0` and boxed primitives as Node does.
+- `update` of a hash, cipher or signature rejects data that is no string or
+  view, and `util.format("%s")` prints `1n`, `-0` and boxed primitives as Node does.

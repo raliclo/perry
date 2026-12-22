@@ -1282,9 +1282,3 @@ pub(super) unsafe fn string_value(bytes: &[u8]) -> f64 {
     let s = js_string_from_bytes(bytes.as_ptr(), bytes.len() as u32);
     nanbox_str(s)
 }
-
-/// `value` as bytes. `encoding` applies to a string; an unknown one reads UTF-8.
-pub(super) unsafe fn decode_crypto_value(value: f64, encoding: &str) -> Vec<u8> {
-    let tag = encoding_tag_from_name(&encoding.to_ascii_lowercase()).unwrap_or(EncodingTag(0));
-    string_or_source_bytes(value, tag)
-}
