@@ -1,6 +1,10 @@
 import * as crypto from "node:crypto";
 
-const prime = crypto.getDiffieHellman("modp5").getPrime();
+const prime = Buffer.from(
+  "ffffffffffffffffc90fdaa22168c234c4c6628b80dc1cd129024e088a67cc74020bbea63b139b22514a08798e3404dd" +
+  "ef9519b3cd3a431b302b0a6df25f14374fe1356d6d51c245e485b576625e7ec6f44c42e9a63a3620ffffffffffffffff",
+  "hex",
+);
 const dh = (): any => crypto.createDiffieHellman(prime, 2);
 const bytes = Buffer.from("0102697f", "hex");
 function show(label: string, run: () => any) {
