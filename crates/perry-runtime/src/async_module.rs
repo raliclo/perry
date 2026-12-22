@@ -466,6 +466,18 @@ pub unsafe extern "C" fn js_async_module_entry(addr: i64) {
     // The record's status changes only inside the callbacks this loop runs.
     while !settled(m) {
         crate::event_pump::perry_poll();
+        // An event the pump delivered (a child's `spawn`) ends its turn: its
+        // microtasks run before the pump delivers the next one.
+        if crate::promise::js_microtasks_pending() != 0 {
+            crate::event_pump::perry_poll();
+            crate::promise::js_promise_run_microtasks();
+        }
+        // A queued immediate makes the poll phase wait for nothing, but the
+        // I/O that is ready still comes before the check phase.
+        if crate::timer::js_immediate_has_pending() != 0 {
+            crate::event_pump::js_event_loop_poll_nowait();
+            crate::event_pump::perry_poll();
+        }
         crate::timer::js_await_loop_tick_timers();
         if settled(m) {
             break;

@@ -1,0 +1,1 @@
+- Under a top-level `await`, the promise jobs of a native event run before the next native event: a child process's `spawn` listener resumes the module before the child's `data`, as in Node.
