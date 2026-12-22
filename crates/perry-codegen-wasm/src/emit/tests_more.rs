@@ -1756,3 +1756,6 @@ mod handle_gc;
 
 #[path = "web_number_ops_tests.rs"]
 mod web_number_ops;
+
+#[path = "array_take_tests.rs"]
+mod array_take;
