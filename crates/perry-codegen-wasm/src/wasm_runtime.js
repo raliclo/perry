@@ -1814,6 +1814,8 @@ function buildImports() {
         return __jsValueToBits(result);
       }, { __rawBigint: true }),
 
+      map_call: __mapCallImport,
+
       // Async function implementations (merged from generated code)
       ...(typeof __asyncFuncImpls !== 'undefined' ? __asyncFuncImpls : {}),
     },
@@ -1848,7 +1850,7 @@ const __NON_I64_RETURN_IMPORTS = new Set([
   // f64 return — dummy 0, real result is in WASM memory
   'mem_call',
   // i32-return memory-bridge
-  'mem_call_i32',
+  'mem_call_i32', 'map_call',
   // void return — wrapper passes through `undefined`, but listing here
   // makes the contract explicit and guards against future changes to the
   // wrapper that might try to coerce `0` for a void callee.
@@ -4404,11 +4406,14 @@ const __memDispatch = {
 
   // Map — args are plain JS values (m is the Map object itself)
   map_new: () => new Map(),
-  map_set: (m, key, value) => { if (m instanceof Map) m.set(key, value); },
-  map_get: (m, key) => { if (!(m instanceof Map)) return undefined; return m.get(key); },
-  map_has: (m, key) => (m instanceof Map && m.has(key)) ? 1 : 0,
-  map_delete: (m, key) => { if (m instanceof Map) m.delete(key); },
-  map_size: (m) => (m instanceof Map) ? m.size : 0,
+  // `m.set(k, v)`, `m.get(k)`, `m.has(k)`, `m.delete(k)` and `m.size` on a receiver
+  // typed Map: each is the member access it stands for (see __mapMethod), so an
+  // override, a patched prototype or a non-Map receiver behaves as the unlowered call.
+  map_set: (m, key, value) => __mapMethod(m, 'set', 2, key, value),
+  map_get: (m, key) => __mapMethod(m, 'get', 1, key),
+  map_has: (m, key) => __mapMethod(m, 'has', 1, key),
+  map_delete: (m, key) => __mapMethod(m, 'delete', 1, key),
+  map_size: (m) => __memDispatch.class_get_field(m, 'size'),
   map_clear: (m) => { if (m instanceof Map) m.clear(); },
   map_entries: (m) => (m instanceof Map) ? [...m.entries()] : [],
   map_keys: (m) => (m instanceof Map) ? [...m.keys()] : [],
@@ -8344,6 +8349,99 @@ function __jsMethodInvoke(ref, args) {
   }
   const callbacks = __arrayMethodCallbacks.get(callee) ?? args.length;
   return __reflectApply(callee, receiver, __hostArgs(callee, args, receiver, callbacks));
+}
+
+// Map's own get/set/has/delete as they were before user code ran, and each one
+// uncurried (`__mapCall.get(m, k)` is `Map.prototype.get.call(m, k)` without reading
+// a `call` that user code can replace).
+const __mapIntrinsic = { get: Map.prototype.get, set: Map.prototype.set, has: Map.prototype.has, delete: Map.prototype.delete };
+const __mapCall = {
+  get: Function.prototype.call.bind(Map.prototype.get), set: Function.prototype.call.bind(Map.prototype.set),
+  has: Function.prototype.call.bind(Map.prototype.has), delete: Function.prototype.call.bind(Map.prototype.delete),
+};
+
+// `m[name](a)` / `m[name](a, b)` for a Map method call the codegen lowered (`map_get` …
+// `map_delete`). It reads the receiver as __classDispatch does and differs only in the
+// last step: a receiver that is no Perry class instance and whose method is still Map's
+// own runs that method directly. A Perry subclass (its methods live in the class table),
+// an override, a patched prototype or a non-Map receiver is the method call it stands for.
+function __mapMethod(m, name, argc, a, b) {
+  if (typeof m !== 'object' || m === null || __classOf(m)) {
+    return __classDispatch(m, name, argc === 1 ? [a] : [a, b]);
+  }
+  let fn;
+  try {
+    fn = m[name];
+    // Map's own method never runs user code, but on a non-Map it throws a TypeError.
+    if (fn === __mapIntrinsic[name]) return __mapCall[name](m, __hostCallback(a), __hostCallback(b));
+  } catch (error) {
+    if (tryDepth === 0) throw error;
+    currentException = error;
+    return undefined;
+  }
+  const args = argc === 1 ? [a] : [a, b];
+  if (typeof fn === 'function') return __callHostFunction(fn, args, m);
+  if (__isPerryClosure(fn)) return __callClosureMethod(fn, m, args);
+  return __classDispatch(m, name, args);
+}
+
+const __MAP_OPS = ['get', 'set', 'has', 'delete'];
+// Views of the WASM memory for __frameSlot, remade when a grow replaces its buffer.
+let __frameF64 = null, __frameU32 = null, __frameU64 = null;
+function __frameViews() {
+  if (__frameF64 === null || __frameF64.buffer !== wasmMemory.buffer) {
+    __frameF64 = new Float64Array(wasmMemory.buffer);
+    __frameU32 = new Uint32Array(wasmMemory.buffer);
+    __frameU64 = new BigUint64Array(wasmMemory.buffer);
+  }
+}
+const __NAN_BOX_HI = 0x7FF80000;
+const __STRING_HI = Number(STRING_TAG) << 16, __POINTER_HI = Number(POINTER_TAG) << 16, __INT32_HI = Number(INT32_TAG) << 16;
+// The value in 8-byte slot `i`, as __bitsToJsValue decodes it. A slot outside the
+// NaN-box space is a plain number and is read as one; strings, handles and int32s
+// are decoded from the halves; any other boxed value takes __bitsToJsValue.
+function __frameSlot(i) {
+  __frameViews();
+  const hi = __frameU32[2 * i + 1];
+  if ((hi & __NAN_BOX_HI) !== __NAN_BOX_HI) return __frameF64[i];
+  const tagHi = (hi & 0xFFFF0000) | 0;
+  const lo = __frameU32[2 * i];
+  if (tagHi === (__STRING_HI | 0)) return stringTable[lo];
+  if (tagHi === (__POINTER_HI | 0)) return handleStore.get(lo);
+  if (tagHi === (__INT32_HI | 0)) return lo | 0;
+  return __bitsToJsValue(__frameU64[i]);
+}
+// `m.get(k)` / `m.set(k, v)` / `m.has(k)` / `m.delete(k)` (op 0-3) with the receiver
+// and arguments in the frame at `baseAddr`, as mem_call has them; the result goes to
+// the first slot and the return value flags a pending exception. The frame is read and
+// written through cached views (__frameSlot), so a call allocates no typed array and
+// decodes the common tags without a BigInt. Its arguments and result are i32s, so it
+// skips the i64 wrapper (`__rawBigint`).
+function __mapCallImport(op, baseAddr) {
+  const slot = (baseAddr | 0) >>> 3;
+  const name = __MAP_OPS[op | 0];
+  const argc = name === 'set' ? 2 : 1;
+  const m = __frameSlot(slot);
+  const a = __frameSlot(slot + 1);
+  const b = argc === 2 ? __frameSlot(slot + 2) : undefined;
+  let result;
+  try {
+    result = __mapMethod(m, name, argc, a, b);
+  } catch (error) {
+    if (tryDepth === 0) throw error;
+    currentException = error;
+  }
+  // The receiver's bits are already in the first slot (`set` returns it).
+  if (result !== m) __setFrameSlot(slot, result);
+  return currentException !== NO_EXCEPTION ? 1 : 0;
+}
+__mapCallImport.__rawBigint = true;
+
+// Writes `v` to slot `i` as __jsValueToBits encodes it; a number is stored as itself.
+function __setFrameSlot(i, v) {
+  __frameViews();
+  if (typeof v === 'number' && v === v) __frameF64[i] = v;
+  else __frameU64[i] = __jsValueToBits(v);
 }
 
 function __classDispatch(objVal, mname, rawArgs) {

@@ -67,6 +67,12 @@ impl<'a> FuncEmitCtx<'a> {
             .last()
             .map(|(depth, bytes, _)| (*depth, *bytes));
         func.instruction(&Instruction::GlobalGet(self.emitter.has_exc_global));
+        self.emit_exception_branch(func, handler);
+    }
+
+    /// Transfers to the innermost handler (or propagates out of the function) when the
+    /// i32 on the stack is non-zero.
+    fn emit_exception_branch(&mut self, func: &mut Function, handler: Option<(u32, u32)>) {
         func.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
         let unwind_bytes = self.frame_bytes() - handler.map_or(0, |(_, bytes)| bytes);
         if let Some((depth, _)) = handler {
@@ -113,6 +119,38 @@ impl<'a> FuncEmitCtx<'a> {
             func.instruction(&Instruction::GlobalSet(depth));
         }
         self.emit_exception_guard(func);
+    }
+
+    /// A Map method call (`map_call` op `op`: get, set, has, delete) on the open frame,
+    /// guarded by the flag the import returns rather than by a `has_exception` call, so
+    /// the call costs one bridge. The flag is tested while the frame is still open; the
+    /// branch unwinds it with the rest.
+    pub(super) fn emit_map_call(&mut self, func: &mut Function, map_call: u32, op: i32) {
+        let sp = self.emitter.nan_temp_global;
+        let frame_bytes = (self.current_frame_size * 8) as i32;
+        func.instruction(&Instruction::I32Const(op));
+        func.instruction(&Instruction::GlobalGet(sp));
+        func.instruction(&Instruction::I32Const(frame_bytes));
+        func.instruction(&Instruction::I32Sub);
+        func.instruction(&Instruction::Call(map_call));
+        let handler = self
+            .exception_handlers
+            .last()
+            .map(|(depth, bytes, _)| (*depth, *bytes));
+        self.emit_exception_branch(func, handler);
+        func.instruction(&Instruction::GlobalGet(sp));
+        func.instruction(&Instruction::I32Const(frame_bytes));
+        func.instruction(&Instruction::I32Sub);
+        func.instruction(&Instruction::I64Load(wasm_encoder::MemArg {
+            offset: 0,
+            align: 3,
+            memory_index: 0,
+        }));
+        func.instruction(&Instruction::GlobalGet(sp));
+        func.instruction(&Instruction::I32Const(frame_bytes));
+        func.instruction(&Instruction::I32Sub);
+        func.instruction(&Instruction::GlobalSet(sp));
+        self.close_frame();
     }
 
     /// The one value of the function declaration `func_idx` (`function_value`).

@@ -50,6 +50,9 @@ impl<'a> FuncEmitCtx<'a> {
         if self.try_emit_expr_literals_vars(func, expr) {
             return;
         }
+        if self.try_emit_map_binding_member(func, expr) {
+            return;
+        }
         if self.try_emit_expr_calls(func, expr) {
             return;
         }
