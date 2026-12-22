@@ -151,6 +151,49 @@ const A = make(), B = make();
 const a = new A(), b = new B();
 console.log(A.has(a), A.has(b), B.has(b), B.has(a), a.call(a), attemptText(() => a.call(b)));
 
+// The same for a declaration in a function, and for its accessors.
+function declare(tag: string) {
+  class Local {
+    #v = tag;
+    get #w() { return this.#v; }
+    set #w(x: string) { this.#v = x; }
+    static has(o: any) { return [#v in o, #w in o].join(); }
+    static read(o: any) { return o.#w; }
+    static write(o: any, x: string) { return (o.#w = x) + o.#w; }
+  }
+  return Local;
+}
+const L1 = declare("one"), L2 = declare("two");
+const l1 = new L1(), l2 = new L2();
+console.log(L1.has(l1), L1.has(l2), L1.read(l1), L2.read(l2), L1.write(l1, "x"));
+attempt("other read", () => L1.read(l2));
+attempt("other write", () => L2.write(l1, "y"));
+
+// Accessors: each operand once, the receiver's check after the value.
+const order: string[] = [];
+const note = <T>(what: string, v: T): T => { order.push(what); return v; };
+class Access {
+  #n = 1;
+  get #v() { order.push("get"); return this.#n; }
+  set #v(x: number) { order.push("set"); if (x < 0) throw new RangeError("negative"); this.#n = x; }
+  get #only() { return "only"; }
+  static set(o: any, x: number) { return note("target", o).#v = note("value", x); }
+  static add(o: any) { return (o.#v += 5); }
+  static post(o: any) { return o.#v++; }
+  static opt(o: any) { return o?.#v; }
+  static only(o: any) { return o.#only; }
+}
+class SubAccess extends Access { extra = 1; }
+const access = new Access(), subAccess = new SubAccess();
+for (const o of [access, subAccess]) {
+  console.log(Access.set(o, 7), Access.add(o), Access.post(o), Access.opt(o), Access.only(o));
+}
+attempt("set foreign", () => Access.set({}, 1));
+attempt("set negative", () => Access.set(access, -1));
+attempt("opt undefined", () => Access.opt(undefined));
+attempt("get null", () => Access.only(null));
+console.log(order.join());
+
 // Static private members are the constructor's alone.
 class Counter {
   static #count = 0;

@@ -262,6 +262,10 @@ fn decl_refusal(c: &perry_hir::Class) -> Option<&'static str> {
     {
         return Some("computed, private or decorated field");
     }
+    // Such a class keeps the layout word its private guards compare.
+    if c.has_private_instance_brand() {
+        return Some("private brand");
+    }
     if c.fields
         .iter()
         .any(|f| f.init.as_ref().is_some_and(observes_this))

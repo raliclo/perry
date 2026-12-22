@@ -630,6 +630,9 @@ fn lower_store(ctx: &mut FnCtx<'_>, expr: &Expr, assignment_strict: bool) -> Res
             {
                 return super::private_field_site::lower_set(ctx, site, property, value);
             }
+            if let Some(site) = super::private_accessor::site(ctx, object, true) {
+                return super::private_accessor::lower_set(ctx, site, property, value);
+            }
             if let Some((function, keys, contained)) =
                 super::named_accessor::candidate(ctx, object, property, true)
             {

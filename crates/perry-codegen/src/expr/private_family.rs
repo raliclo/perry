@@ -143,6 +143,40 @@ pub(super) fn emit_present(ctx: &mut FnCtx<'_>, el: &FamilyElement, biased: &str
     blk.icmp_ne(I64, &held, crate::nanbox::TAG_HOLE_I64)
 }
 
+/// Branch to `hit_l` when the boxed value `obj` is a receiver on one of
+/// `el`'s words that holds the element, else to `miss_l`.
+///
+/// No site of a family tests for a fresh evaluation of the class: a template
+/// evaluated per expression is no family with private elements
+/// (`layout_families::own_keys`), so a receiver on the family's word is the
+/// one evaluation's.
+pub(crate) fn emit_branch(
+    ctx: &mut FnCtx<'_>,
+    el: &FamilyElement,
+    obj: &str,
+    hit_l: &str,
+    miss_l: &str,
+) {
+    let word_idx = ctx.new_block("pfamily.word");
+    let slot_idx = ctx.new_block("pfamily.slot");
+    let word_l = ctx.block_label(word_idx);
+    let slot_l = ctx.block_label(slot_idx);
+    let bits = ctx.block().bitcast_double_to_i64(obj);
+    let recv = super::receiver_range::emit_fused_receiver_test(ctx.block(), &bits);
+    ctx.block()
+        .cond_br(&recv.is_object_pointer, &word_l, miss_l);
+
+    ctx.current_block = word_idx;
+    let word_ptr = super::receiver_range::emit_field_ptr(ctx.block(), &recv.biased, 4);
+    let word = ctx.block().load(I32, &word_ptr);
+    let on_family = emit_word_test(ctx, el, &word);
+    ctx.block().cond_br(&on_family, &slot_l, miss_l);
+
+    ctx.current_block = slot_idx;
+    let present = emit_present(ctx, el, &recv.biased);
+    ctx.block().cond_br(&present, hit_l, miss_l);
+}
+
 /// Define private element `spelling` of class `class_id` on `this_val` with
 /// `value` (the brand's is `true`): on a receiver at a family word whose slot
 /// still holds the hole, one store; on every other, `claim`, the runtime's
@@ -173,9 +207,8 @@ pub(crate) fn emit_claim(
 
     let bits = ctx.block().bitcast_double_to_i64(this_val);
     let recv = super::receiver_range::emit_fused_receiver_test(ctx.block(), &bits);
-    let inert = super::emit_private_template_inert(ctx.block(), class_id);
-    let ready = ctx.block().and(I1, &recv.is_object_pointer, &inert);
-    ctx.block().cond_br(&ready, &word_l, &miss_l);
+    ctx.block()
+        .cond_br(&recv.is_object_pointer, &word_l, &miss_l);
 
     ctx.current_block = word_idx;
     let word_ptr = super::receiver_range::emit_field_ptr(ctx.block(), &recv.biased, 4);

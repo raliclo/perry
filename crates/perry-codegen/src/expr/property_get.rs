@@ -117,6 +117,9 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
         {
             return super::private_field_site::lower_get(ctx, site, property);
         }
+        if let Some(site) = super::private_accessor::site(ctx, object, false) {
+            return super::private_accessor::lower_get(ctx, site, property);
+        }
     }
     // A guarded private member belongs to its declaring class, independently
     // of the receiver's public properties or prototype. Enter private dispatch

@@ -187,8 +187,14 @@ fn emit_site_probe(
     let bits = blk.bitcast_double_to_i64(obj);
     let biased = blk.sub(I64, &bits, POINTER_BAND_BIAS);
     let in_range = blk.icmp_ult(I64, &biased, POINTER_BAND_SPAN);
-    let inert = emit_private_template_inert(blk, class_id);
-    let ready = blk.and(I1, &in_range, &inert);
+    // The family arm needs no evaluation test (`private_family::emit_branch`):
+    // the site word's compare below makes it then.
+    let ready = if access.family.is_some() {
+        in_range
+    } else {
+        let inert = emit_private_template_inert(blk, class_id);
+        blk.and(I1, &in_range, &inert)
+    };
     blk.cond_br(&ready, &shape_l, &miss_l);
 
     ctx.current_block = shape_idx;
@@ -230,7 +236,11 @@ fn emit_site_probe(
     let primed = blk.icmp_ne(I64, &word, "0");
     let word_shape = blk.trunc(I64, &word, I32);
     let same = blk.icmp_eq(I32, &shape, &word_shape);
-    let hit = blk.and(I1, &primed, &same);
+    let mut hit = blk.and(I1, &primed, &same);
+    if access.family.is_some() {
+        let inert = emit_private_template_inert(blk, class_id);
+        hit = blk.and(I1, &hit, &inert);
+    }
     blk.cond_br(&hit, &hit_l, &miss_l);
     hits.push((hit_idx, SiteHit::Word(word)));
     Probe {

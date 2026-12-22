@@ -41,3 +41,15 @@ console.log(Object.keys(l).join(), l[local], Object.getOwnPropertySymbols(l).len
 class Twice { [Symbol.toStringTag] = "one"; z = 0; }
 class Child extends Twice { [Symbol.toStringTag] = "two"; w = 1; }
 console.log(String(new Twice()), String(new Child()), Object.keys(new Child()).join());
+
+// A field declared after a symbol-keyed one reads its own value.
+class After {
+  x = 1;
+  [Symbol.toStringTag] = "After";
+  y = 2;
+  #m() { return this.x + this.y; }
+  sum() { return this.#m(); }
+}
+const afters: After[] = [];
+for (let i = 0; i < 3; i++) afters.push(new After());
+console.log(afters.map((a) => a.sum() + a.y).join(), String(afters[0]));

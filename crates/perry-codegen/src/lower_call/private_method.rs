@@ -184,6 +184,22 @@ pub(super) fn try_lower_private_method_call(
         let Some((direct_fn, param_count)) = direct_target else {
             return Ok(Some(runtime_call(ctx)));
         };
+        let undefined = crate::nanbox::double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
+        let mut call_args: Vec<(crate::types::LlvmType, String)> = vec![(DOUBLE, recv.clone())];
+        for i in 0..param_count {
+            let value = lowered_args
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| undefined.clone());
+            call_args.push((DOUBLE, value));
+        }
+        let call_args_ref: Vec<(crate::types::LlvmType, &str)> =
+            call_args.iter().map(|(t, v)| (*t, v.as_str())).collect();
+        // A family's class has one evaluation (`private_family::emit_branch`),
+        // so every guarded receiver's method is this body.
+        if family.is_some() {
+            return Ok(Some(ctx.block().call(DOUBLE, &direct_fn, &call_args_ref)));
+        }
         // The guard above proved the receiver carries the class's brand. While
         // the template has no fresh evaluation (re-tested here: an argument may
         // have evaluated the class again), the method `#m` resolves to is the
@@ -199,17 +215,6 @@ pub(super) fn try_lower_private_method_call(
         ctx.block().cond_br(&inert, &direct_l, &slow_l);
 
         ctx.current_block = direct_idx;
-        let undefined = crate::nanbox::double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
-        let mut call_args: Vec<(crate::types::LlvmType, String)> = vec![(DOUBLE, recv.clone())];
-        for i in 0..param_count {
-            let value = lowered_args
-                .get(i)
-                .cloned()
-                .unwrap_or_else(|| undefined.clone());
-            call_args.push((DOUBLE, value));
-        }
-        let call_args_ref: Vec<(crate::types::LlvmType, &str)> =
-            call_args.iter().map(|(t, v)| (*t, v.as_str())).collect();
         let direct = ctx.block().call(DOUBLE, &direct_fn, &call_args_ref);
         let direct_end = ctx.block_label(ctx.current_block);
         ctx.block().br(&join_l);
