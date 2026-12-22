@@ -737,7 +737,7 @@ fn stream_chunk_uses_uint8array_placement_at_birth() {
 /// #9202: `drain_readable_into_bytes` creates a reader read, polls its state
 /// directly and drops it. An errored stream rejects that read, and the drain
 /// is its only observer — the caller reports the error through its own path
-/// (fetch's `drain_body_stream`), so the rejection must count as handled.
+/// (fetch's `fetch(Request)`), so the rejection must count as handled.
 /// Before the fix it leaked as an "Uncaught (in promise)" for an error the
 /// program already caught, and exited 1.
 #[test]

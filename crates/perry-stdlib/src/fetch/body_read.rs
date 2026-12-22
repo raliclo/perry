@@ -40,14 +40,7 @@ pub(super) unsafe fn read(handle: f64, kind: Kind) -> *mut perry_runtime::Promis
     } else {
         String::new()
     };
-    let finish = match kind {
-        Kind::Text => text,
-        Kind::Json => json,
-        Kind::ArrayBuffer => array_buffer,
-        Kind::Bytes => bytes,
-        Kind::Blob => blob,
-        Kind::FormData => form_data,
-    };
+    let finish = finisher(&kind);
     if present {
         if let Some(stream) = stream {
             FETCH_RESPONSES
@@ -74,6 +67,51 @@ pub(super) unsafe fn read(handle: f64, kind: Kind) -> *mut perry_runtime::Promis
         Err(error) => perry_runtime::js_promise_reject(promise, error),
     }
     promise
+}
+
+/// Read a Request whose body is a stream: its bytes can arrive on any later
+/// turn, so the promise settles when the stream ends. `None` for any other
+/// body, which the caller reads from memory.
+pub(super) unsafe fn read_request_stream(
+    handle: f64,
+    kind: Kind,
+) -> Option<*mut perry_runtime::Promise> {
+    let id = handle_id(handle);
+    let streams = |requests: &HashMap<usize, RequestRecord>| {
+        requests
+            .get(&id)
+            .is_some_and(|request| !request.body_used && request.body_stream.is_some())
+    };
+    if !streams(&REQUEST_REGISTRY.lock().unwrap()) {
+        return None;
+    }
+    // Everything that allocates comes before the stream is read back.
+    let promise = perry_runtime::js_promise_new_cross_thread();
+    let metadata = if matches!(kind, Kind::Blob | Kind::FormData) {
+        body_metadata::request_content_type(handle)
+    } else {
+        String::new()
+    };
+    match claim_request_stream(id) {
+        Ok(Some(stream)) => {
+            crate::streams::collect_body(stream, promise, metadata, finisher(&kind));
+        }
+        _ => reject_fetch_type_error(promise, BODY_ALREADY_USED_MESSAGE),
+    }
+    Some(promise)
+}
+
+type Finish = fn(Vec<u8>, String) -> Result<f64, f64>;
+
+fn finisher(kind: &Kind) -> Finish {
+    match kind {
+        Kind::Text => text,
+        Kind::Json => json,
+        Kind::ArrayBuffer => array_buffer,
+        Kind::Bytes => bytes,
+        Kind::Blob => blob,
+        Kind::FormData => form_data,
+    }
 }
 
 fn text(body: Vec<u8>, _: String) -> Result<f64, f64> {

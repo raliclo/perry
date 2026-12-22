@@ -518,7 +518,7 @@ pub(crate) fn drain_readable_into_bytes(stream: RsRef) -> Vec<u8> {
             // This read is private to the drain: polling `js_promise_state`
             // below IS its reaction, and an errored stream rejects it with the
             // error the drain's caller reports through its own path (fetch's
-            // `drain_body_stream`). Without the mark that rejection surfaces as
+            // `fetch(Request)`). Without the mark that rejection surfaces as
             // an unhandled rejection of an error the program already handled
             // (#9202). Same mark the stream machinery puts on its internal
             // promises (#1545).
