@@ -6,6 +6,7 @@
 //! temps ahead of it.
 
 use perry_hir::types::{LocalId, Type};
+use perry_hir::walker::walk_expr_children;
 use perry_hir::{ArrayElement, CallArg, Expr, Stmt};
 
 /// One operand: a value, or a spread whose iteration is part of evaluating it.
@@ -25,7 +26,8 @@ fn values<'a>(exprs: impl IntoIterator<Item = &'a mut Expr>) -> Vec<Operand<'a>>
 }
 
 /// The operands whose values an expression consumes, in evaluation order.
-/// Callees, receivers and assignment targets are references, not values.
+/// Callees, receivers and assignment targets are references, not values
+/// (see [`reference_parts`]).
 fn operands(expr: &mut Expr) -> Vec<Operand<'_>> {
     match expr {
         Expr::Call { args, .. }
@@ -78,6 +80,148 @@ fn operands(expr: &mut Expr) -> Vec<Operand<'_>> {
     }
 }
 
+/// What the call forms whose operands are not all plain arguments evaluate
+/// before them: a spread call's callee, a native receiver, a `super` key.
+fn reference_parts(expr: &mut Expr) -> Vec<&mut Expr> {
+    match expr {
+        Expr::CallSpread { callee, .. } => match callee.as_mut() {
+            Expr::PropertyGet { object, .. } => vec![object],
+            Expr::IndexGet { object, index, .. } => vec![object, index],
+            Expr::ObjectSuperPropertyGet {
+                home,
+                key,
+                receiver,
+            } => vec![home, key, receiver],
+            callee => vec![callee],
+        },
+        Expr::NewDynamicSpread { callee, .. } => vec![callee],
+        Expr::NativeMethodCall {
+            object: Some(object),
+            ..
+        } => vec![object],
+        Expr::ObjectSuperMethodCall {
+            home,
+            key,
+            receiver,
+            ..
+        } => vec![home, key, receiver],
+        _ => Vec::new(),
+    }
+}
+
+/// Does the call read its method off an object, after that object and before
+/// its arguments? The read can run a getter, and it stays in the call.
+fn reads_a_method(expr: &Expr) -> bool {
+    match expr {
+        Expr::CallSpread { callee, .. } => matches!(
+            callee.as_ref(),
+            Expr::PropertyGet { .. } | Expr::IndexGet { .. } | Expr::ObjectSuperPropertyGet { .. }
+        ),
+        Expr::StaticMethodCall { .. }
+        | Expr::SuperMethodCall { .. }
+        | Expr::SuperMethodCallSpread { .. }
+        | Expr::ObjectSuperMethodCall { .. } => true,
+        _ => false,
+    }
+}
+
+/// How a reference part keeps its place ahead of operands that move.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    /// Evaluated later it is the same.
+    Stays,
+    /// It is a value, so it moves to a temp ahead of them.
+    Moves,
+    /// Codegen may need its written form: then the operands do not move.
+    Unknown,
+}
+
+fn place(part: &Expr, written: &[LocalId]) -> Place {
+    match part {
+        Expr::LocalGet(id) if written.contains(id) => Place::Moves,
+        Expr::LocalGet(_) | Expr::GlobalGet(_) | Expr::ExternFuncRef { .. } => Place::Stays,
+        Expr::PropertyGet { object, .. }
+            if matches!(
+                object.as_ref(),
+                Expr::GlobalGet(_) | Expr::ExternFuncRef { .. }
+            ) =>
+        {
+            Place::Stays
+        }
+        Expr::PropertyGet { object, .. } | Expr::IndexGet { object, .. } => {
+            match place(object, written) {
+                Place::Unknown => Place::Unknown,
+                _ => Place::Moves,
+            }
+        }
+        Expr::Call { .. }
+        | Expr::CallSpread { .. }
+        | Expr::New { .. }
+        | Expr::NewDynamic { .. }
+        | Expr::StaticMethodCall { .. }
+        | Expr::Array(..)
+        | Expr::Object(..)
+        | Expr::Conditional { .. }
+        | Expr::Logical { .. }
+        | Expr::Binary { .. }
+        | Expr::Sequence(_)
+        | Expr::Await(..)
+        | Expr::Yield { .. }
+        | Expr::LocalSet(..)
+        | Expr::Update { .. } => Place::Moves,
+        _ if is_fixed(part) => Place::Stays,
+        _ => Place::Unknown,
+    }
+}
+
+fn collect_written(expr: &Expr, written: &mut Vec<LocalId>) {
+    if let Expr::LocalSet(id, _) | Expr::Update { id, .. } = expr {
+        written.push(*id);
+    }
+    walk_expr_children(expr, &mut |child| collect_written(child, written));
+}
+
+/// Nothing but the suspension itself happens in evaluating it.
+fn is_silent(expr: &Expr) -> bool {
+    match expr {
+        Expr::LocalGet(_) => true,
+        Expr::Await(value, _) => is_silent(value),
+        Expr::Array(items, _) => items.iter().all(is_silent),
+        Expr::Object(props) => props.iter().all(|(_, value)| is_silent(value)),
+        _ => is_fixed(expr),
+    }
+}
+
+/// Where each reference part goes when the first `last` operands move, or
+/// `None` when the call has to keep its operands where they are.
+fn plan_reference(expr: &mut Expr, last: usize, suspends: fn(&Expr) -> bool) -> Option<Vec<Place>> {
+    // The method read stays behind the operands. That is a loss when the
+    // suspension leaves nothing else to put in order.
+    if reads_a_method(expr)
+        && operands(expr)
+            .iter()
+            .all(|operand| !suspends(operand.expr) || is_silent(operand.expr))
+    {
+        return None;
+    }
+    let mut written = Vec::new();
+    for operand in &operands(expr)[..last] {
+        collect_written(operand.expr, &mut written);
+    }
+    // Native dispatch reads the static form of its receiver.
+    let native = matches!(expr, Expr::NativeMethodCall { .. });
+    let places: Vec<Place> = reference_parts(expr)
+        .iter()
+        .map(|part| place(part, &written))
+        .collect();
+    let blocked = |place: &Place| match place {
+        Place::Stays => false,
+        Place::Moves => native,
+        Place::Unknown => true,
+    };
+    (!places.iter().any(blocked)).then_some(places)
+}
+
 /// Evaluating it later gives the same value and is not observable. A literal
 /// of such values stays too: a native call may need its written form.
 fn is_fixed(expr: &Expr) -> bool {
@@ -113,20 +257,30 @@ pub(crate) fn spill_before_suspension(
     suspends: fn(&Expr) -> bool,
     hoist: fn(&mut Expr, &mut LocalId, &mut Vec<Stmt>),
 ) {
-    let mut operands = operands(expr);
-    let Some(last) = operands.iter().rposition(|operand| suspends(operand.expr)) else {
+    let Some(last) = operands(expr)
+        .iter()
+        .rposition(|operand| suspends(operand.expr))
+    else {
         return;
     };
-    for Operand { expr, spread } in &mut operands[..last] {
+    // A spread is iterated where it stands, and that can throw: it is never
+    // the same later.
+    let stays = |operand: &Operand<'_>| !operand.spread && is_fixed(operand.expr);
+    if operands(expr)[..last].iter().all(stays) {
+        return;
+    }
+    let Some(places) = plan_reference(expr, last, suspends) else {
+        return;
+    };
+    let mut store = |expr: &mut Expr, spread: bool| {
         let first_temp = *next_id;
         hoist(expr, next_id, hoisted);
         // A temp of the hoist itself is already written once, in order.
-        let settled = matches!(expr, Expr::LocalGet(id) if *id >= first_temp);
-        if is_fixed(expr) || (settled && !*spread) {
-            continue;
+        if !spread && matches!(expr, Expr::LocalGet(id) if *id >= first_temp) {
+            return;
         }
-        let mut value = std::mem::replace(*expr, Expr::Undefined);
-        if *spread {
+        let mut value = std::mem::replace(expr, Expr::Undefined);
+        if spread {
             value = Expr::ArraySpread(vec![ArrayElement::Spread(value)]);
         }
         let id = *next_id;
@@ -140,7 +294,17 @@ pub(crate) fn spill_before_suspension(
             mutable: false,
             init: Some(value),
         });
-        **expr = Expr::LocalGet(id);
+        *expr = Expr::LocalGet(id);
+    };
+    for (part, place) in reference_parts(expr).into_iter().zip(places) {
+        if place == Place::Moves {
+            store(part, false);
+        }
+    }
+    for operand in &mut operands(expr)[..last] {
+        if !stays(operand) {
+            store(operand.expr, operand.spread);
+        }
     }
 }
 
@@ -311,6 +475,116 @@ mod tests {
         assert!(matches!(
             args.as_slice(),
             [Expr::LocalGet(100), Expr::Await(..)]
+        ));
+    }
+
+    fn member(object: Expr, property: &str) -> Expr {
+        Expr::PropertyGet {
+            object: Box::new(object),
+            property: property.to_string(),
+            byte_offset: 0,
+            byte_end: 0,
+        }
+    }
+
+    fn spread_call(callee: Expr, args: Vec<CallArg>) -> Expr {
+        Expr::CallSpread {
+            callee: Box::new(callee),
+            args,
+            type_args: Vec::new(),
+            byte_offset: 0,
+            byte_end: 0,
+            callee_text: None,
+        }
+    }
+
+    /// `await g()`, whose call is observable, and `await 0`, which is not.
+    fn awaits(expr: Expr) -> CallArg {
+        CallArg::Expr(Expr::Await(Box::new(expr), 0))
+    }
+
+    fn stored(expr: &mut Expr) -> Vec<Expr> {
+        let (mut next_id, mut hoisted) = (100, Vec::new());
+        hoist(expr, &mut next_id, &mut hoisted);
+        hoisted
+            .into_iter()
+            .map(|stmt| match stmt {
+                Stmt::Let {
+                    init: Some(init), ..
+                } => init,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// `getFn()(...[a()], await 0)`: `getFn` runs before `a`.
+    #[test]
+    fn a_callee_or_receiver_is_stored_before_the_arguments() {
+        for (callee, tail) in [(call(1), Expr::Integer(0)), (member(call(1), "m"), call(9))] {
+            let mut expr = spread_call(callee, vec![CallArg::Expr(call(2)), awaits(tail)]);
+            let stored = stored(&mut expr);
+            assert!(
+                matches!(
+                    stored.as_slice(),
+                    [Expr::Call { callee: first, .. }, Expr::Call { callee: second, .. }]
+                        if matches!(**first, Expr::FuncRef(1)) && matches!(**second, Expr::FuncRef(2))
+                ),
+                "{stored:?}"
+            );
+        }
+    }
+
+    /// These calls keep every operand: the order they have without the spill is
+    /// the better one, or a part cannot move.
+    #[test]
+    fn a_call_whose_reference_cannot_be_ordered_keeps_its_operands() {
+        let args = |tail| vec![CallArg::Expr(call(2)), awaits(tail)];
+        let native = Expr::NativeMethodCall {
+            byte_offset: 0,
+            module: "m".into(),
+            class_name: None,
+            object: Some(Box::new(call(1))),
+            method: "f".into(),
+            args: vec![call(2), Expr::Await(Box::new(call(9)), 0)],
+        };
+        for mut expr in [
+            // A getter for `m` would run after `a()`, and `await 0` is silent.
+            spread_call(member(Expr::LocalGet(3), "m"), args(Expr::Integer(0))),
+            native,
+            spread_call(member(Expr::ProcessEnv, "m"), args(call(9))),
+        ] {
+            assert!(stored(&mut expr).is_empty(), "{expr:?}");
+        }
+    }
+
+    /// `f(...[f = g], await 0)` calls the old `f`.
+    #[test]
+    fn a_callee_local_the_arguments_write_is_stored() {
+        let write = Expr::LocalSet(3, Box::new(Expr::FuncRef(2)));
+        let mut expr = spread_call(
+            Expr::LocalGet(3),
+            vec![CallArg::Expr(write), awaits(Expr::Integer(0))],
+        );
+        assert!(matches!(
+            stored(&mut expr).as_slice(),
+            [Expr::LocalGet(3), Expr::LocalSet(3, _)]
+        ));
+    }
+
+    /// `f(...null, a(), await 0)` throws before `a` runs.
+    #[test]
+    fn a_constant_spread_is_iterated_in_place() {
+        let mut expr = spread_call(
+            Expr::LocalGet(3),
+            vec![
+                CallArg::Spread(Expr::Null),
+                CallArg::Expr(call(2)),
+                awaits(Expr::Integer(0)),
+            ],
+        );
+        assert!(matches!(
+            stored(&mut expr).as_slice(),
+            [Expr::ArraySpread(_), Expr::Call { .. }]
         ));
     }
 
