@@ -476,6 +476,18 @@ pub unsafe fn dispatch_ecdh_property(handle: i64, property: &str) -> f64 {
     js_class_method_bind(this_f64, name_bytes.as_ptr(), name_bytes.len())
 }
 
+/// A new DiffieHellman handle without a key pair.
+pub(super) fn dh_handle(prime: Vec<u8>, generator: Vec<u8>) -> f64 {
+    crate::crypto::install_at_birth();
+    let handle: Handle = register_handle(DiffieHellmanHandle {
+        prime,
+        generator,
+        private_key: std::sync::Mutex::new(None),
+        public_key: std::sync::Mutex::new(None),
+    });
+    perry_runtime::value::js_nanbox_pointer(handle as i64)
+}
+
 pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -> f64 {
     let h = match get_handle_mut::<DiffieHellmanHandle>(handle) {
         Some(h) => h,

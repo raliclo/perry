@@ -75,7 +75,7 @@ pub unsafe extern "C-unwind" fn js_crypto_create_diffie_hellman(
         Generator::Number(number) => without_leading_zeros(&number.to_be_bytes()),
         Generator::Bytes(bytes) => bytes,
     };
-    dh_handle(prime, generator)
+    super::ecdh::dh_handle(prime, generator)
 }
 
 /// `getDiffieHellman(name)`: an RFC 2409 / RFC 3526 group, in any case.
@@ -88,18 +88,7 @@ pub unsafe extern "C-unwind" fn js_crypto_get_diffie_hellman(name: f64) -> f64 {
         drop(name);
         throw_error_with_code("Unknown DH group", "ERR_CRYPTO_UNKNOWN_DH_GROUP");
     };
-    dh_handle(prime, vec![DEFAULT_GENERATOR as u8])
-}
-
-fn dh_handle(prime: Vec<u8>, generator: Vec<u8>) -> f64 {
-    crate::crypto::install_at_birth();
-    let handle: Handle = register_handle(DiffieHellmanHandle {
-        prime,
-        generator,
-        private_key: std::sync::Mutex::new(None),
-        public_key: std::sync::Mutex::new(None),
-    });
-    perry_runtime::value::js_nanbox_pointer(handle as i64)
+    super::ecdh::dh_handle(prime, vec![DEFAULT_GENERATOR as u8])
 }
 
 /// Node keeps an empty or zero prime until a method reads it.
