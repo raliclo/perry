@@ -123,3 +123,18 @@ fn any_census_interception_keeps_the_assignment() {
     );
     assert!(!has_runtime_set(&module, "hook"), "{:?}", module.init);
 }
+
+/// A fact on an object that cannot be `Object.prototype` leaves the fold on.
+#[test]
+fn a_fact_on_an_unrelated_object_leaves_the_fold_on() {
+    for src in [
+        "const COLORS = Object.freeze({ red: 1 });",
+        "const q: any = {};\nObject.defineProperty(q, \"hook\", { set(v: any) {} });\nObject.freeze(q);",
+        "class A { constructor() { Object.freeze(this); } }",
+    ] {
+        let module = lower_src(&format!(
+            "{src}\nconst built: any = {{}};\nbuilt.hook = 42;\n"
+        ));
+        assert!(!has_runtime_set(&module, "hook"), "{src}: {:?}", module.init);
+    }
+}

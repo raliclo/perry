@@ -55,10 +55,11 @@
 //!   props are left untouched entirely — an appended key could otherwise
 //!   turn a setter invocation into a redefinition.
 //! - A key folds only when no prototype can intercept its add: the
-//!   program's prototype-write census answers `create_add_free` for it
-//!   (`ProtoCensus`: no definition of the key on any object, no definition
-//!   the scan cannot name, no integrity operation, no relink, no dynamic
-//!   code). An inherited setter or non-writable data descriptor makes
+//!   program's prototype-write census finds nothing that can reach
+//!   `%Object.prototype%`, the literal's only prototype (`ProtoCensus`: no
+//!   dynamic code, and no definition of the key, unnamed definition,
+//!   integrity operation or relink except on an object the scan knows to be
+//!   another one). An inherited setter or non-writable data descriptor makes
 //!   `o.k = v` observably different from `{ k: v }`: the former performs
 //!   `[[Set]]`, while the latter defines an own data property. Runtime write
 //!   guards cannot protect a fold because the assignment no longer exists in

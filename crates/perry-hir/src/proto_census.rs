@@ -58,12 +58,21 @@
 //! non-writable or non-addable. `Object.create(p, props)` defines only on the
 //! object it creates, so its descriptor bag is none of these.
 //!
+//! Each of those facts also records the object it reaches
+//! ([`ProtoCensus::create_targets`]): a binding its module declares once, as a
+//! `const` whose initializer is a literal, reaches only that binding's
+//! objects; a new object written in place, or `this` in a base class's
+//! constructor, reaches none. A fact on any other target is
+//! [`ProtoCensus::create_untargeted`].
+//! [`ProtoCensus::create_add_free_on`] answers for the bindings an add's
+//! prototypes are, so a freeze of an unrelated object leaves the family on.
+//!
 //! [`ProtoCensus::shadow_names`] are the constant class member names: the
 //! runtime sets the bit when one of them is added to, deleted from or
 //! redefined on an object (the entry module emits them, section
 //! `perry_shadow_names`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use swc_ecma_ast as ast;
 use swc_ecma_visit::{Visit, VisitWith};
@@ -122,8 +131,50 @@ pub struct ProtoCensus {
     pub dynamic_define: bool,
     /// `freeze`/`seal`/`preventExtensions` called or named somewhere.
     pub integrity: bool,
+    /// The relink, definition and integrity facts whose target the scan
+    /// cannot resolve to one binding (object model step 1, narrowed).
+    pub create_untargeted: CreateFacts,
+    /// The same facts on a resolved binding, by its name: every module's
+    /// binding of that name counts as reached.
+    pub create_targets: BTreeMap<String, CreateFacts>,
+    /// The names a target resolves to in some module. A binding under any
+    /// other name (one lowering renamed, or one no fact can name) has no
+    /// facts of its own here.
+    pub create_bindings: BTreeSet<String>,
     /// Modules scanned (diagnostics only).
     pub modules: usize,
+}
+
+/// The relink, definition and integrity facts reaching one target.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct CreateFacts {
+    pub relink: bool,
+    pub dynamic_define: bool,
+    pub integrity: bool,
+    pub defined: BTreeSet<String>,
+}
+
+impl CreateFacts {
+    fn merge(&mut self, other: &CreateFacts) {
+        self.relink |= other.relink;
+        self.dynamic_define |= other.dynamic_define;
+        self.integrity |= other.integrity;
+        self.defined.extend(other.defined.iter().cloned());
+    }
+
+    fn blocks(&self, name: &str) -> bool {
+        self.relink || self.dynamic_define || self.integrity || self.defined.contains(name)
+    }
+}
+
+/// What a relink, definition or integrity operation reaches.
+enum Target {
+    /// Nothing the scan can bound.
+    Unknown,
+    /// An object created in place: no binding's object.
+    Fresh,
+    /// The objects of the bindings of this name.
+    Binding(String),
 }
 
 impl ProtoCensus {
@@ -154,6 +205,51 @@ impl ProtoCensus {
     /// definition the scan cannot name, an integrity operation)?
     fn create_add_blocked(&self) -> bool {
         self.dynamic_code || self.relink || self.dynamic_define || self.integrity
+    }
+
+    /// Can a fact whose target is not resolved intercept every key's add?
+    /// `%Object.prototype%` is no resolved target's object, so this and
+    /// [`Self::defined_unresolved`] are all an add to a plain literal meets.
+    fn literal_add_blocked(&self) -> bool {
+        let u = &self.create_untargeted;
+        self.dynamic_code || u.relink || u.dynamic_define || u.integrity
+    }
+
+    /// Does a definition of `name` have a target the scan did not resolve?
+    fn defined_unresolved(&self, name: &str) -> bool {
+        self.create_untargeted.defined.contains(name)
+    }
+
+    /// The program links native code the scan cannot see: it can write,
+    /// define and relink on any object.
+    pub fn note_foreign_code(&mut self) {
+        self.dynamic_write = true;
+        self.dynamic_define = true;
+        self.relink = true;
+        self.create_untargeted.dynamic_define = true;
+        self.create_untargeted.relink = true;
+    }
+
+    /// [`Self::create_add_free`] for an add to a new object whose prototypes
+    /// are the objects of `bindings` (then `%Object.prototype%`): a fact
+    /// counts only when it reaches one of them or cannot be resolved. A
+    /// binding that is not in [`Self::create_bindings`], or has no name,
+    /// answers the coarse question. Facts on the new object itself are the
+    /// caller's to exclude (a store site tests its receiver).
+    pub fn create_add_free_on(&self, name: &str, bindings: &[Option<&str>]) -> bool {
+        if bindings
+            .iter()
+            .any(|b| b.is_none_or(|b| !self.create_bindings.contains(b)))
+        {
+            return self.create_add_free(name);
+        }
+        if self.literal_add_blocked() || name == "__proto__" || self.defined_unresolved(name) {
+            return false;
+        }
+        bindings
+            .iter()
+            .flatten()
+            .all(|b| self.create_targets.get(*b).is_none_or(|f| !f.blocks(name)))
     }
 
     /// Can a dynamic write or a relink reach some object? Then a binding
@@ -193,6 +289,15 @@ impl ProtoCensus {
         self.defined.extend(other.defined.iter().cloned());
         self.dynamic_define |= other.dynamic_define;
         self.integrity |= other.integrity;
+        self.create_untargeted.merge(&other.create_untargeted);
+        for (name, facts) in &other.create_targets {
+            self.create_targets
+                .entry(name.clone())
+                .or_default()
+                .merge(facts);
+        }
+        self.create_bindings
+            .extend(other.create_bindings.iter().cloned());
         self.modules += other.modules;
     }
 
@@ -229,6 +334,28 @@ impl ProtoCensus {
             key.push_str(name);
             key.push('|');
         }
+        let facts = |key: &mut String, f: &CreateFacts| {
+            key.push_str(&format!(
+                "{}{}{}:",
+                f.relink as u8, f.dynamic_define as u8, f.integrity as u8
+            ));
+            for name in &f.defined {
+                key.push_str(name);
+                key.push('|');
+            }
+        };
+        key.push_str("#targets-v1:");
+        facts(&mut key, &self.create_untargeted);
+        for (name, f) in &self.create_targets {
+            key.push_str(name);
+            key.push('=');
+            facts(&mut key, f);
+        }
+        key.push('#');
+        for name in &self.create_bindings {
+            key.push_str(name);
+            key.push('|');
+        }
         key
     }
 
@@ -248,12 +375,94 @@ impl ProtoCensus {
 
 struct CensusScanner<'a> {
     out: &'a mut ProtoCensus,
+    /// Names [`Target::Binding`] resolves (`resolvable_bindings`).
+    resolvable: HashSet<String>,
+    /// The module declares no `Symbol` of its own.
+    symbol_is_global: bool,
+    /// The class being walked extends nothing.
+    base_class: bool,
+    /// `this` is the new object of a base class's constructor: made by this
+    /// construction, so no binding's object and no intrinsic.
+    this_is_new: bool,
 }
 
 impl CensusScanner<'_> {
+    /// Is `e` a well-known symbol? Only those properties of `Symbol` are
+    /// read-only: a program can store a string under any other name.
+    fn symbol_key(&self, e: &ast::Expr) -> bool {
+        let ast::Expr::Member(m) = peel(e) else {
+            return false;
+        };
+        self.symbol_is_global
+            && callee_ident(&m.obj) == Some("Symbol")
+            && static_member_name(&m.prop)
+                .is_some_and(|name| perry_abi::well_known_symbol_number(&name).is_some())
+    }
+
+    /// The target of argument `i`.
+    fn target(&self, args: &[ast::ExprOrSpread], i: usize) -> Target {
+        match args.get(i).filter(|a| a.spread.is_none()) {
+            Some(a) => self.target_expr(&a.expr),
+            None => Target::Unknown,
+        }
+    }
+
+    fn target_expr(&self, e: &ast::Expr) -> Target {
+        match peel(e) {
+            ast::Expr::Ident(id) if self.resolvable.contains(id.sym.as_ref()) => {
+                Target::Binding(id.sym.to_string())
+            }
+            ast::Expr::Object(_)
+            | ast::Expr::Array(_)
+            | ast::Expr::Fn(_)
+            | ast::Expr::Arrow(_)
+            | ast::Expr::Class(_) => Target::Fresh,
+            ast::Expr::This(_) if self.this_is_new => Target::Fresh,
+            _ => Target::Unknown,
+        }
+    }
+
+    /// Where a fact on `target` is recorded; an object created in place is
+    /// no prototype an add can meet by name, so it records none.
+    fn create_facts(&mut self, target: Target) -> Option<&mut CreateFacts> {
+        match target {
+            Target::Unknown => Some(&mut self.out.create_untargeted),
+            Target::Fresh => None,
+            Target::Binding(name) => Some(self.out.create_targets.entry(name).or_default()),
+        }
+    }
+
+    fn relink(&mut self, target: Target) {
+        self.out.relink = true;
+        if let Some(facts) = self.create_facts(target) {
+            facts.relink = true;
+        }
+    }
+
+    fn integrity(&mut self, target: Target) {
+        self.out.integrity = true;
+        if let Some(facts) = self.create_facts(target) {
+            facts.integrity = true;
+        }
+    }
+
+    fn dynamic_define(&mut self, target: Target) {
+        self.out.dynamic_define = true;
+        if let Some(facts) = self.create_facts(target) {
+            facts.dynamic_define = true;
+        }
+    }
+
+    fn defined(&mut self, target: Target, name: String) {
+        self.out.defined.insert(name.clone());
+        if let Some(facts) = self.create_facts(target) {
+            facts.defined.insert(name);
+        }
+    }
+
     fn write(&mut self, key: Option<String>) {
         match key {
-            Some(k) if k == "__proto__" => self.out.relink = true,
+            Some(k) if k == "__proto__" => self.relink(Target::Unknown),
             Some(k) => {
                 self.out.written.insert(k);
             }
@@ -350,31 +559,36 @@ impl CensusScanner<'_> {
         self.write(key);
     }
 
-    /// A definition's key: written, and definable as an accessor or a
-    /// non-writable property.
-    fn define_key_arg(&mut self, call_args: &[ast::ExprOrSpread], i: usize) {
+    /// A definition's key on `target`: written, and definable as an
+    /// accessor or a non-writable property.
+    fn define_key_arg(&mut self, target: Target, call_args: &[ast::ExprOrSpread], i: usize) {
         let key = call_args
             .get(i)
             .filter(|a| a.spread.is_none())
             .and_then(|a| str_arg(&a.expr));
         match &key {
-            Some(k) => {
-                self.out.defined.insert(k.clone());
-            }
-            None => self.out.dynamic_define = true,
+            Some(k) => self.defined(target, k.clone()),
+            // A well-known symbol equals no string key.
+            None if call_args.get(i).is_some_and(|a| self.symbol_key(&a.expr)) => {}
+            None => self.dynamic_define(target),
         }
         self.write(key);
     }
 
     /// The literal descriptor sources of `defineProperties(t, …)`.
-    fn define_sources(&mut self, sources: &[ast::ExprOrSpread]) {
+    fn define_sources(&mut self, call_args: &[ast::ExprOrSpread]) {
+        let sources = call_args.get(1..).unwrap_or(&[]);
         for src in sources {
             match (src.spread.is_none())
                 .then(|| object_literal_keys(&src.expr))
                 .flatten()
             {
-                Some(keys) => self.out.defined.extend(keys),
-                None => self.out.dynamic_define = true,
+                Some(keys) => {
+                    for k in keys {
+                        self.defined(self.target(call_args, 0), k);
+                    }
+                }
+                None => self.dynamic_define(self.target(call_args, 0)),
             }
         }
         self.literal_sources(sources);
@@ -481,17 +695,17 @@ impl Visit for CensusScanner<'_> {
         }
         if let (Some(owner), Some(name)) = (callee_ident(&m.obj), static_member_name(&m.prop)) {
             match (owner, name.as_str()) {
-                ("Object" | "Reflect", "setPrototypeOf") => self.out.relink = true,
+                ("Object" | "Reflect", "setPrototypeOf") => self.relink(Target::Unknown),
                 ("Reflect", "construct") => self.out.dynamic_code = true,
                 ("Object", "defineProperty" | "defineProperties" | "assign")
                 | ("Reflect", "defineProperty" | "set" | "deleteProperty") => {
                     self.out.dynamic_write = true;
                     if name.starts_with("define") {
-                        self.out.dynamic_define = true;
+                        self.dynamic_define(Target::Unknown);
                     }
                 }
                 ("Object", "freeze" | "seal" | "preventExtensions")
-                | ("Reflect", "preventExtensions") => self.out.integrity = true,
+                | ("Reflect", "preventExtensions") => self.integrity(Target::Unknown),
                 _ => {}
             }
         }
@@ -500,8 +714,8 @@ impl Visit for CensusScanner<'_> {
             Some("__defineGetter__" | "__defineSetter__" | "inherits")
         ) {
             self.out.dynamic_write = true;
-            self.out.dynamic_define = true;
-            self.out.relink = true;
+            self.dynamic_define(Target::Unknown);
+            self.relink(Target::Unknown);
         }
         // `Function.prototype…` / `eval.x` name the value without calling or
         // aliasing it: only the property is visited.
@@ -541,6 +755,31 @@ impl Visit for CensusScanner<'_> {
             }
         }
         obj.visit_children_with(self);
+    }
+
+    fn visit_function(&mut self, f: &ast::Function) {
+        let outer = std::mem::replace(&mut self.this_is_new, false);
+        f.visit_children_with(self);
+        self.this_is_new = outer;
+    }
+
+    // An object literal's accessor has its own `this`, and is no `Function`.
+    fn visit_getter_prop(&mut self, g: &ast::GetterProp) {
+        let outer = std::mem::replace(&mut self.this_is_new, false);
+        g.visit_children_with(self);
+        self.this_is_new = outer;
+    }
+
+    fn visit_setter_prop(&mut self, p: &ast::SetterProp) {
+        let outer = std::mem::replace(&mut self.this_is_new, false);
+        p.visit_children_with(self);
+        self.this_is_new = outer;
+    }
+
+    fn visit_constructor(&mut self, c: &ast::Constructor) {
+        let outer = std::mem::replace(&mut self.this_is_new, self.base_class);
+        c.visit_children_with(self);
+        self.this_is_new = outer;
     }
 
     /// Class members: the names a class creates (never writes).
@@ -590,7 +829,11 @@ impl Visit for CensusScanner<'_> {
                 _ => {}
             }
         }
+        let outer = (self.base_class, self.this_is_new);
+        self.base_class = c.super_class.is_none();
+        self.this_is_new = false;
         c.visit_children_with(self);
+        (self.base_class, self.this_is_new) = outer;
     }
 
     // Types are erased: `f: Function` names no code.
@@ -635,7 +878,8 @@ impl Visit for CensusScanner<'_> {
         match peel(callee) {
             ast::Expr::Ident(id) => match id.sym.as_ref() {
                 "eval" | "Function" => self.out.dynamic_code = true,
-                "inherits" | "setPrototypeOf" => self.out.relink = true,
+                "inherits" => self.relink(Target::Unknown),
+                "setPrototypeOf" => self.relink(self.target(args, 0)),
                 _ => {}
             },
             ast::Expr::Member(m) => {
@@ -644,27 +888,32 @@ impl Visit for CensusScanner<'_> {
                 };
                 let owner = callee_ident(&m.obj);
                 match (owner, method.as_str()) {
-                    (Some("Object" | "Reflect"), "setPrototypeOf") | (_, "inherits") => {
-                        self.out.relink = true
+                    (Some("Object" | "Reflect"), "setPrototypeOf") => {
+                        self.relink(self.target(args, 0))
                     }
+                    (_, "inherits") => self.relink(Target::Unknown),
                     (Some("Reflect"), "construct") if args.len() >= 3 => {
                         self.out.dynamic_code = true
                     }
-                    (Some("Object" | "Reflect"), "defineProperty") => self.define_key_arg(args, 1),
+                    (Some("Object" | "Reflect"), "defineProperty") => {
+                        self.define_key_arg(self.target(args, 0), args, 1)
+                    }
                     (Some("Reflect"), "set" | "deleteProperty") => self.key_arg(args, 1),
                     // MockTracker.method installs a replacement on its target,
                     // including declared-class prototypes. As with inherits,
                     // recognize the member name conservatively across aliases.
                     (_, "method") => self.key_arg(args, 1),
-                    (Some("Object"), "defineProperties") => {
-                        self.define_sources(args.get(1..).unwrap_or(&[]))
-                    }
+                    (Some("Object"), "defineProperties") => self.define_sources(args),
                     (Some("Object"), "assign") => {
                         self.literal_sources(args.get(1..).unwrap_or(&[]))
                     }
                     (Some("Object"), "freeze" | "seal" | "preventExtensions")
-                    | (Some("Reflect"), "preventExtensions") => self.out.integrity = true,
-                    (_, "__defineGetter__" | "__defineSetter__") => self.define_key_arg(args, 0),
+                    | (Some("Reflect"), "preventExtensions") => {
+                        self.integrity(self.target(args, 0))
+                    }
+                    (_, "__defineGetter__" | "__defineSetter__") => {
+                        self.define_key_arg(self.target_expr(&m.obj), args, 0)
+                    }
                     (Some("Error"), "captureStackTrace") => self.write(Some("stack".into())),
                     _ => {}
                 }
@@ -677,7 +926,15 @@ impl Visit for CensusScanner<'_> {
 /// Fold `module`'s writes into `out`.
 pub fn scan_module(module: &ast::Module, out: &mut ProtoCensus) {
     out.modules += 1;
-    module.visit_with(&mut CensusScanner { out });
+    let (resolvable, symbol_is_global) = resolvable_bindings(module);
+    out.create_bindings.extend(resolvable.iter().cloned());
+    module.visit_with(&mut CensusScanner {
+        out,
+        resolvable,
+        symbol_is_global,
+        base_class: false,
+        this_is_new: false,
+    });
     // Every source site the interpreter evaluates (`vm.runInContext`, a
     // non-constant `import()`, `x.constructor(src)`, ...; the one classifier
     // is `dynamic_code::scan`) runs code that adds and writes own keys of
@@ -690,8 +947,108 @@ pub fn scan_module(module: &ast::Module, out: &mut ProtoCensus) {
     out.dynamic_write |= !reach.is_empty();
 }
 
-/// The part of the census a lowering reads: the [`ProtoCensus::create_add_free`]
-/// answers of the modules scanned so far.
+/// The names every reference to which, in `module`, reads one binding whose
+/// value is an object its own initializer made: the module declares the name
+/// exactly once (any declaration form, and a plain assignment counts as one),
+/// as a `const` initialized by a new object. And whether `Symbol` names the
+/// intrinsic there.
+fn resolvable_bindings(module: &ast::Module) -> (HashSet<String>, bool) {
+    #[derive(Default)]
+    struct Decls {
+        count: HashMap<String, usize>,
+        fresh_consts: Vec<(String, bool)>,
+    }
+    impl Decls {
+        fn add(&mut self, id: &ast::Ident) {
+            *self.count.entry(id.sym.to_string()).or_default() += 1;
+        }
+    }
+    impl Visit for Decls {
+        fn visit_binding_ident(&mut self, b: &ast::BindingIdent) {
+            self.add(&b.id);
+        }
+        fn visit_fn_decl(&mut self, f: &ast::FnDecl) {
+            self.add(&f.ident);
+            f.visit_children_with(self);
+        }
+        fn visit_class_decl(&mut self, c: &ast::ClassDecl) {
+            self.add(&c.ident);
+            c.visit_children_with(self);
+        }
+        fn visit_fn_expr(&mut self, f: &ast::FnExpr) {
+            if let Some(id) = &f.ident {
+                self.add(id);
+            }
+            f.visit_children_with(self);
+        }
+        fn visit_class_expr(&mut self, c: &ast::ClassExpr) {
+            if let Some(id) = &c.ident {
+                self.add(id);
+            }
+            c.visit_children_with(self);
+        }
+        fn visit_import_named_specifier(&mut self, s: &ast::ImportNamedSpecifier) {
+            self.add(&s.local);
+        }
+        fn visit_import_default_specifier(&mut self, s: &ast::ImportDefaultSpecifier) {
+            self.add(&s.local);
+        }
+        fn visit_import_star_as_specifier(&mut self, s: &ast::ImportStarAsSpecifier) {
+            self.add(&s.local);
+        }
+        fn visit_ts_import_equals_decl(&mut self, d: &ast::TsImportEqualsDecl) {
+            self.add(&d.id);
+        }
+        fn visit_ts_enum_decl(&mut self, d: &ast::TsEnumDecl) {
+            self.add(&d.id);
+        }
+        fn visit_ts_module_decl(&mut self, d: &ast::TsModuleDecl) {
+            if let ast::TsModuleName::Ident(id) = &d.id {
+                self.add(id);
+            }
+            d.visit_children_with(self);
+        }
+        fn visit_var_decl(&mut self, v: &ast::VarDecl) {
+            if v.kind == ast::VarDeclKind::Const {
+                for d in &v.decls {
+                    if let ast::Pat::Ident(b) = &d.name {
+                        let fresh = d.init.as_deref().is_some_and(fresh_object);
+                        self.fresh_consts.push((b.id.sym.to_string(), fresh));
+                    }
+                }
+            }
+            v.visit_children_with(self);
+        }
+    }
+    let mut decls = Decls::default();
+    module.visit_with(&mut decls);
+    let names = decls
+        .fresh_consts
+        .into_iter()
+        .filter(|(name, fresh)| *fresh && decls.count.get(name) == Some(&1))
+        .map(|(name, _)| name)
+        .collect();
+    (names, !decls.count.contains_key("Symbol"))
+}
+
+/// Is `e` a literal, whose evaluation makes a new object? `Object.create(…)`
+/// and the like are calls: a program can replace them, and then they may
+/// return any object.
+fn fresh_object(e: &ast::Expr) -> bool {
+    matches!(
+        peel(e),
+        ast::Expr::Object(_)
+            | ast::Expr::Array(_)
+            | ast::Expr::Fn(_)
+            | ast::Expr::Arrow(_)
+            | ast::Expr::Class(_)
+    )
+}
+
+/// The part of the census a lowering reads: the
+/// [`ProtoCensus::create_add_free_on`] answers, for the modules scanned so
+/// far, of an add to a plain literal (its only prototype is
+/// `%Object.prototype%`).
 struct CreateAddView {
     blocked: bool,
     defined: BTreeSet<String>,
@@ -720,18 +1077,21 @@ pub fn install_lowering_census(census: &ProtoCensus) -> bool {
 pub fn install_lowering_census_linked(census: &ProtoCensus, foreign: bool) -> bool {
     LOWERING_CREATE_ADD.with(|view| {
         let mut view = view.borrow_mut();
-        let blocked = foreign || census.create_add_blocked();
+        let blocked = foreign || census.literal_add_blocked();
+        let defined: BTreeSet<String> = census
+            .defined
+            .iter()
+            .filter(|n| census.defined_unresolved(n))
+            .cloned()
+            .collect();
         let (was_blocked, same_defined) = view.as_ref().map_or_else(
-            || (false, census.defined.is_empty()),
-            |v| (v.blocked, v.defined == census.defined),
+            || (false, defined.is_empty()),
+            |v| (v.blocked, v.defined == defined),
         );
         if view.is_some() && was_blocked == blocked && same_defined {
             return false;
         }
-        *view = Some(CreateAddView {
-            blocked,
-            defined: census.defined.clone(),
-        });
+        *view = Some(CreateAddView { blocked, defined });
         was_blocked != blocked || !same_defined
     })
 }
@@ -741,8 +1101,8 @@ pub(crate) fn clear_lowering_census() {
     LOWERING_CREATE_ADD.with(|view| *view.borrow_mut() = None);
 }
 
-/// [`ProtoCensus::create_add_free`] under the installed census; `None` when no
-/// driver installed one (a single module lowered on its own).
+/// Can no `[[Set]]` of `name` on a plain literal be intercepted, under the
+/// installed census? `None` when no driver installed one (a single module lowered on its own).
 pub(crate) fn lowering_create_add_free(name: &str) -> Option<bool> {
     LOWERING_CREATE_ADD.with(|view| {
         view.borrow()
@@ -905,6 +1265,116 @@ mod tests {
             "eval(s)",
         ] {
             assert!(!census(src).create_add_free("v"), "{src}");
+        }
+    }
+
+    /// #12640: a fact reaches only the bindings it names; the coarse answer
+    /// (`create_add_free`) is unchanged for every other consumer.
+    #[test]
+    fn create_facts_reach_only_their_targets() {
+        let on = |src: &str, bindings: &[&str]| {
+            let b: Vec<Option<&str>> = bindings.iter().map(|b| Some(*b)).collect();
+            census(&format!(
+                "const p = {{ a: 1 }}; const q = {{ b: 1 }}; {src}"
+            ))
+            .create_add_free_on("v", &b)
+        };
+        for src in [
+            "Object.freeze(q)",
+            "Object.seal(q)",
+            "Reflect.preventExtensions(q)",
+            "Object.setPrototypeOf(q, null)",
+            "Object.defineProperty(q, 'v', { set(x) {} })",
+            "Object.defineProperty(q, k, d)",
+            "Object.defineProperties(q, ds)",
+            "q.__defineSetter__('v', f)",
+        ] {
+            assert!(on(src, &["p"]), "{src}: unrelated target");
+            assert!(!on(src, &["renamed"]), "{src}: a name the scan never saw");
+            assert!(!on(src, &["q"]), "{src}: its own target");
+            let c = census(&format!("const q = {{}}; {src}"));
+            assert!(!c.create_add_free("v"), "{src}: the coarse answer");
+            assert!(
+                !c.create_add_free_on("v", &[None]),
+                "{src}: unnamed is coarse"
+            );
+        }
+        assert!(on("Object.freeze({ v: 1 })", &["p", "q"]), "a new object");
+        // Unresolvable: a parameter, an alias, a shadowed name, a mutator
+        // named as a value, a `__proto__` write.
+        for src in [
+            "function f(x) { Object.freeze(x) }",
+            "const r = q; Object.freeze(r)",
+            "function g(p) { Object.freeze(p) }",
+            "const fr = Object.freeze",
+            "q.__proto__ = null",
+            "let s = {}; Object.freeze(s)",
+            // A replaced `Object.create` or `Object.assign` may return `p`.
+            "const x = Object.create({}); Object.freeze(x)",
+            "const x = Object.assign({}, {}); Object.freeze(x)",
+            // A string under a name of its own on `Symbol`, or another `Symbol`.
+            "Object.defineProperty(q.r, Symbol.custom, d)",
+            "function h(Symbol) { Object.defineProperty(q.r, Symbol.iterator, d) }",
+        ] {
+            assert!(!on(src, &["p"]), "{src}: must stay coarse");
+        }
+        // Foreign code reaches everything, whatever else the program does.
+        let mut c = census(
+            "const p = { a: 1 }; const q = {}; Object.setPrototypeOf(q, null); Object.defineProperty(q, k, d);",
+        );
+        assert!(c.create_add_free_on("v", &[Some("p")]));
+        c.note_foreign_code();
+        assert!(!c.create_add_free_on("v", &[Some("p")]));
+    }
+
+    /// `this` is a new object only in a base class's constructor.
+    #[test]
+    fn a_base_constructor_freezes_a_new_object() {
+        let free = |src: &str| census(src).create_add_free_on("v", &[]);
+        for src in [
+            "class A { constructor() { this.v = 1; Object.freeze(this); } }",
+            "class A { constructor() { const f = () => Object.freeze(this); f(); } }",
+            "Object.defineProperty(A.prototype, Symbol.toStringTag, { value: 'A' })",
+        ] {
+            assert!(free(src), "{src}");
+            assert!(!census(&format!("{src}; Object.freeze(x)")).create_add_free_on("v", &[]));
+        }
+        for src in [
+            "class A extends B { constructor() { super(); Object.freeze(this); } }",
+            "class A { m() { Object.freeze(this); } }",
+            "class A { constructor() { (function () { Object.freeze(this); })(); } }",
+            "class A { constructor() { ({ get x() { return Object.freeze(this); } }).x; } }",
+            "class A { constructor() { ({ set x(_) { Object.freeze(this); } }).x = 1; } }",
+            "class A { static { Object.freeze(this); } }",
+            "class A { constructor() { class B { static p = Object.freeze(this); } } }",
+            "function A() { Object.freeze(this); }",
+        ] {
+            assert!(!free(src), "{src}");
+        }
+    }
+
+    /// The lowering's answers are those of a plain literal's prototypes.
+    #[test]
+    fn a_lowering_reads_only_facts_that_reach_object_prototype() {
+        let free = |src: &str, foreign: bool| {
+            install_lowering_census_linked(&census(src), foreign);
+            let answer = lowering_create_add_free("v");
+            clear_lowering_census();
+            answer
+        };
+        for src in [
+            "const Q = Object.freeze({ v: 1 });",
+            "const q = {}; Object.freeze(q); Object.defineProperty(q, 'v', { set(x) {} });",
+        ] {
+            assert_eq!(free(src, false), Some(true), "{src}");
+            assert_eq!(free(src, true), Some(false), "{src}: foreign code");
+        }
+        for src in [
+            "Object.freeze(Object.prototype)",
+            "Object.defineProperty(Object.prototype, 'v', { set(x) {} })",
+            "const q = {}; Object.defineProperty(q, 'v', d); Object.defineProperty(x, 'v', d)",
+        ] {
+            assert_eq!(free(src, false), Some(false), "{src}");
         }
     }
 

@@ -27,6 +27,8 @@ use crate::types::{DOUBLE, I32, I64, I8, PTR};
 mod emission;
 mod models;
 mod site;
+#[cfg(test)]
+mod tests;
 
 pub(crate) use emission::{
     after_stmt, before_stmt, emission, emit_holder_load, lower_add, lower_assign, lower_binding,
@@ -109,6 +111,8 @@ struct ModuleCreateFamilies {
     borns: HashMap<u32, Born>,
     /// Those bound to a closed literal (an `Object.assign` site's `P`).
     literals: BTreeSet<u32>,
+    /// The source name of each prototype binding (the census's target key).
+    names: HashMap<u32, String>,
     /// Followed prototypes some `Object.create` names (either creation
     /// point): their `let` binds the family identity.
     bound: BTreeSet<u32>,
@@ -139,13 +143,22 @@ fn layout_key(key: &str) -> bool {
         && !(key.bytes().all(|b| b.is_ascii_digit()) && (key == "0" || !key.starts_with('0')))
 }
 
-/// May a family birth hold `key` without the ordinary `[[Set]]`: no
-/// prototype of the family can intercept its add (the census), and adding it
-/// would not set the shadow bit (it is no prototype name).
-fn add_free(key: &str) -> bool {
+/// May a family birth hold `key` without the ordinary `[[Set]]`: no object
+/// of `bindings` (the new object's prototypes) can intercept its add (the
+/// census), and adding it would not set the shadow bit (it is no prototype
+/// name).
+fn add_free(key: &str, bindings: &[Option<&str>]) -> bool {
     layout_key(key)
-        && crate::proto_constants::create_add_free(key)
+        && crate::proto_constants::create_add_free_on(key, bindings)
         && !crate::proto_constants::is_prototype_name(key)
+}
+
+/// The census targets of `chain`'s bindings; `None` for one without a name.
+fn chain_names<'a>(m: &'a ModuleCreateFamilies, chain: &[u32]) -> Vec<Option<&'a str>> {
+    chain
+        .iter()
+        .map(|h| m.names.get(h).map(String::as_str))
+        .collect()
 }
 
 /// The closed-literal class `e` allocates, if any.
@@ -435,6 +448,11 @@ pub(crate) fn collect(hir: &Module, module_prefix: &str, target_triple: &str) {
         prefix: module_prefix.to_string(),
         borns: a.borns,
         literals: a.literals,
+        names: a
+            .top_level
+            .iter()
+            .map(|(name, id)| (*id, name.to_string()))
+            .collect(),
         checked: !crate::target_layout::target_is_ilp32(target_triple),
         ..ModuleCreateFamilies::default()
     };
@@ -547,9 +565,10 @@ fn images_admit(m: &ModuleCreateFamilies, chain: &[u32], key: &str) -> bool {
 /// after it: the longest prefix of the keys they store on `a` whose adds
 /// the census proves free on `P`'s chain, or, when every prototype of the
 /// chain is born on its carried layout, whose adds that layout admits (the
-/// checked proof).
+/// checked proof). An operation on `a` itself is `lower_add`'s receiver test.
 fn binding_family(m: &ModuleCreateFamilies, a: u32, p: u32, rest: &[Stmt]) -> Option<Create> {
     let chain = chain_of(p, &m.borns)?;
+    let reached = chain_names(m, &chain);
     let carried = m.checked
         && chain
             .iter()
@@ -575,7 +594,7 @@ fn binding_family(m: &ModuleCreateFamilies, a: u32, p: u32, rest: &[Stmt]) -> Op
             break;
         }
         let free = !chain.iter().any(|h| m.borns[h].dynamic)
-            && crate::proto_constants::create_add_free(key)
+            && crate::proto_constants::create_add_free_on(key, &reached)
             && !chain.iter().any(|h| m.borns[h].blocks.contains(key));
         if !free {
             if !carried || !images_admit(m, &chain, key) {

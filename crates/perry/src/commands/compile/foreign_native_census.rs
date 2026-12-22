@@ -14,9 +14,7 @@ pub(super) fn census(ctx: &CompilationContext) -> Cow<'_, perry_hir::ProtoCensus
     // The source scan cannot see foreign stores, definitions or prototype
     // changes. Keep constant candidates behind the same shape checks as a
     // computed source write, and decline unchecked property adds.
-    census.dynamic_write = true;
-    census.dynamic_define = true;
-    census.relink = true;
+    census.note_foreign_code();
     Cow::Owned(census)
 }
 
@@ -84,7 +82,7 @@ mod tests {
     fn addon_definitions_can_intercept_a_property_add() {
         let c = census(&context(true)).into_owned();
         assert!(
-            !c.create_add_free("inherited"),
+            !c.create_add_free("inherited") && !c.create_add_free_on("inherited", &[]),
             "an addon can define an inherited setter"
         );
     }
