@@ -1,8 +1,43 @@
 //! Minimal native entry. Only a proved program can produce its output table.
-//! output.c consumes this table without allocation or managed runtime calls.
+//! output.c (Windows: output_windows.ll) consumes this table without allocation
+//! or managed runtime calls.
 use std::fmt::Write;
 
 use super::analysis::ProvenProgram;
+
+/// The whole Windows program: the records and `output_windows.ll`, which holds
+/// the PE entry point, so the link needs `kernel32.lib` and no C runtime.
+pub(super) fn windows_llvm_ir(program: &ProvenProgram) -> String {
+    let mut ir = String::from(include_str!("output_windows.ll"));
+    let mut records = Vec::new();
+    for (index, output) in program.outputs().iter().enumerate() {
+        let bytes: String = output.bytes.iter().map(|b| format!("\\{b:02X}")).collect();
+        // A console takes UTF-16; a file or a pipe takes the UTF-8 bytes.
+        let text = String::from_utf8_lossy(&output.bytes);
+        let units: Vec<String> = text.encode_utf16().map(|u| format!("i16 {u}")).collect();
+        let (len, wide_len) = (output.bytes.len(), units.len());
+        writeln!(
+            ir,
+            "@perry_tiny_text_{index} = private unnamed_addr constant [{len} x i8] c\"{bytes}\", align 1\n\
+             @perry_tiny_wide_{index} = private unnamed_addr constant [{wide_len} x i16] [{}], align 2",
+            units.join(", ")
+        )
+        .unwrap();
+        records.push(format!(
+            "%perry.tiny.output {{ i32 {}, ptr @perry_tiny_text_{index}, i64 {len}, ptr @perry_tiny_wide_{index}, i64 {wide_len} }}",
+            output.fd
+        ));
+    }
+    writeln!(
+        ir,
+        "@perry_tiny_outputs = private constant [{0} x %perry.tiny.output] [{1}]\n\
+         @perry_tiny_count = private constant i64 {0}",
+        records.len(),
+        records.join(", ")
+    )
+    .unwrap();
+    ir
+}
 
 pub(super) fn llvm_ir(program: &ProvenProgram) -> String {
     let mut ir = String::from("; Perry proven constant-string program: no managed runtime\n");
@@ -52,6 +87,31 @@ mod tests {
         assert!(!ir.contains("declare "));
         assert!(!ir.contains("call "));
         assert!(ir.contains("ret i32 0"));
+    }
+
+    #[test]
+    fn windows_program_declares_only_kernel32_functions() {
+        let ir = windows_llvm_ir(&analyze("console.log('é🦀');", "app.ts").unwrap());
+        let declared: Vec<_> = ir
+            .lines()
+            .filter_map(|line| line.strip_prefix("declare ")?.split_once('@'))
+            .map(|(_, rest)| rest.split('(').next().unwrap())
+            .collect();
+        assert_eq!(
+            declared,
+            [
+                "GetStdHandle",
+                "GetConsoleMode",
+                "WriteFile",
+                "WriteConsoleW",
+                "ExitProcess"
+            ]
+        );
+        assert!(ir.contains(r#"[7 x i8] c"\C3\A9\F0\9F\A6\80\0A""#));
+        assert!(ir.contains("[4 x i16] [i16 233, i16 55358, i16 56704, i16 10]"));
+        assert!(ir.contains("@perry_tiny_count = private constant i64 1"));
+        let empty = windows_llvm_ir(&analyze("", "app.ts").unwrap());
+        assert!(empty.contains("[0 x %perry.tiny.output] []"));
     }
 
     #[test]

@@ -4,11 +4,15 @@ mod analysis;
 mod emit;
 
 use std::fs;
+use std::path::Path;
 use std::process::Command;
 
 use anyhow::{bail, Context, Result};
 
-use super::{CompilationContext, CompileArgs, CompileResult, JavaScriptPlatform};
+use super::{
+    windows_pe_subsystem_flag, windows_subsystem_needs_ui, CompilationContext, CompileArgs,
+    CompileResult, JavaScriptPlatform,
+};
 use crate::OutputFormat;
 
 pub(super) fn try_compile(
@@ -34,7 +38,12 @@ pub(super) fn try_compile(
         }
     };
     let reach_report = super::reach_report::start(ctx, false)?;
-    let ir = emit::llvm_ir(&proof);
+    let windows = cfg!(target_os = "windows");
+    let ir = if windows {
+        emit::windows_llvm_ir(&proof)
+    } else {
+        emit::llvm_ir(&proof)
+    };
     if let Some(report) = &reach_report {
         report.census.capture_tiny_ir(&ir)?;
         report.check()?;
@@ -65,8 +74,10 @@ pub(super) fn try_compile(
     };
     // The host C compiler supplies the platform's stat/poll/errno ABI. This
     // source is embedded in the compiler, so an npm install needs no checkout.
+    // On Windows the entry's IR holds the output code.
     let helper_path = staging.path().join("tiny-output.o");
-    if !proof.outputs().is_empty() {
+    let has_helper = !windows && !proof.outputs().is_empty();
+    if has_helper {
         let helper_source = staging.path().join("tiny-output.c");
         fs::write(&helper_source, include_str!("output.c"))?;
         let mut cc = Command::new("cc");
@@ -98,31 +109,12 @@ pub(super) fn try_compile(
         }
     }
     super::run_lock_verify_for_compile(ctx, args.target.as_deref())?;
-    let mut command = Command::new("cc");
-    if cfg!(target_os = "macos") {
-        command.args([
-            "-arch",
-            if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "x86_64"
-            },
-        ]);
-    }
-    if !proof.outputs().is_empty() {
-        command.arg(&helper_path);
-    }
-    if args.target.as_deref() == Some("macos") {
-        command.arg("-mmacosx-version-min=15.0");
-    }
-    command.arg(&object_path);
-    command.args(super::link::link_pad_args());
-    command.arg("-o").arg(&absolute_output);
-    if cfg!(target_os = "macos") {
-        command.arg("-Wl,-dead_strip");
+    let mut command = if windows {
+        windows_link_command(ctx, &object_path, &absolute_output)?
     } else {
-        command.arg("-Wl,--gc-sections");
-    }
+        let helper = has_helper.then_some(helper_path.as_path());
+        cc_link_command(args, helper, &object_path, &absolute_output)
+    };
     command.args(super::link::extra_link_args());
     if verbose > 0 && matches!(format, OutputFormat::Text) {
         println!(
@@ -133,7 +125,7 @@ pub(super) fn try_compile(
     }
     let linked = command
         .output()
-        .context("linking tiny program with the host C toolchain")?;
+        .context("linking tiny program with the host linker")?;
     if !linked.status.success() {
         bail!(
             "tiny-program link failed:\n{}{}",
@@ -144,7 +136,7 @@ pub(super) fn try_compile(
     if args.keep_intermediates {
         fs::copy(&object_path, output.with_extension("tiny.o"))?;
         fs::write(output.with_extension("tiny.ll"), &ir)?;
-        if !proof.outputs().is_empty() {
+        if has_helper {
             fs::copy(&helper_path, output.with_extension("tiny-output.o"))?;
             fs::write(
                 output.with_extension("tiny-output.c"),
@@ -202,6 +194,59 @@ pub(super) fn try_compile(
     }))
 }
 
+/// Linux and macOS: the entry and the output helper against the host C library.
+fn cc_link_command(
+    args: &CompileArgs,
+    helper: Option<&Path>,
+    object: &Path,
+    output: &Path,
+) -> Command {
+    let mut command = Command::new("cc");
+    if cfg!(target_os = "macos") {
+        command.args([
+            "-arch",
+            if cfg!(target_arch = "aarch64") {
+                "arm64"
+            } else {
+                "x86_64"
+            },
+        ]);
+    }
+    if let Some(helper) = helper {
+        command.arg(helper);
+    }
+    if args.target.as_deref() == Some("macos") {
+        command.arg("-mmacosx-version-min=15.0");
+    }
+    command.arg(object);
+    command.args(super::link::link_pad_args());
+    command.arg("-o").arg(output);
+    if cfg!(target_os = "macos") {
+        command.arg("-Wl,-dead_strip");
+    } else {
+        command.arg("-Wl,--gc-sections");
+    }
+    command
+}
+
+/// Windows: the entry against `kernel32.lib` only, with the linker and the
+/// subsystem an ordinary build of the program uses.
+fn windows_link_command(ctx: &CompilationContext, object: &Path, output: &Path) -> Result<Command> {
+    let mut command = super::link::windows_linker_command(None, false)?;
+    command
+        .arg(windows_pe_subsystem_flag(
+            windows_subsystem_needs_ui(&ctx.windows_subsystem, ctx.needs_ui),
+            &ctx.min_windows_version,
+        ))
+        .args(["/NOLOGO", "/NODEFAULTLIB", "/ENTRY:perry_tiny_start"])
+        .args(["/OPT:REF", "/OPT:ICF"])
+        .arg(object)
+        .args(super::link::link_pad_args())
+        .arg("kernel32.lib")
+        .arg(format!("/OUT:{}", output.display()));
+    Ok(command)
+}
+
 fn explain_fallback(reason: &str, format: OutputFormat, verbose: u8) {
     if verbose > 0 && matches!(format, OutputFormat::Text) {
         println!("  tiny program fallback: {reason}");
@@ -223,13 +268,17 @@ fn build_eligibility(
     if !cfg!(all(
         target_pointer_width = "64",
         any(target_arch = "x86_64", target_arch = "aarch64"),
-        any(target_os = "macos", target_os = "linux")
+        any(
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "windows"
+        )
     )) || !native_target
         || args.libc.is_some()
         || args.output_type != "executable"
         || args.platform != JavaScriptPlatform::Node
     {
-        return Err("requires a native Linux/macOS standalone Node-compatible executable");
+        return Err("requires a native standalone Node-compatible executable");
     }
     // Honor the existing general optimization opt-out; there is no new flag
     // or environment switch to enable this specialization.
@@ -330,7 +379,7 @@ mod tests {
 
     #[test]
     #[cfg(all(
-        any(target_os = "linux", target_os = "macos"),
+        any(target_os = "linux", target_os = "macos", target_os = "windows"),
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     fn ordinary_native_build_needs_no_enabling_switch() {

@@ -1,7 +1,7 @@
 # Automatic tiny programs
 
 Perry automatically specializes a narrow class of standalone programs on native
-64-bit Linux and macOS. No enabling flag is needed:
+64-bit Linux, macOS and Windows. No enabling flag is needed:
 
 ```typescript
 {{#include ../../examples/runtime/tiny_program.ts}}
@@ -10,13 +10,18 @@ Perry automatically specializes a narrow class of standalone programs on native
 A proof over the original, unfolded AST admits only empty statements, literal
 string expressions, immutable constant strings/templates, and direct calls to
 the unshadowed builtin `console.log` or `console.error` with one constant string.
+It also admits a top-level `function f() { … }` without parameters whose body has
+only these statements, and the statement `f();`: the body is evaluated at each
+call, with the bindings initialized so far. A function that is never called, a
+recursive call, and a call that could read a binding before its initializer all
+use normal compilation.
 The evaluator keeps UTF-16 until final output encoding, including surrogate pairs
 formed across template substitutions. It bounds analysis depth and stored
 constant data; exceeding either bound uses normal compilation.
 
 Every unproven construct uses the normal compiler/runtime. This includes imports,
-exports, unknown calls, console aliases or mutation, computed access, functions,
-classes, loops, objects, promises, timers, exceptions, and lifecycle APIs. Dead
+exports, unknown calls, console aliases or mutation, computed access, other
+functions, classes, loops, objects, promises, timers, exceptions, and lifecycle APIs. Dead
 code is checked too. A synchronous allocating loop still needs the normal GC.
 Host/plugin/library modes, cross targets, source defines, custom runtime features,
 and diagnostics requiring normal HIR/codegen also keep the normal pipeline.
@@ -27,6 +32,8 @@ helper against the host C library. It contains no Perry runtime archive, managed
 heap, GC initialization or root registration, mimalloc, class tables, promises,
 or JS event-loop machinery. Empty programs need no output helper at all.
 The ordinary host C compiler/linker is required, as for native linking generally.
+On Windows the program has its own entry point and links `kernel32.lib` only, with
+the linker an ordinary build uses; no C compiler and no C runtime is needed.
 
 The helper preserves byte output, final newlines, per-stream order, partial writes,
 EINTR, broken pipes and ignored console write errors. Files and terminals use
@@ -35,6 +42,8 @@ in the immutable output table and wait for writability without blocking progress
 on the other stream. This bounded I/O drain cannot execute JS callbacks or create
 new work. It is necessary to preserve Node's independent stdout/stderr behavior;
 removing the JS event loop does not mean ignoring backpressure.
+On Windows, Node's console writes to files and pipes block, so the helper writes
+each string whole, in source order; a console window gets UTF-16 text.
 See [Node's process I/O contract](https://nodejs.org/api/process.html#a-note-on-process-io).
 
 Use ordinary `-v` compiler output to see the selected path or fallback reason.

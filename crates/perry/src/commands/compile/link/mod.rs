@@ -32,11 +32,10 @@ use crate::OutputFormat;
 
 use super::{
     android_target, apple_sdk_version, dedup_native_lib_for_tier3, dedup_runtime_for_tier3,
-    dedup_stdlib_for_tier3, dedup_ui_lib_against_linked_libs, find_lld_link, find_llvm_tool,
-    find_msvc_lib_paths, find_msvc_link_exe, find_perry_windows_sdk, find_stdlib_library,
+    dedup_stdlib_for_tier3, dedup_ui_lib_against_linked_libs, find_llvm_tool, find_stdlib_library,
     find_ui_library, find_visionos_swift_runtime, find_watchos_swift_runtime, is_android_target,
-    is_native_windows_target, is_windows_target, localize_bundled_jni_in_stdlib,
-    localize_stdlib_stub_symbols, rust_target_triple, strip_bundled_runtime_from_well_known_lib,
+    is_windows_target, localize_bundled_jni_in_stdlib, localize_stdlib_stub_symbols,
+    rust_target_triple, strip_bundled_runtime_from_well_known_lib,
     strip_bundled_shared_deps_from_well_known_lib, strip_duplicate_objects_from_lib_with_evidence,
     strip_duplicate_objects_from_well_known_lib, windows_pe_subsystem_flag,
     windows_subsystem_needs_ui, windows_target_arch, CompilationContext, StdlibEvidence,
@@ -77,6 +76,7 @@ pub(super) use link_cache::{write_link_cache_manifest, LinkCacheStatus};
 pub(super) use linux_dylib_libs::push_unix_dylib_output;
 pub use platform_cmd::select_linker_command;
 pub(super) use staticlib::staticlib_link_args;
+pub(super) use windows_link::windows_linker_command;
 #[cfg(test)]
 pub(super) use windows_link::WINDOWS_APP_MANIFEST; // consumed only by windows_link_tests
 #[cfg(test)]

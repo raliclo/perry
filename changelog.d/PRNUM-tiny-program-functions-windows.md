@@ -1,0 +1,1 @@
+A program that only prints constants from a function, such as `function main() { console.log("Hello"); } main();`, links no runtime, like the same `console.log` at the top level. The tiny-program build now also works on Windows, where the executable needs only `kernel32.dll` (#13800).

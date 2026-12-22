@@ -11,8 +11,15 @@
 //! visual styles (the Fluent look) on Windows 10/11. See issue #4681 /
 //! discussion #3486.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use anyhow::{anyhow, Result};
+
+use super::super::{
+    find_lld_link, find_msvc_lib_paths, find_msvc_link_exe, find_perry_windows_sdk,
+    is_native_windows_target,
+};
 
 #[cfg(target_os = "windows")]
 use super::super::library_search::find_windows_sdk_mt_dir;
@@ -87,6 +94,82 @@ pub(super) fn add_system_libs(cmd: &mut Command, target: Option<&str>) {
         // propagate that native-link directive through to this final PE link.
         cmd.arg("libvcruntime.lib");
     }
+}
+
+/// The linker of a Windows target, with `LIB` set for the target's import
+/// libraries. The caller adds the subsystem, the entry and the inputs.
+pub(in crate::commands::compile) fn windows_linker_command(
+    target: Option<&str>,
+    is_cross_windows: bool,
+) -> Result<Command> {
+    // Windows target — two linker paths supported:
+    //   Lightweight: lld-link (from LLVM) + xwin'd sysroot (from `perry setup windows`)
+    //   MSVC:        link.exe + Visual Studio's VCTools + Windows SDK
+    //
+    // Precedence on native Windows:
+    //   1. PERRY_LLD_LINK env var (explicit override — always wins)
+    //   2. xwin'd sysroot present at %LOCALAPPDATA%\perry\windows-sdk → lld-link
+    //      (if user ran `perry setup windows`, they've opted into this path)
+    //   3. vswhere finds VCTools-enabled VS install → MSVC link.exe
+    //   4. Bail with two-option install hint
+    let linker = if let Ok(lld) = std::env::var("PERRY_LLD_LINK") {
+        PathBuf::from(lld)
+    } else if !is_cross_windows && find_perry_windows_sdk().is_some() {
+        // User ran `perry setup windows`. Use LLVM's lld-link.
+        match find_lld_link() {
+            Some(p) => p,
+            None => {
+                return Err(anyhow!(
+                    "`perry setup windows` has populated a Windows SDK at {} but \
+                     LLVM's lld-link.exe is missing. Install LLVM via:\n\
+                     \x20  winget install LLVM.LLVM\n\
+                     then open a new terminal and retry.",
+                    find_perry_windows_sdk().unwrap().display()
+                ));
+            }
+        }
+    } else if let Some(path) = find_msvc_link_exe(target) {
+        path
+    } else if is_cross_windows {
+        eprintln!(
+            "Warning: lld-link not found for cross-compilation. Install: rustup component add llvm-tools"
+        );
+        PathBuf::from("link.exe")
+    } else {
+        // Native Windows: neither MSVC (via vswhere) nor the xwin'd sysroot
+        // is present. Fail fast with both install paths — matches the
+        // `find_clang` context pattern in perry-codegen/src/linker.rs.
+        return Err(anyhow!(
+            "No Windows linker toolchain found. Perry needs either MSVC link.exe + \
+             Windows SDK, or LLVM's lld-link + the xwin'd sysroot from `perry setup \
+             windows`. Pick whichever is lighter for you:\n\
+             \n\
+             \x20  A) Lightweight (LLVM + xwin, ~1.5 GB, no Visual Studio needed):\n\
+             \x20       winget install LLVM.LLVM\n\
+             \x20       perry setup windows\n\
+             \n\
+             \x20  B) MSVC (Visual Studio Build Tools + C++ workload, ~8 GB):\n\
+             \x20       Visual Studio Installer → Modify → \"Desktop development with C++\"\n\
+             \x20       or: winget install Microsoft.VisualStudio.2022.BuildTools --override \
+             \"--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended\"\n\
+             \n\
+             Then open a new terminal and retry. Run `perry doctor` to verify."
+        ));
+    };
+    let mut c = Command::new(linker);
+    // A developer shell's LIB points at the host architecture. Always
+    // replace it for cross-architecture Windows targets; otherwise an x64
+    // prompt silently feeds x64 import libraries to an ARM64 link.
+    if std::env::var("LIB").is_err() || !is_native_windows_target(target) {
+        if let Some(lib_paths) = find_msvc_lib_paths(target) {
+            c.env("LIB", lib_paths);
+        } else if is_cross_windows {
+            eprintln!(
+                "Warning: No Windows SDK library paths found. Set PERRY_WINDOWS_SYSROOT to your xwin sysroot."
+            );
+        }
+    }
+    Ok(c)
 }
 
 #[cfg(test)]
