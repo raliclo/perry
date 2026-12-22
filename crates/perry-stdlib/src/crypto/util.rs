@@ -1027,7 +1027,7 @@ unsafe fn jwk_ec_curve(jwk_bits: u64) -> Option<EcdhCurve> {
     if object_field_string(jwk_bits, b"kty")? != "EC" {
         return None;
     }
-    EcdhCurve::from_nist_name(&object_field_string(jwk_bits, b"crv")?)
+    EcdhCurve::from_jwk_name(&object_field_string(jwk_bits, b"crv")?)
 }
 
 pub(super) unsafe fn jwk_ec_private_to_pem(jwk_bits: u64) -> Option<String> {

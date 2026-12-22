@@ -10,6 +10,7 @@
 //! re-exported only inside this module for sibling shards.
 mod certificate;
 mod cipher;
+mod dh;
 pub(crate) mod ec_sign;
 mod ecdh;
 mod ecdh_curve;
@@ -18,6 +19,7 @@ mod hash;
 mod hash_chain;
 mod hash_handles;
 mod kdf;
+mod key_encoding;
 mod keys;
 mod mac;
 mod pkcs12;
@@ -32,13 +34,13 @@ mod x509;
 
 // Private imports keep sibling modules able to share `pub(super)` helpers.
 use self::{
-    cipher::*, ec_sign::*, ecdh_curve::*, kdf::*, keys::*, random::*, rsa_keygen::*, util::*,
-    x509::*,
+    cipher::*, ec_sign::*, ecdh_curve::*, kdf::*, key_encoding::*, keys::*, random::*,
+    rsa_keygen::*, util::*, x509::*,
 };
 
 // Public re-exports preserve the parent module surface for FFI entry points.
 pub use self::{
-    certificate::*, cipher::*, ecdh::*, handles::*, hash::*, hash_chain::*, hash_handles::*,
+    certificate::*, cipher::*, dh::*, ecdh::*, handles::*, hash::*, hash_chain::*, hash_handles::*,
     kdf::*, keys::*, prime::*, random::*, sign::*, x509::*,
 };
 

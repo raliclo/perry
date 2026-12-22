@@ -55,7 +55,7 @@ for (const options of [undefined, null, 5] as any[]) {
   }
 }
 
-for (const curve of ["P-256", "PRIME256v1", "P-384", "SECP384R1", "P-521", "secp521r1"]) {
+for (const curve of ["P-256", "PRIME256v1", "P-384", "SECP384R1", "P-521", "secp521r1", "secp256k1", "SECP256K1"]) {
   const { publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: curve });
   console.log("ok", curve, publicKey.asymmetricKeyDetails!.namedCurve);
 }

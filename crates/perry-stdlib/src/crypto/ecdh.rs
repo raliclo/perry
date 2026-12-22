@@ -46,66 +46,6 @@ pub unsafe extern "C-unwind" fn js_crypto_create_ecdh(curve: f64) -> f64 {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn js_crypto_create_diffie_hellman(
-    prime_val: f64,
-    second_val: f64,
-    third_val: f64,
-) -> f64 {
-    let second_string = if second_val.is_finite() {
-        String::new()
-    } else {
-        String::from_utf8(bytes_from_ptr(arg_ptr(second_val))).unwrap_or_default()
-    };
-    let (prime_encoding, generator_value, generator_encoding) = if matches!(
-        second_string.as_str(),
-        "hex" | "base64" | "buffer" | "latin1" | "binary"
-    ) {
-        (
-            second_string.as_str(),
-            if third_val.to_bits() == JSValue::undefined().bits() {
-                None
-            } else {
-                Some(third_val)
-            },
-            second_string.as_str(),
-        )
-    } else {
-        (
-            "",
-            if second_val.to_bits() == JSValue::undefined().bits() {
-                None
-            } else {
-                Some(second_val)
-            },
-            "",
-        )
-    };
-
-    let prime = decode_dh_prime_value(prime_val, prime_encoding);
-    let generator = decode_dh_generator_value(generator_value, generator_encoding);
-    crate::crypto::install_at_birth();
-    let handle: Handle = register_handle(DiffieHellmanHandle {
-        prime,
-        generator,
-        private_key: std::sync::Mutex::new(None),
-        public_key: std::sync::Mutex::new(None),
-    });
-    perry_runtime::value::js_nanbox_pointer(handle as i64)
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn js_crypto_get_diffie_hellman(_group_val: f64) -> f64 {
-    crate::crypto::install_at_birth();
-    let handle: Handle = register_handle(DiffieHellmanHandle {
-        prime: dh_default_prime(),
-        generator: dh_default_generator(),
-        private_key: std::sync::Mutex::new(None),
-        public_key: std::sync::Mutex::new(None),
-    });
-    perry_runtime::value::js_nanbox_pointer(handle as i64)
-}
-
-#[unsafe(no_mangle)]
 pub unsafe extern "C-unwind" fn js_crypto_ecdh_convert_key(
     key_val: f64,
     curve_val: f64,
@@ -541,6 +481,7 @@ pub unsafe fn dispatch_diffie_hellman(handle: i64, method: &str, args: &[f64]) -
         Some(h) => h,
         None => return f64::from_bits(0x7FFC_0000_0000_0001),
     };
+    super::dh::require_modulus(&h.prime);
 
     match method {
         "generateKeys" => {

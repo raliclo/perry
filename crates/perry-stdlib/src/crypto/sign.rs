@@ -450,6 +450,7 @@ unsafe fn generate_rsa_key_pair(options: f64) -> Result<*mut ObjectHeader, RsaKe
 
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let options = scope.root_nanbox_f64(options);
+    validate_keygen_encodings("rsa", options.get_nanbox_f64());
     let (modulus_bits, public_exponent) = rsa_keygen_options(options.get_nanbox_f64());
     refuse_unencryptable_keygen(options.get_nanbox_f64());
     let private_key = generate_rsa_key(modulus_bits, public_exponent)?;
@@ -506,6 +507,7 @@ pub unsafe extern "C-unwind" fn js_crypto_generate_key_pair_sync_ec_p256(
 ) -> *mut ObjectHeader {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let options_handle = scope.root_nanbox_f64(options_bits);
+    validate_keygen_encodings("ec", options_handle.get_nanbox_f64());
     refuse_unencryptable_keygen(options_handle.get_nanbox_f64());
     let options = || options_handle.get_nanbox_f64().to_bits();
     let private_key = EcSigningKey::generate(keygen_named_curve(options()));
@@ -545,6 +547,9 @@ pub unsafe extern "C-unwind" fn js_crypto_generate_key_pair_sync_ec_p256(
 pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_ed25519(
     options_bits: f64,
 ) -> *mut ObjectHeader {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let options = scope.root_nanbox_f64(options_bits);
+    validate_keygen_encodings("ed25519", options.get_nanbox_f64());
     let mut seed = [0u8; 32];
     rand::rng().fill_bytes(&mut seed);
     let private_key = ed25519_dalek::SigningKey::from_bytes(&seed);
@@ -552,7 +557,12 @@ pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_ed25519(
     let private_surrogate = ed25519_private_surrogate(&private_key);
     let public_surrogate = ed25519_public_surrogate(&public_key);
 
-    keygen_pair_object(&public_surrogate, &private_surrogate, options_bits, 3)
+    keygen_pair_object(
+        &public_surrogate,
+        &private_surrogate,
+        options.get_nanbox_f64(),
+        3,
+    )
 }
 
 /// crypto.generateKeyPairSync("x25519") -> { publicKey, privateKey }.
@@ -560,6 +570,9 @@ pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_ed25519(
 pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_x25519(
     options_bits: f64,
 ) -> *mut ObjectHeader {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let options = scope.root_nanbox_f64(options_bits);
+    validate_keygen_encodings("x25519", options.get_nanbox_f64());
     let mut seed = [0u8; 32];
     rand::rng().fill_bytes(&mut seed);
     let private_key = x25519_dalek::StaticSecret::from(seed);
@@ -567,7 +580,12 @@ pub unsafe extern "C" fn js_crypto_generate_key_pair_sync_x25519(
     let private_surrogate = x25519_private_surrogate(&private_key.to_bytes());
     let public_surrogate = x25519_public_surrogate(&public_key.to_bytes());
 
-    keygen_pair_object(&public_surrogate, &private_surrogate, options_bits, 4)
+    keygen_pair_object(
+        &public_surrogate,
+        &private_surrogate,
+        options.get_nanbox_f64(),
+        4,
+    )
 }
 
 /// crypto.generateKeyPairSync(type, options) for a `type` only known at run
@@ -601,13 +619,16 @@ pub(super) unsafe fn generate_named_key_pair(
             None => return generate_rsa_key_pair(options_bits),
         },
     };
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let options = scope.root_nanbox_f64(options_bits);
+    validate_keygen_encodings(&name, options.get_nanbox_f64());
     let Some((private_pem, public_pem)) = algorithm.generate_pem_pair() else {
         return Ok(std::ptr::null_mut());
     };
     Ok(keygen_pair_object(
         &public_pem,
         &private_pem,
-        options_bits,
+        options.get_nanbox_f64(),
         algorithm.asym_type(),
     ))
 }

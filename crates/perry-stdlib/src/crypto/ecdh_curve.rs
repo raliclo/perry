@@ -1,4 +1,4 @@
-//! The NIST curves behind `crypto.createECDH` and `generateKeyPair("ec")`,
+//! The curves behind `crypto.createECDH` and `generateKeyPair("ec")`,
 //! and Node's `ERR_CRYPTO_INVALID_CURVE` for every other name.
 use super::*;
 use p256::elliptic_curve::Generate;
@@ -8,6 +8,7 @@ pub enum EcdhCurve {
     P256,
     P384,
     P521,
+    K256,
 }
 
 /// The SEC1 encoding of the point at infinity.
@@ -28,6 +29,10 @@ macro_rules! per_curve {
                 use p521 as $c;
                 $body
             }
+            EcdhCurve::K256 => {
+                use k256 as $c;
+                $body
+            }
         }
     };
 }
@@ -39,30 +44,32 @@ impl EcdhCurve {
             "prime256v1" => Some(Self::P256),
             "secp384r1" => Some(Self::P384),
             "secp521r1" => Some(Self::P521),
+            "secp256k1" => Some(Self::K256),
             _ => None,
         }
     }
 
-    /// The NIST names, case-sensitively: a JWK's `crv`.
-    pub fn from_nist_name(name: &str) -> Option<Self> {
+    /// A JWK's `crv`, case-sensitively.
+    pub fn from_jwk_name(name: &str) -> Option<Self> {
         match name {
             "P-256" => Some(Self::P256),
             "P-384" => Some(Self::P384),
             "P-521" => Some(Self::P521),
+            "secp256k1" => Some(Self::K256),
             _ => None,
         }
     }
 
-    /// `generateKeyPair("ec")` takes the NIST names and the short names in any
+    /// `generateKeyPair("ec")` takes the JWK names and the short names in any
     /// case; `secp256r1` and `p-256` are not names OpenSSL knows.
     pub fn from_keygen_name(name: &str) -> Option<Self> {
-        Self::from_nist_name(name).or_else(|| Self::from_ecdh_name(&name.to_ascii_lowercase()))
+        Self::from_jwk_name(name).or_else(|| Self::from_ecdh_name(&name.to_ascii_lowercase()))
     }
 
     /// Bytes of a scalar, and of each coordinate of a point.
     pub fn width(self) -> usize {
         match self {
-            Self::P256 => 32,
+            Self::P256 | Self::K256 => 32,
             Self::P384 => 48,
             Self::P521 => 66,
         }
@@ -179,12 +186,20 @@ pub(super) unsafe fn keygen_named_curve(options_bits: u64) -> EcdhCurve {
             f64::from_bits(value),
         );
     };
+    validate_param_encoding(options_bits);
     EcdhCurve::from_keygen_name(&name).unwrap_or_else(|| throw_invalid_curve())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{EcdhCurve, PointFormat};
+
+    const CURVES: [EcdhCurve; 4] = [
+        EcdhCurve::P256,
+        EcdhCurve::P384,
+        EcdhCurve::P521,
+        EcdhCurve::K256,
+    ];
 
     #[test]
     fn names_follow_openssl_spelling() {
@@ -199,14 +214,19 @@ mod tests {
             Some(EcdhCurve::P256)
         );
         assert_eq!(EcdhCurve::from_keygen_name("P-521"), Some(EcdhCurve::P521));
-        for name in ["p-521", "secp256r1", "secp256k1", "no-such-curve", ""] {
+        assert_eq!(
+            EcdhCurve::from_keygen_name("SECP256K1"),
+            Some(EcdhCurve::K256)
+        );
+        assert_eq!(EcdhCurve::from_ecdh_name("SECP256K1"), None);
+        for name in ["p-521", "secp256r1", "P-256K", "no-such-curve", ""] {
             assert_eq!(EcdhCurve::from_keygen_name(name), None, "{name}");
         }
     }
 
     #[test]
     fn a_scalar_is_an_integer_of_any_length() {
-        for curve in [EcdhCurve::P256, EcdhCurve::P384, EcdhCurve::P521] {
+        for curve in CURVES {
             let mut one = vec![0; curve.width()];
             *one.last_mut().unwrap() = 1;
             assert_eq!(*curve.checked_scalar(&[1]).unwrap(), one);
@@ -225,7 +245,7 @@ mod tests {
 
     #[test]
     fn every_point_encoding_is_read() {
-        for curve in [EcdhCurve::P256, EcdhCurve::P384, EcdhCurve::P521] {
+        for curve in CURVES {
             let point = curve.public_point(&curve.generate_scalar()).unwrap();
             for format in [
                 PointFormat::Compressed,
@@ -244,7 +264,7 @@ mod tests {
 
     #[test]
     fn every_curve_agrees_on_a_shared_secret() {
-        for curve in [EcdhCurve::P256, EcdhCurve::P384, EcdhCurve::P521] {
+        for curve in CURVES {
             let a = curve.generate_scalar();
             let b = curve.generate_scalar();
             assert_eq!(a.len(), curve.width());

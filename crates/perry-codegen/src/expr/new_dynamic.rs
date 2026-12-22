@@ -10,7 +10,7 @@ use perry_hir::Expr;
 
 use crate::lower_call::lower_new;
 use crate::lower_conditional::lower_conditional;
-use crate::nanbox::{double_literal, POINTER_MASK_I64};
+use crate::nanbox::POINTER_MASK_I64;
 use crate::native_value::MaterializationReason;
 use crate::types::{DOUBLE, I64, PTR};
 
@@ -406,39 +406,11 @@ fn lower_construct(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 if matches!(property.as_str(), "DiffieHellman" | "DiffieHellmanGroup") {
                     if let Expr::NativeModuleRef(mod_name) = object.as_ref() {
                         if mod_name == "crypto" {
-                            if property == "DiffieHellmanGroup" {
-                                let group = if let Some(arg) = args.first() {
-                                    lower_expr(ctx, arg)?
-                                } else {
-                                    double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))
-                                };
-                                return Ok(ctx.block().call(
-                                    DOUBLE,
-                                    "js_crypto_get_diffie_hellman",
-                                    &[(DOUBLE, &group)],
-                                ));
-                            }
-
-                            let first = if let Some(arg) = args.first() {
-                                lower_expr(ctx, arg)?
-                            } else {
-                                double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))
-                            };
-                            let second = if let Some(arg) = args.get(1) {
-                                lower_expr(ctx, arg)?
-                            } else {
-                                double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))
-                            };
-                            let third = if let Some(arg) = args.get(2) {
-                                lower_expr(ctx, arg)?
-                            } else {
-                                double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED))
-                            };
-                            return Ok(ctx.block().call(
-                                DOUBLE,
-                                "js_crypto_create_diffie_hellman",
-                                &[(DOUBLE, &first), (DOUBLE, &second), (DOUBLE, &third)],
-                            ));
+                            return super::calls::arm_crypto_diffie_hellman_ctor(
+                                ctx,
+                                callee.as_ref(),
+                                args,
+                            );
                         }
                     }
                 }

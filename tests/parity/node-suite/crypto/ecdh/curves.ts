@@ -1,8 +1,8 @@
-// createECDH covers the NIST curves Perry generates keys on, and throws for a
+// createECDH covers the curves Perry generates keys on, and throws for a
 // name Node rejects instead of returning undefined (#17011).
 import * as crypto from "node:crypto";
 
-for (const curve of ["prime256v1", "secp384r1", "secp521r1"]) {
+for (const curve of ["prime256v1", "secp384r1", "secp521r1", "secp256k1"]) {
   const alice = crypto.createECDH(curve);
   const bob = crypto.createECDH(curve);
   const alicePublic = alice.generateKeys();
@@ -27,7 +27,7 @@ const attempt = (label: string, run: () => unknown) => {
 };
 
 // Private key 2 exports as one byte, and that export restores it.
-for (const [curve, width] of [["prime256v1", 32], ["secp384r1", 48], ["secp521r1", 66]] as const) {
+for (const [curve, width] of [["prime256v1", 32], ["secp384r1", 48], ["secp521r1", 66], ["secp256k1", 32]] as const) {
   const key: any = crypto.createECDH(curve);
   attempt("no public key", () => key.getPublicKey());
   attempt("no private key", () => key.getPrivateKey());
@@ -55,7 +55,7 @@ for (const [curve, width] of [["prime256v1", 32], ["secp384r1", 48], ["secp521r1
 
 // Called directly, and as a value.
 const { createECDH } = crypto;
-for (const curve of ["no-such-curve", "", "PRIME256V1", "P-256", "secp256r1", undefined, 5] as any[]) {
+for (const curve of ["no-such-curve", "", "PRIME256V1", "P-256", "SECP256K1", "secp256r1", undefined, 5] as any[]) {
   attempt(`direct ${curve}`, () => typeof crypto.createECDH(curve));
   attempt(`value ${curve}`, () => typeof createECDH(curve));
   attempt(`convertKey ${curve}`, () => crypto.ECDH.convertKey(Buffer.from([4, 1]), curve));

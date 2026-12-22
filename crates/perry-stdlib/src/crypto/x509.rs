@@ -1202,23 +1202,6 @@ pub(super) fn x509_basic_constraints_ca(cert: &x509_cert::Certificate) -> bool {
     false
 }
 
-pub(super) const DH_DEFAULT_PRIME_HEX: &str = concat!(
-    "FFFFFFFFFFFFFFFFC90FDAA22168C234C4C6628B80DC1CD1",
-    "29024E088A67CC74020BBEA63B139B22514A08798E3404DD",
-    "EF9519B3CD3A431B302B0A6DF25F14374FE1356D6D51C245",
-    "E485B576625E7EC6F44C42E9A637ED6B0BFF5CB6F406B7ED",
-    "EE386BFB5A899FA5AE9F24117C4B1FE649286651ECE65381",
-    "FFFFFFFFFFFFFFFF"
-);
-
-pub(super) fn dh_default_prime() -> Vec<u8> {
-    perry_hex::decode(DH_DEFAULT_PRIME_HEX).unwrap_or_else(|_| vec![0xff; 128])
-}
-
-pub(super) fn dh_default_generator() -> Vec<u8> {
-    vec![2]
-}
-
 pub(super) fn bigint_to_padded_bytes(n: &RsaBigUint, len: usize) -> Vec<u8> {
     let mut bytes = n.to_bytes_be();
     if bytes.len() > len {
@@ -1342,40 +1325,4 @@ pub(super) unsafe fn decode_hash_update_value(value: f64, encoding: &str) -> Vec
             .unwrap_or_default();
     }
     bytes
-}
-
-pub(super) unsafe fn decode_dh_prime_value(value: f64, encoding: &str) -> Vec<u8> {
-    if value.is_finite() {
-        return dh_default_prime();
-    }
-    let decoded = decode_crypto_value(value, encoding);
-    if decoded.is_empty() {
-        dh_default_prime()
-    } else {
-        decoded
-    }
-}
-
-pub(super) unsafe fn decode_dh_generator_value(value: Option<f64>, encoding: &str) -> Vec<u8> {
-    let Some(value) = value else {
-        return dh_default_generator();
-    };
-    if value.is_finite() {
-        let n = value as u64;
-        if n == 0 {
-            return dh_default_generator();
-        }
-        let bytes = RsaBigUint::from(n).to_bytes_be();
-        return if bytes.is_empty() {
-            dh_default_generator()
-        } else {
-            bytes
-        };
-    }
-    let decoded = decode_crypto_value(value, encoding);
-    if decoded.is_empty() {
-        dh_default_generator()
-    } else {
-        decoded
-    }
 }
