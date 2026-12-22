@@ -1,5 +1,6 @@
 //! Preserve rejection while attaching a precise Node certificate cause.
 
+use super::trust::Defect;
 use std::sync::Arc;
 use x509_cert::certificate::TbsCertificate;
 use x509_cert::der::{asn1::AnyRef, oid::AssociatedOid, Decode, Encode};
@@ -51,6 +52,16 @@ pub(crate) fn node_cause_code(error: &rustls::Error) -> Option<&'static str> {
         {
             Some("DEPTH_ZERO_SELF_SIGNED_CERT")
         }
+        _ => chain_defect(error).map(Defect::code),
+    }
+}
+
+/// OpenSSL's cause for a chain that webpki accepts and Node does not.
+pub(crate) fn chain_defect(error: &rustls::Error) -> Option<Defect> {
+    match error {
+        rustls::Error::InvalidCertificate(rustls::CertificateError::Other(other)) => {
+            other.0.downcast_ref::<Defect>().copied()
+        }
         _ => None,
     }
 }
@@ -97,7 +108,10 @@ pub(super) fn unknown_issuer_code(chain: &[Vec<u8>]) -> &'static str {
 /// OpenSSL's `X509_check_issued`: the issuer's name, then the authority key
 /// identifier, which tells apart two issuers with one name. An identifier
 /// either certificate lacks does not count against the pair.
-fn names_as_issuer(certificate: &x509_cert::Certificate, issuer: &x509_cert::Certificate) -> bool {
+pub(super) fn names_as_issuer(
+    certificate: &x509_cert::Certificate,
+    issuer: &x509_cert::Certificate,
+) -> bool {
     let (tbs, issuer) = (certificate.tbs_certificate(), issuer.tbs_certificate());
     if tbs.issuer() != issuer.subject() {
         return false;
@@ -118,7 +132,7 @@ fn names_as_issuer(certificate: &x509_cert::Certificate, issuer: &x509_cert::Cer
             .is_none_or(|serial| serial == *issuer.serial_number())
 }
 
-fn extension<T: AssociatedOid + for<'a> Decode<'a>>(tbs: &TbsCertificate) -> Option<T> {
+pub(super) fn extension<T: AssociatedOid + for<'a> Decode<'a>>(tbs: &TbsCertificate) -> Option<T> {
     let extension = tbs
         .extensions()?
         .iter()
@@ -131,6 +145,9 @@ fn extension<T: AssociatedOid + for<'a> Decode<'a>>(tbs: &TbsCertificate) -> Opt
 /// constraint or a critical extension. `None` when the issuer is the cause.
 pub(super) fn chain_cause_code(error: &rustls::Error) -> Option<&'static str> {
     use rustls::CertificateError as Cause;
+    if let Some(defect) = chain_defect(error) {
+        return Some(defect.code());
+    }
     let rustls::Error::InvalidCertificate(cause) = error else {
         return None;
     };

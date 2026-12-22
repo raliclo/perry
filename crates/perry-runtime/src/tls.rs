@@ -1459,6 +1459,7 @@ pub extern "C" fn js_tls_secure_context_new(options: f64) -> f64 {
         "minVersion",
         "maxVersion",
         "ALPNProtocols",
+        "allowPartialTrustChain",
     ] {
         let Some(options_obj) = object_ptr(options.get_nanbox_f64()) else {
             break;

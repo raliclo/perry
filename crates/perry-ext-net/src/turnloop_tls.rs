@@ -524,7 +524,7 @@ pub fn node_message(error: &rustls::Error) -> String {
             expected,
             presented,
         }) => altname_reason(expected, presented),
-        _ => None,
+        _ => crate::tls::chain_defect(error).map(|defect| defect.to_string()),
     };
     let text = text.unwrap_or_else(|| error.to_string());
     format!("{}: {text}", node_code(error))

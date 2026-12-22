@@ -19,6 +19,7 @@ pub(crate) struct TlsClientConfigData {
     alpn_protocols: Vec<Vec<u8>>,
     version_mask: i32,
     custom_identity: bool,
+    allow_partial_trust_chain: bool,
     /// With `rejectUnauthorized: false`, the verifier a rejecting client would
     /// run. It decides `socket.authorized` once the handshake is done.
     audit: Option<Arc<dyn ServerCertVerifier>>,
@@ -176,6 +177,7 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
             .unwrap_or_default();
         unsafe extern "C" {
             fn js_tls_effective_version_mask(options: f64) -> i32;
+            fn js_is_truthy(value: f64) -> i32;
         }
         TlsClientConfigData {
             ca,
@@ -188,6 +190,12 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
                     let js = JsValue::from_bits(value.to_bits());
                     !js.is_undefined() && !js.is_null()
                 }),
+            allow_partial_trust_chain: option_value(
+                options,
+                secure_context,
+                "allowPartialTrustChain",
+            )
+            .is_some_and(|value| js_is_truthy(value) != 0),
             audit: None,
         }
     }
@@ -256,39 +264,11 @@ fn preflight_error(code: i32) -> &'static str {
     }
 }
 
-fn add_pem_roots(store: &mut rustls::RootCertStore, materials: &[Vec<u8>]) {
-    for material in materials {
-        let mut cursor = std::io::Cursor::new(material);
-        for cert in rustls_pemfile::certs(&mut cursor).flatten() {
-            let _ = store.add(cert);
-        }
-    }
-}
-
-fn configured_ca_certificates(data: Option<&TlsClientConfigData>) -> Vec<Vec<u8>> {
-    data.and_then(|data| data.ca.as_ref())
-        .into_iter()
-        .flatten()
-        .flat_map(|material| {
-            let mut cursor = std::io::Cursor::new(material);
-            rustls_pemfile::certs(&mut cursor)
-                .flatten()
-                .map(|cert| cert.as_ref().to_vec())
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-/// Node accepts an explicitly trusted self-signed certificate as a server
-/// leaf even when its BasicConstraints extension also marks it as a CA.
-/// rustls-webpki rejects that narrow shape as `CaUsedAsEndEntity`. Delegate
-/// every normal check to rustls and recover only when the presented leaf is
-/// byte-for-byte one of the configured CA certificates, retaining hostname
-/// validation and rustls's TLS handshake-signature checks.
+/// The verifier of a rejecting client: OpenSSL's view of the trusted
+/// certificates, then the server's name unless a callback decides it.
 #[derive(Debug)]
 struct NodeConfiguredCaVerifier {
-    roots: Arc<rustls::RootCertStore>,
-    configured: Vec<Vec<u8>>,
+    trusted: Arc<TrustedCertificates>,
     custom_identity: bool,
 }
 
@@ -300,6 +280,9 @@ mod certificate_cause;
 pub(crate) use certificate_cause::node_cause_code;
 mod permissive;
 pub use permissive::AcceptAnyChain;
+mod trust;
+pub(crate) use certificate_cause::chain_defect;
+pub use trust::TrustedCertificates;
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
     rustls::crypto::ring::default_provider().signature_verification_algorithms
@@ -328,22 +311,9 @@ impl ServerCertVerifier for NodeConfiguredCaVerifier {
         now: rustls::pki_types::UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
         let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
-        if let Err(error) = rustls::client::verify_server_cert_signed_by_trust_anchor(
-            &parsed,
-            &self.roots,
-            intermediates,
-            now,
-            signature_algorithms().all,
-        ) {
-            let configured_leaf = is_ca_used_as_end_entity(&error)
-                && self
-                    .configured
-                    .iter()
-                    .any(|cert| cert.as_slice() == end_entity.as_ref());
-            if !configured_leaf {
-                return Err(certificate_cause::classify(error, end_entity.as_ref()));
-            }
-        }
+        self.trusted
+            .verify_chain(end_entity, intermediates, now)
+            .map_err(|error| certificate_cause::classify(error, end_entity.as_ref()))?;
         if !self.custom_identity {
             rustls::client::verify_server_name(&parsed, server_name)?;
         }
@@ -411,53 +381,63 @@ impl TlsClientConfigData {
 
 /// The verifier a rejecting client with these options runs.
 fn node_verifier(
-    root_store: Arc<rustls::RootCertStore>,
+    trusted: Arc<TrustedCertificates>,
     data: Option<&TlsClientConfigData>,
 ) -> NodeConfiguredCaVerifier {
     NodeConfiguredCaVerifier {
-        roots: root_store,
-        configured: configured_ca_certificates(data),
+        trusted,
         custom_identity: data.is_some_and(|data| data.custom_identity),
     }
 }
 
-/// The roots a client trusts: its `ca` option when given, else the system's.
-fn client_root_store(data: Option<&TlsClientConfigData>) -> Arc<rustls::RootCertStore> {
+/// What a client trusts: its `ca` option when given, else the system's store.
+fn client_root_store(data: Option<&TlsClientConfigData>) -> Arc<TrustedCertificates> {
+    let partial_chain = data.is_some_and(|data| data.allow_partial_trust_chain);
     let Some(ca) = data.and_then(|data| data.ca.as_ref()) else {
-        return system_root_store();
+        return system_root_store(partial_chain);
     };
-    let mut root_store = rustls::RootCertStore::empty();
-    add_pem_roots(&mut root_store, ca);
-    Arc::new(root_store)
+    let mut trusted = TrustedCertificates::new(rustls::RootCertStore::empty(), partial_chain);
+    for material in ca {
+        trusted.add_pem(material);
+    }
+    Arc::new(trusted)
 }
 
-/// The system's roots, read once per process as Node does: macOS takes about
-/// 90 ms, on the event loop, and every connection without a `ca` needs them.
-fn system_root_store() -> Arc<rustls::RootCertStore> {
-    static ROOTS: std::sync::OnceLock<Arc<rustls::RootCertStore>> = std::sync::OnceLock::new();
-    if let Some(roots) = ROOTS.get() {
-        return roots.clone();
+/// The system's store, read once per process as Node does: macOS takes about
+/// 90 ms, on the event loop, and every connection without a `ca` needs it.
+fn system_root_store(partial_chain: bool) -> Arc<TrustedCertificates> {
+    static TRUSTED: [std::sync::OnceLock<Arc<TrustedCertificates>>; 2] =
+        [const { std::sync::OnceLock::new() }; 2];
+    let store = &TRUSTED[usize::from(partial_chain)];
+    if let Some(trusted) = store.get() {
+        return trusted.clone();
     }
-    let mut root_store = rustls::RootCertStore::empty();
     #[cfg(not(target_os = "wasi"))]
-    for cert in rustls_native_certs::load_native_certs().certs {
-        let _ = root_store.add(cert);
-    }
+    let trusted = {
+        let mut trusted = TrustedCertificates::new(rustls::RootCertStore::empty(), partial_chain);
+        for cert in rustls_native_certs::load_native_certs().certs {
+            let _ = trusted.add(cert);
+        }
+        trusted
+    };
     #[cfg(target_os = "wasi")]
-    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let root_store = Arc::new(root_store);
+    let trusted = TrustedCertificates::new(
+        rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned()),
+        partial_chain,
+    );
+    let trusted = Arc::new(trusted);
     // A failed read stays out, so the next connection tries again.
-    if !root_store.is_empty() {
-        let _ = ROOTS.set(root_store.clone());
+    if !trusted.is_empty() {
+        let _ = store.set(trusted.clone());
     }
-    root_store
+    trusted
 }
 
 fn finish_verified_client_config(
-    root_store: Arc<rustls::RootCertStore>,
+    trusted: Arc<TrustedCertificates>,
     data: Option<&TlsClientConfigData>,
 ) -> Result<Arc<rustls::ClientConfig>, String> {
-    client_config_with(Arc::new(node_verifier(root_store, data)), data)
+    client_config_with(Arc::new(node_verifier(trusted, data)), data)
 }
 
 fn client_config_with(

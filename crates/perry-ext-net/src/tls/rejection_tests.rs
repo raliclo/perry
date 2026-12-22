@@ -14,16 +14,17 @@ fn self_signed_leaf() -> Vec<u8> {
     cert.as_ref().to_vec()
 }
 
-fn verifier(
-    root: &[u8],
-    configured: Vec<Vec<u8>>,
-    custom_identity: bool,
-) -> NodeConfiguredCaVerifier {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(CertificateDer::from(root.to_vec())).unwrap();
+fn trusting(certificates: Vec<Vec<u8>>) -> Arc<TrustedCertificates> {
+    let mut trusted = TrustedCertificates::new(rustls::RootCertStore::empty(), false);
+    for certificate in certificates {
+        trusted.add(CertificateDer::from(certificate)).unwrap();
+    }
+    Arc::new(trusted)
+}
+
+fn verifier(root: &[u8], custom_identity: bool) -> NodeConfiguredCaVerifier {
     NodeConfiguredCaVerifier {
-        roots: Arc::new(roots),
-        configured,
+        trusted: trusting(vec![root.to_vec()]),
         custom_identity,
     }
 }
@@ -47,12 +48,7 @@ fn untrusted_self_signed_leaf_keeps_rejection_and_cause() {
     let _serial = crate::test_serial();
     let leaf = self_signed_leaf();
     for custom_identity in [false, true] {
-        let error = verify(
-            &verifier(ISSUER, Vec::new(), custom_identity),
-            &leaf,
-            "localhost",
-        )
-        .unwrap_err();
+        let error = verify(&verifier(ISSUER, custom_identity), &leaf, "localhost").unwrap_err();
         assert_eq!(
             crate::turnloop_tls::node_code(&error),
             "DEPTH_ZERO_SELF_SIGNED_CERT"
@@ -70,12 +66,7 @@ fn issued_ca_and_invalid_self_signature_are_not_self_signed() {
     *altered.last_mut().unwrap() ^= 1;
     for leaf in [ISSUED_LEAF, altered.as_slice()] {
         for custom_identity in [false, true] {
-            let error = verify(
-                &verifier(ISSUER, Vec::new(), custom_identity),
-                leaf,
-                "localhost",
-            )
-            .unwrap_err();
+            let error = verify(&verifier(ISSUER, custom_identity), leaf, "localhost").unwrap_err();
             assert_ne!(
                 crate::turnloop_tls::node_code(&error),
                 "DEPTH_ZERO_SELF_SIGNED_CERT"
@@ -89,10 +80,10 @@ fn configured_ca_and_hostname_validation_remain_unchanged() {
     let _serial = crate::test_serial();
     let leaf = self_signed_leaf();
     for custom_identity in [false, true] {
-        let trusted = verifier(&leaf, vec![leaf.clone()], custom_identity);
+        let trusted = verifier(&leaf, custom_identity);
         assert!(verify(&trusted, &leaf, "localhost").is_ok());
     }
-    let trusted = verifier(&leaf, vec![leaf.clone()], false);
+    let trusted = verifier(&leaf, false);
     let error = verify(&trusted, &leaf, "wrong.example").unwrap_err();
     assert_eq!(
         crate::turnloop_tls::node_code(&error),
@@ -149,11 +140,8 @@ fn run_handshake(
 
 fn factory(root: &[u8], data: Option<&TlsClientConfigData>) -> Arc<rustls::ClientConfig> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let mut roots = rustls::RootCertStore::empty();
-    if !root.is_empty() {
-        roots.add(CertificateDer::from(root.to_vec())).unwrap();
-    }
-    finish_verified_client_config(Arc::new(roots), data).unwrap()
+    let root = (!root.is_empty()).then(|| root.to_vec());
+    finish_verified_client_config(trusting(root.into_iter().collect()), data).unwrap()
 }
 
 #[test]
@@ -281,14 +269,6 @@ fn fixture_chain(names: &[&str]) -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn roots_of(names: &[&str]) -> rustls::RootCertStore {
-    let mut roots = rustls::RootCertStore::empty();
-    for der in fixture_chain(names) {
-        roots.add(CertificateDer::from(der)).unwrap();
-    }
-    roots
-}
-
 fn verdict(
     trusted: &[&str],
     chain: &[Vec<u8>],
@@ -296,8 +276,7 @@ fn verdict(
     custom_identity: bool,
 ) -> Result<(), &'static str> {
     let verifier = NodeConfiguredCaVerifier {
-        roots: Arc::new(roots_of(trusted)),
-        configured: fixture_chain(trusted),
+        trusted: trusting(fixture_chain(trusted)),
         custom_identity,
     };
     permissive::verdict(
