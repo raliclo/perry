@@ -1300,3 +1300,7 @@ pub extern "C" fn js_buffer_concat_with_length(
     super::validate::validate_concat_length(total_length);
     js_buffer_concat_impl(arr_ptr, normalize_buffer_concat_total_length(total_length))
 }
+
+#[cfg(test)]
+#[path = "from_tests.rs"]
+mod tests;
