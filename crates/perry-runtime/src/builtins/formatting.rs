@@ -1071,6 +1071,20 @@ unsafe fn run_inspect_custom_hook(
     object: f64,
     depth: usize,
 ) -> String {
+    // URLSearchParams' own method lays its entries out by the `breakLength` of
+    // its options, which this call leaves out: the renderer it shares does it.
+    if matches!(hook, InspectCustomHook::Own(closure)
+        if crate::url_hooks::is_search_params_inspect(closure))
+    {
+        if depth > inspect_settings().depth {
+            return "[Object]".to_string();
+        }
+        let body = plain_object_ptr(object)
+            .and_then(|obj| url_search_params::format_url_search_params(obj, depth));
+        if let Some(body) = body {
+            return body;
+        }
+    }
     let _guard = InspectSettingsGuard::new(InspectSettings {
         custom_inspect: false,
         ..inspect_settings()

@@ -206,6 +206,24 @@ mod tests {
         );
     }
 
+    /// The prototype carries `[util.inspect.custom]`; `inspect` still lays the
+    /// entries out by the default `breakLength`.
+    #[test]
+    fn inspecting_params_breaks_past_break_length() {
+        let _gc = crate::gc::GcSuppressScope::new();
+        assert!(crate::value::JSValue::from_bits(
+            crate::object::builtin_prototype_value("URLSearchParams").to_bits()
+        )
+        .is_pointer());
+        let text = b"key0=value0&key1=value1&key2=value2&key3=value3&key4=value4";
+        let text = crate::string::js_string_from_bytes(text.as_ptr(), text.len() as u32);
+        let params = crate::url::search_params::js_url_search_params_new_any(
+            crate::value::js_nanbox_string(text as i64),
+        );
+        let shown = super::super::format_jsvalue(crate::value::js_nanbox_pointer(params as i64), 0);
+        assert_eq!(shown.lines().count(), 6, "{shown}");
+    }
+
     #[test]
     fn values_follow_inspect_quoting() {
         assert_eq!(

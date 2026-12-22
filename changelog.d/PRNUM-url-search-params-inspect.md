@@ -1,0 +1,1 @@
+- `util.inspect` and `console.log` of a long `URLSearchParams` break its entries over several lines again, as Node does.

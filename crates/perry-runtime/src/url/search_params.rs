@@ -1350,6 +1350,10 @@ pub(crate) extern "C" fn usp_proto_inspect_custom(
     string(&text)
 }
 
+pub(crate) fn is_usp_proto_inspect_custom(closure: *const crate::closure::ClosureHeader) -> bool {
+    crate::closure::get_valid_func_ptr(closure) == usp_proto_inspect_custom as *const u8
+}
+
 /// Fused dynamic method call (`sp.append(...)` through `js_native_call_method`
 /// on a type-erased receiver): dispatch the covered URLSearchParams surface to
 /// the natives. Returns `None` for uncovered names so the generic dispatch

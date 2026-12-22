@@ -473,6 +473,16 @@ pub fn try_read_as_search_params(params: *mut ObjectHeader) -> Option<Vec<(Strin
         .map_or_else(|| None, |f| f(params))
 }
 
+static IS_SEARCH_PARAMS_INSPECT: Hook<fn(*const crate::closure::ClosureHeader) -> bool> =
+    Hook::empty();
+/// `closure` is `URLSearchParams.prototype[util.inspect.custom]`.
+#[inline]
+pub(crate) fn is_search_params_inspect(closure: *const crate::closure::ClosureHeader) -> bool {
+    IS_SEARCH_PARAMS_INSPECT
+        .get()
+        .is_some_and(|test| test(closure))
+}
+
 static TRY_URL_SEARCH_PARAMS_DYNAMIC_DISPATCH: Hook<
     fn(f64, &str, *const f64, usize) -> Option<f64>,
 > = Hook::empty();
@@ -543,6 +553,7 @@ pub(crate) fn install_values() {
     JS_URL_TO_HTTP_OPTIONS.set(crate::url::node_compat::js_url_to_http_options);
     SHAPE_IS_URL_SEARCH_PARAMS.set(crate::url::search_params::shape_is_url_search_params);
     TRY_READ_AS_SEARCH_PARAMS.set(crate::url::search_params::try_read_as_search_params);
+    IS_SEARCH_PARAMS_INSPECT.set(crate::url::search_params::is_usp_proto_inspect_custom);
     TRY_URL_SEARCH_PARAMS_DYNAMIC_DISPATCH
         .set(crate::url::search_params::try_url_search_params_dynamic_dispatch);
     URL_SEARCH_PARAMS_BACKING_OF.set(crate::url::search_params::url_search_params_backing_of);
