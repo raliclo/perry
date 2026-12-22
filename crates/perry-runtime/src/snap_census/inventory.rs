@@ -39,10 +39,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering::Relaxed};
 
+// ELF linker-defined section bounds. The executable's own bounds come from
+// `snap_image::executable_bounds`: a crate declares a weak symbol once.
 unsafe extern "C" {
-    static __data_start: u8;
-    static _end: u8;
-    static __executable_start: u8;
     static __start_perry_strings: u8;
     static __stop_perry_strings: u8;
     static __start_perry_layouts: u8;
@@ -124,8 +123,7 @@ pub(super) fn start(anchor: (usize, usize), tls_block: (usize, usize), program_t
         TRANS.lock().unwrap_or_else(|e| e.into_inner()).owner = Some(std::thread::current().id());
         LIVE_ON.store(true, Relaxed);
     }
-    let lo = std::ptr::addr_of!(__data_start) as usize;
-    let hi = std::ptr::addr_of!(_end) as usize;
+    let (_, lo, hi) = crate::snap_image::executable_bounds();
     let own = std::ptr::addr_of!(BASELINE) as usize;
     let b = Box::new(Baseline {
         before,
@@ -307,7 +305,10 @@ pub(super) fn at_init(id: u32, out: &str, holds: bool, birth: &dyn Fn(usize) -> 
                 sect(&__start_perry_atoms, &__stop_perry_atoms),
             ],
             tls: (b.tls.0, b.tls.0 + b.tls.1.len()),
-            exe: sect(&__executable_start, &_end),
+            exe: {
+                let (start, _, end) = crate::snap_image::executable_bounds();
+                (start, end)
+            },
         }
     };
     if LIVE_ON.load(Relaxed) {

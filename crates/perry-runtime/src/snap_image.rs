@@ -21,11 +21,16 @@ use std::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 
 // ELF linker-defined symbols. Off Linux no image is captured (`begin` and
 // `cut` are Linux x86_64 only), so `build` sees empty ranges there.
+// The executable's bounds are weak: a runtime linked as a shared object has no
+// such symbols, and a strong reference makes every dlopen of it fail.
 #[cfg(target_os = "linux")]
 unsafe extern "C" {
-    static __data_start: u8;
-    static _end: u8;
-    static __executable_start: u8;
+    #[linkage = "extern_weak"]
+    static __data_start: *const u8;
+    #[linkage = "extern_weak"]
+    static _end: *const u8;
+    #[linkage = "extern_weak"]
+    static __executable_start: *const u8;
     static __start_perry_strings: u8;
     static __stop_perry_strings: u8;
     static __start_perry_layouts: u8;
@@ -95,6 +100,21 @@ fn executable_tls_size() -> (usize, usize) {
     size
 }
 
+/// The executable's `__executable_start`, `__data_start` and `_end`, each 0
+/// when the runtime is not linked into the executable. The census reads them
+/// here: two `extern_weak` declarations of one symbol in a crate collide.
+#[cfg(target_os = "linux")]
+pub(crate) fn executable_bounds() -> (usize, usize, usize) {
+    // SAFETY: an extern_weak static reads as the symbol's address, or null.
+    unsafe {
+        (
+            __executable_start as usize,
+            __data_start as usize,
+            _end as usize,
+        )
+    }
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
 #[unsafe(no_mangle)]
 pub extern "C" fn js_snap_image_begin(
@@ -108,8 +128,9 @@ pub extern "C" fn js_snap_image_begin(
     unsafe { libc::syscall(libc::SYS_arch_prctl, 0x1003, &mut fs as *mut usize) };
     let (memsz, align) = executable_tls_size();
     let (tls_lo, tls_len) = tls_window(fs, memsz, align);
-    let lo = std::ptr::addr_of!(__data_start) as usize;
-    let hi = std::ptr::addr_of!(_end) as usize;
+    // SAFETY: an extern_weak static reads as the symbol's address, or null.
+    let lo = unsafe { __data_start } as usize;
+    let hi = unsafe { _end } as usize;
     let pre_data = vec![0u8; hi - lo];
     let pre_tls = vec![0u8; tls_len];
     let b = Box::new(Baseline {
@@ -399,7 +420,7 @@ pub(crate) fn build_from(
             #[cfg(not(target_os = "linux"))]
             sections: [(0, 0); 3],
             #[cfg(target_os = "linux")]
-            exe: sect(&__executable_start, &_end),
+            exe: (__executable_start as usize, _end as usize),
             #[cfg(not(target_os = "linux"))]
             exe: (0, 0),
             tls: base.map_or((0, 0), |b| (b.tls.0, b.tls.0 + b.tls.1.len())),
