@@ -29,7 +29,7 @@ pub unsafe extern "C" fn js_crypto_create_secret_key(
     let byte_view = perry_runtime::buffer::is_registered_buffer(key_ptr as usize)
         || perry_runtime::typedarray_hook_slots::lookup_typed_array_kind(key_ptr as usize)
             .is_some();
-    let bytes = if byte_view {
+    let bytes = if byte_view || key_ptr < 0x1000 {
         bytes_from_ptr(key_ptr)
     } else if encoding_ptr >= 0x1000 {
         // The `encoding` arg is passed as a raw StringHeader pointer (i64),

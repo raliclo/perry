@@ -54,6 +54,9 @@ pub(super) use crate::common::bytes_from_header as string_from_header;
 /// Copy a byte value through the scoped API, or read a crypto string argument.
 pub(super) unsafe fn bytes_from_ptr(ptr: i64) -> Vec<u8> {
     let addr = ptr as usize;
+    if addr < 0x1000 {
+        return Vec::new();
+    }
     if perry_runtime::buffer::is_registered_buffer(addr)
         || perry_runtime::typedarray_hook_slots::lookup_typed_array_kind(addr).is_some()
     {
@@ -80,9 +83,6 @@ pub(super) unsafe fn bytes_from_ptr(ptr: i64) -> Vec<u8> {
 
 /// The stored bytes of the string at `ptr`, for a caller that decodes them.
 pub(super) unsafe fn stored_text_from_ptr(ptr: i64) -> Vec<u8> {
-    if (ptr as usize) < 0x1000 {
-        return Vec::new();
-    }
     let hdr = ptr as *const StringHeader;
     let len = (*hdr).byte_len as usize;
     let data = (hdr as *const u8).add(std::mem::size_of::<StringHeader>());
