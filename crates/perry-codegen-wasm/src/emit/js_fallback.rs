@@ -41,11 +41,14 @@ impl WasmModuleEmitter {
             self.emit_js_stmt(&mut body, stmt, &mut local_names, 2);
         }
 
+        // Its f64 locals hide handle ids from the handle collector, which waits for
+        // every running body to end (#16588).
         format!(
             "  __async_{name}: ({params}) => {{\n\
-             \x20   const __p = (async () => {{\n\
+             \x20   __asyncBodiesRunning++;\n\
+             \x20   const __p = (async () => {{ try {{\n\
              {body}\
-             \x20   }})();\n\
+             \x20   }} finally {{ __asyncBodyEnded(); }} }})();\n\
              \x20   return nanboxPointer(allocHandle(__p));\n\
              \x20 }},",
             name = func.name,

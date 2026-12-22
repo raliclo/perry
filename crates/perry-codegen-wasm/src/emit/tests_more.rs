@@ -1744,3 +1744,6 @@ mod bigint;
 
 #[path = "json_module_tests.rs"]
 mod json_module;
+
+#[path = "handle_gc_tests.rs"]
+mod handle_gc;
