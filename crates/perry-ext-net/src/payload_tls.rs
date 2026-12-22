@@ -177,13 +177,13 @@ pub(crate) fn install_client(
     verify: bool,
     config: crate::TlsClientConfigData,
 ) -> Result<(), String> {
+    let config = config.with_audit();
     let client_config = crate::tls::build_client_config(verify, Some(&config))?;
     if let Some(host) = &config.host_without_sni {
         p::record_set(socket::state(owner), "identityHost", events::string(host));
     }
     let verified = config.host_without_sni.as_ref().unwrap_or(&servername);
     let server_name = crate::turnloop_tls::server_name(verified)?;
-    let config = if verify { config } else { config.with_audit() };
     install_client_config(
         owner,
         client_config,
@@ -717,6 +717,11 @@ fn publish(owner: f64, facts: &crate::tls::HandshakeFacts) {
         state.get(),
         "peerCertificateDer",
         f64::from_bits(JsValue::from_object_ptr(perry_ffi::alloc_buffer(&facts.peer)).bits()),
+    );
+    p::record_set(
+        state.get(),
+        "peerIssuersDer",
+        f64::from_bits(JsValue::from_object_ptr(perry_ffi::alloc_buffer(&facts.issuers)).bits()),
     );
     p::record_set(
         state.get(),

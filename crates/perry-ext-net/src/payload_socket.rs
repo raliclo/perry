@@ -400,6 +400,7 @@ fn initialize_open_state(owner: f64, state: f64) {
         "authorizationError",
         "protocol",
         "peerCertificateDer",
+        "peerIssuersDer",
         "ownCertificateDer",
         "checkServerIdentity",
         "identityHost",

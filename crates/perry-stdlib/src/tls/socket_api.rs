@@ -58,22 +58,23 @@ pub unsafe extern "C" fn js_tls_socket_get_peer_certificate(handle: i64, _detail
     if !is_tls_socket_handle(handle) {
         return undefined();
     }
-    let certificate = perry_runtime::tls::tls_client_metadata(handle)
-        .map(|metadata| metadata.peer_certificate)
+    let (certificate, issuers) = perry_runtime::tls::tls_client_metadata(handle)
+        .map(|metadata| (metadata.peer_certificate, metadata.peer_issuers))
         .or_else(|| {
             sockets()
                 .lock()
                 .unwrap()
                 .get(&handle)
-                .map(|socket| socket.peer_certificate.clone())
+                .map(|socket| (socket.peer_certificate.clone(), Vec::new()))
         })
         .unwrap_or_default();
     if certificate.is_empty() {
         return json_value_from_str("{}");
     }
+    let detailed = perry_runtime::value::js_is_truthy(_detailed) != 0;
     perry_runtime::tls::tls_legacy_certificate_object(
         &certificate,
-        perry_runtime::value::js_is_truthy(_detailed) != 0,
+        detailed.then_some(&issuers[..]),
     )
 }
 
@@ -95,7 +96,7 @@ pub unsafe extern "C" fn js_tls_socket_get_certificate(handle: i64) -> f64 {
     if certificate.is_empty() {
         json_value_from_str("{}")
     } else {
-        perry_runtime::tls::tls_legacy_certificate_object(&certificate, false)
+        perry_runtime::tls::tls_legacy_certificate_object(&certificate, None)
     }
 }
 

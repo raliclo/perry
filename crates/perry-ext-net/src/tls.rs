@@ -22,8 +22,9 @@ pub(crate) struct TlsClientConfigData {
     allow_partial_trust_chain: bool,
     /// `servername: ""`: no SNI is sent, and this host is verified instead.
     pub(crate) host_without_sni: Option<String>,
-    /// With `rejectUnauthorized: false`, the verifier a rejecting client would
-    /// run. It decides `socket.authorized` once the handshake is done.
+    /// The verifier of a rejecting client with these options. With
+    /// `rejectUnauthorized: false` it decides `socket.authorized` once the
+    /// handshake is done; its trusted certificates complete the peer's chain.
     audit: Option<Arc<dyn PeerAudit>>,
 }
 
@@ -369,7 +370,10 @@ pub(crate) fn build_client_config(
     if !verify {
         return client_config_with(Arc::new(AcceptAnyChain), data);
     }
-    finish_verified_client_config(client_root_store(data), data)
+    match data.and_then(|data| data.audit.clone()) {
+        Some(verifier) => client_config_with(verifier, data),
+        None => finish_verified_client_config(client_root_store(data), data),
+    }
 }
 
 impl TlsClientConfigData {
@@ -377,8 +381,8 @@ impl TlsClientConfigData {
         self.audit = None;
     }
 
-    /// Keep the rejecting client's verifier for a session that will not reject,
-    /// until the handshake has read it: it can hold a root store of its own.
+    /// Keep the rejecting client's verifier until the handshake has read it: it
+    /// can hold a root store of its own.
     pub(crate) fn with_audit(mut self) -> Self {
         self.audit = Some(Arc::new(node_verifier(
             client_root_store(Some(&self)),
@@ -501,6 +505,8 @@ pub(crate) struct HandshakeFacts {
     pub(crate) cipher: Option<(String, String)>,
     pub(crate) alpn: Vec<u8>,
     pub(crate) peer: Vec<u8>,
+    /// The peer certificate's issuers up to the root, as consecutive DER.
+    pub(crate) issuers: Vec<u8>,
     pub(crate) own_certificate: Vec<u8>,
     pub(crate) authorized: bool,
     /// `socket.authorizationError` when `authorized` is false.
@@ -540,6 +546,10 @@ impl HandshakeFacts {
             authorized: verdict.is_ok(),
             authorization_error: verdict.err().unwrap_or_default(),
             peer,
+            issuers: data
+                .and_then(|data| data.audit.as_ref())
+                .map(|audit| audit.trusted().issuers_of(&chain))
+                .unwrap_or_default(),
             own_certificate: own_certificate(data),
             servername: servername.to_string(),
             resumed: session.resumed(),

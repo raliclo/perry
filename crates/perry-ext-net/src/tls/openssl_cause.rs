@@ -125,17 +125,62 @@ impl TrustedCertificates {
 
     /// A bundled root is a name and a key without a certificate.
     fn is_bundled_issuer_of(&self, certificate: &Certificate) -> bool {
-        let Ok(issuer) = certificate.tbs_certificate().issuer().to_der() else {
-            return false;
-        };
+        self.anchors_named(certificate)
+            .is_some_and(|mut named| named.any(|index| index < self.bundled))
+    }
+
+    /// The indices in `roots` of the anchors with the name of `certificate`'s
+    /// issuer.
+    fn anchors_named(&self, certificate: &Certificate) -> Option<impl Iterator<Item = usize> + '_> {
+        let issuer = certificate.tbs_certificate().issuer().to_der().ok()?;
         // webpki keeps the contents of the name's SEQUENCE.
-        let Ok(issuer) = AnyRef::from_der(&issuer) else {
-            return false;
+        let issuer = AnyRef::from_der(&issuer).ok()?.value().to_vec();
+        let roots = self.roots.roots.iter().enumerate();
+        Some(
+            roots
+                .filter(move |(_, root)| root.subject.as_ref() == issuer)
+                .map(|(index, _)| index),
+        )
+    }
+
+    /// The issuers of `chain`'s leaf up to the root, as consecutive DER: those
+    /// the peer sent, then the trusted ones, as in Node's detailed
+    /// `getPeerCertificate()`. A bundled root has no certificate to give.
+    pub(crate) fn issuers_of(&self, chain: &[Vec<u8>]) -> Vec<u8> {
+        let mut found = Vec::new();
+        let Some((leaf, offered)) = chain.split_first() else {
+            return found;
         };
-        let bundled = &self.roots.roots[..self.bundled];
-        bundled
-            .iter()
-            .any(|root| root.subject.as_ref() == issuer.value())
+        let read = |der: &[u8]| Some((Certificate::from_der(der).ok()?, der.to_vec()));
+        let Some((mut current, _)) = read(leaf) else {
+            return found;
+        };
+        let mut offered: Vec<_> = offered.iter().filter_map(|der| read(der)).collect();
+        // A cycle of trusted certificates ends at the length no chain reaches.
+        for _ in 0..16 {
+            if names_as_issuer(&current, &current) {
+                break;
+            }
+            let sent = offered
+                .iter()
+                .position(|(issuer, _)| names_as_issuer(&current, issuer))
+                .map(|index| offered.remove(index));
+            let next = sent.or_else(|| {
+                let anchors = self
+                    .anchors_named(&current)?
+                    .filter_map(|index| self.anchors.get(index.checked_sub(self.bundled)?));
+                anchors
+                    .chain(&self.issued)
+                    .filter_map(|der| read(der))
+                    .find(|(issuer, _)| names_as_issuer(&current, issuer))
+            });
+            let Some((issuer, der)) = next else {
+                break;
+            };
+            found.extend(der);
+            current = issuer;
+        }
+        found
     }
 }
 
