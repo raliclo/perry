@@ -8,7 +8,7 @@ use crate::compile_module;
 
 /// Compile `source` with the driver's family and birth-shape prepasses, so
 /// field definitions reach the family run stores.
-fn compile(source: &str, name: &str) -> String {
+pub(super) fn compile(source: &str, name: &str) -> String {
     // The parser takes a file's module/script mode from the nearest
     // package.json, and a relative name starts that search at the cwd (the
     // repository root declares "type": "module"; the crate directory does not).

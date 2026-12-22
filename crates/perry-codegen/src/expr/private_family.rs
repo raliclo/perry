@@ -5,14 +5,14 @@
 //! The layout lists each element at a fixed slot that holds the hole until
 //! the element is defined, so on a receiver whose layout word is one of the
 //! family's the element is present exactly while its slot is not the hole.
-//! The words are constants of the image's ordinal plan: a hit is one compare
-//! and one load, with no site state. A receiver on any other word (a class
+//! A hit is one compare with the class's word and one load, with no site
+//! state. A receiver on any other word (a class
 //! evaluation's copy, an object with an overflow, a replacement object a
 //! parent constructor returned) takes the runtime path, the only source of a
 //! verdict or a throw.
 
 use crate::layout_families::FamilyKey;
-use crate::types::{DOUBLE, I1, I32, I64};
+use crate::types::{DOUBLE, I1, I32, I64, I8};
 
 use super::FnCtx;
 
@@ -20,17 +20,25 @@ use super::FnCtx;
 /// and its first descendants'.
 const MAX_WORDS: usize = 4;
 
+/// A family layout word: a constant of the image's ordinal plan, or the
+/// descriptor whose `layout_id` holds it where the plan names none.
+#[derive(Clone, Debug)]
+enum Word {
+    Constant(u32),
+    Descriptor(String),
+}
+
 /// One private element of a class family: its slot and the layout words that
 /// hold it there.
 #[derive(Clone, Debug)]
 pub(crate) struct FamilyElement {
     pub(super) slot: u32,
-    words: Vec<u32>,
+    words: Vec<Word>,
 }
 
 /// The private element stored under `spelling` of the class whose runtime id
-/// is `class_id`, when its instances are born on a static family layout this
-/// image gives constant words. A descendant that is no family, or whose words
+/// is `class_id`, when its instances are born on a static family layout. A
+/// descendant that is no family, or whose words
 /// are past [`MAX_WORDS`], is not among them: its instances take the miss.
 pub(crate) fn element(ctx: &FnCtx<'_>, class_id: u32, spelling: &str) -> Option<FamilyElement> {
     if (crate::target_layout::target_is_ilp32(ctx.target_triple)
@@ -74,10 +82,15 @@ pub(crate) fn element(ctx: &FnCtx<'_>, class_id: u32, spelling: &str) -> Option<
                 continue;
             }
             let desc = crate::layout_desc::note_family_variant_desc_use(f.class_id, variant);
-            words.extend(plan.descriptor_template_word(desc.trim_start_matches('@')));
+            words.push(
+                match plan.descriptor_template_word(desc.trim_start_matches('@')) {
+                    Some(word) => Word::Constant(word),
+                    None => Word::Descriptor(desc),
+                },
+            );
         }
     }
-    (!words.is_empty()).then_some(FamilyElement { slot, words })
+    Some(FamilyElement { slot, words })
 }
 
 /// `i1`: the receiver's layout word `word` (an `i32`) is one of `el`'s.
@@ -85,7 +98,22 @@ pub(super) fn emit_word_test(ctx: &mut FnCtx<'_>, el: &FamilyElement, word: &str
     let blk = ctx.block();
     let mut hit = String::new();
     for expected in &el.words {
-        let same = blk.icmp_eq(I32, word, &(*expected as i32).to_string());
+        let same = match expected {
+            Word::Constant(expected) => blk.icmp_eq(I32, word, &(*expected as i32).to_string()),
+            Word::Descriptor(desc) => {
+                let offset = crate::layout_desc::DESC_LAYOUT_ID_OFFSET.to_string();
+                let at = blk.gep(I8, desc, &[(I64, &offset)]);
+                let expected = blk.load(I32, &at);
+                let same = blk.icmp_eq(I32, word, &expected);
+                // An unregistered descriptor holds 0 or the startup marker,
+                // neither an ordinary layout word.
+                let tag = (crate::runtime_abi::LAYOUT_TAG as i32).to_string();
+                let row = blk.sub(I32, &expected, &tag);
+                let span = crate::runtime_abi::LAYOUT_ORDINARY_END - crate::runtime_abi::LAYOUT_TAG;
+                let registered = blk.icmp_ult(I32, &row, &span.to_string());
+                blk.and(I1, &same, &registered)
+            }
+        };
         hit = if hit.is_empty() {
             same
         } else {

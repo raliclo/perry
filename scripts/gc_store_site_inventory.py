@@ -671,6 +671,8 @@ CODEGEN_BARRIERED_BINDINGS = {
     "crates/perry-codegen/src/expr/array_append.rs": ("append", 1),
     "crates/perry-codegen/src/expr/private_resume_frame.rs": ("frame_slot", 1),
     "crates/perry-codegen/src/expr/layout_read.rs": (("l2s", "l2i"), 2),
+    # A private element's definition into the hole its family layout holds.
+    "crates/perry-codegen/src/expr/private_family.rs": ("pclaim", 1),
     # Step 4b (#10884): a loop region's bare store of a pointer-capable value,
     # discharged by the same `put.pic`-stem bookkeeping the store IC emits
     # (`emit_static_store_ic_bookkeeping`), witnessed in IR by

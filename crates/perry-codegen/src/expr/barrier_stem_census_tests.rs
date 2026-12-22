@@ -118,6 +118,7 @@ pub(super) const VERIFIED_BARRIER_STEMS: &[(&str, StemKind)] = &[
     ("l2i", StemKind::ObligationsCall),
     ("l2b", StemKind::ObligationsCall),
     ("l2s", StemKind::ObligationsCall),
+    ("pclaim", StemKind::ObligationsCall),
     ("private_field_set", StemKind::PointerTestedStore),
     ("put.pic", StemKind::ObligationsCall),
     ("scope_set", StemKind::ValueAndGenerationTested),
@@ -698,7 +699,10 @@ fn check_marking_predicate(body: &str, cond: &str) -> Result<(), String> {
 /// Every other value-and-generation stem is an overwrite: numeric arm
 /// required, and no store to the slot ahead of the value gate.
 fn stem_is_init_store(stem: &str) -> bool {
-    matches!(stem, "append" | "ctor_prologue" | "l2b" | "idxset.extend")
+    matches!(
+        stem,
+        "append" | "ctor_prologue" | "l2b" | "idxset.extend" | "pclaim"
+    )
 }
 
 /// The word `value` copies: follows bitcasts, `add i64 %v, 0` and the pointer
@@ -1860,6 +1864,7 @@ fn probe_ir(stem: &str) -> String {
         "idxset.recv_global" => idxset_recv_global_ir(),
         "idxset.recv_prop" => super::index_set_barrier_tests::ir(),
         "idxset.runtime_key" => idxset_runtime_key_ir(),
+        "pclaim" => super::private_field_site_tests::family_ir(),
         "private_field_set" => private_field_set_ir(),
         "put.pic" => super::region_loop_tests::census_put_pic_ir(),
         "scope_set" => crate::scope_env::pointer_scope_store_ir(),
