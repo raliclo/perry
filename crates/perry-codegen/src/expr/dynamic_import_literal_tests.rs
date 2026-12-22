@@ -95,3 +95,17 @@ fn import_attributes_keep_the_fallback() {
     assert!(calls(&ir, FALLBACK), "{ir}");
     assert!(!calls(&ir, NOT_FOUND), "{ir}");
 }
+
+/// The match arm evaluates its target through the runtime, which turns a
+/// throwing module body into a rejected promise: `import()` never throws.
+#[test]
+fn the_match_arm_evaluates_its_target_inside_the_promise() {
+    let ir = ir_of(LITERAL, &["./ui.ts"], &[("./ui.ts", "ui_ts")], false);
+    let arm = ir
+        .lines()
+        .find(|l| l.contains("@js_module_dynamic_import_evaluate("))
+        .unwrap_or_else(|| panic!("no evaluate call in {ir}"));
+    assert!(arm.contains("ptr @ui_ts__init to i64"), "{arm}");
+    assert!(ir.contains("ptrtoint ptr @__perry_ns_ui_ts to i64"), "{ir}");
+    assert!(!calls(&ir, "@ui_ts__init()"), "{ir}");
+}
