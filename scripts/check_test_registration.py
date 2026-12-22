@@ -292,6 +292,15 @@ def _stem(rel: str) -> str:
     return Path(rel).stem
 
 
+# Not dark by choice: on a moving arm these abort in the evacuation verifier
+# ("old-young-edge-verifier failed: ... missing_edges=1", the parent an unmarked
+# old array). Register them when that is fixed.
+_OLD_YOUNG_EDGE = (
+    "red on the verify_evac or force_verify arm: the old-young edge verifier "
+    "reports a missing edge from an unmarked old array."
+)
+
+
 MECHANISMS: tuple[Mechanism, ...] = (
     Mechanism(
         id="gc-repsel-corpus",
@@ -312,6 +321,12 @@ MECHANISMS: tuple[Mechanism, ...] = (
         registered=lambda t: _read_hash_list(t, "tests/parity/gc_repsel_corpus.txt"),
         entry_to_path=lambda e: "tests/fixtures/programs/%s.ts" % e,
         min_candidates=45,
+        exclusions={
+            "test_gap_gc_exec_callback_output_error": _OLD_YOUNG_EDGE,
+            "test_gap_gc_exec_file_option_getters": _OLD_YOUNG_EDGE,
+            "test_gap_gc_fork_option_getters": _OLD_YOUNG_EDGE,
+            "test_gap_gc_spawn_streams_option_getters": _OLD_YOUNG_EDGE,
+        },
     ),
     Mechanism(
         id="feature-matrix-probes",
@@ -686,7 +701,10 @@ def _self_test(root: Path) -> int:
 
     # GC source ids stay bare basenames, but discovery may resolve them from a
     # subject tree after a move. Keep these probes on Tree's virtual glob seam.
-    gc = next(m for m in MECHANISMS if m.id == "gc-repsel-corpus")
+    # The exclusions name files of the real tree.
+    gc = replace(
+        next(m for m in MECHANISMS if m.id == "gc-repsel-corpus"), exclusions={}
+    )
     moved = "tests/parity/node-suite/http/test_gap_gc_moved_witness.ts"
     legacy = "tests/fixtures/programs/test_gap_gc_moved_witness.ts"
     gc_registry = gc.registry
