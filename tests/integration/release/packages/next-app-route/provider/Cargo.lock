@@ -765,9 +765,9 @@ checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -3121,6 +3121,7 @@ dependencies = [
  "pkcs8",
  "poly1305",
  "rand 0.10.5",
+ "ripemd",
  "rsa",
  "rusqlite",
  "rustls",
@@ -3141,13 +3142,17 @@ dependencies = [
  "x25519-dalek",
  "x448",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
 name = "perry-tls-session"
 version = "0.5.1663"
 dependencies = [
+ "ring",
+ "rustls-webpki",
  "turnloop-tls",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -3638,6 +3643,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "ripemd"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4dd4211456b4172d7e44261920c25acf07367c4f04bb5f5d54fc21b090d9b159"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
