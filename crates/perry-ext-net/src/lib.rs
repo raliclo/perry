@@ -14,7 +14,7 @@ mod ip;
 mod native_dispatch;
 mod tls;
 pub use tls::{
-    classify_certificate_error, js_ext_tls_connect, js_tls_connect, AcceptAnyChain,
+    js_ext_tls_connect, js_tls_connect, verify_server_name, AcceptAnyChain, PeerAudit,
     TrustedCertificates,
 };
 mod classes;

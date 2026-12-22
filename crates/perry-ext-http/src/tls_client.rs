@@ -29,10 +29,9 @@
 //!   rustls handshake. We disable the backend hostname check, and the socket
 //!   invokes the callback once the handshake is done and the chain verified,
 //!   before anything of the request leaves.
-//! - rustls's webpki verifier requires a SAN match and does **not** fall back
-//!   to the certificate Common Name. A verifier wrapper retains webpki chain
-//!   and signature validation while leaving the final hostname decision to
-//!   the Node-compatible Common Name layer.
+//! - The chain is checked as OpenSSL checks it, and the name as Node does,
+//!   Common Name included (`perry_ext_net::TrustedCertificates`,
+//!   `perry_ext_net::verify_server_name`).
 
 use rustls::client::danger::ServerCertVerifier;
 
@@ -219,7 +218,7 @@ impl TlsOptions {
 
     /// For a request that accepts any chain, the verifier that decides
     /// `socket.authorized`.
-    pub(crate) fn audit(&self) -> Option<std::sync::Arc<dyn ServerCertVerifier>> {
+    pub(crate) fn audit(&self) -> Option<std::sync::Arc<dyn perry_ext_net::PeerAudit>> {
         self.accept_invalid_certs()
             .then(|| std::sync::Arc::new(self.node_verifier()) as _)
     }
@@ -241,6 +240,12 @@ fn webpki_certificate_error(error: &rustls::Error) -> Option<&rustls_webpki::Err
         return None;
     };
     other.0.downcast_ref::<rustls_webpki::Error>()
+}
+
+impl perry_ext_net::PeerAudit for NodeCaVerifier {
+    fn trusted(&self) -> &perry_ext_net::TrustedCertificates {
+        &self.trusted
+    }
 }
 
 impl ServerCertVerifier for NodeCaVerifier {
@@ -267,36 +272,13 @@ impl ServerCertVerifier for NodeCaVerifier {
                     legacy_direct_certificate_is_valid(end_entity.as_ref(), trusted, now)
                 });
             if !legacy_direct_chain {
-                return Err(perry_ext_net::classify_certificate_error(
-                    error,
-                    end_entity.as_ref(),
-                ));
+                return Err(self.trusted.refuse(error, end_entity, intermediates, now));
             }
         }
-        let verified = Ok(rustls::client::danger::ServerCertVerified::assertion());
-        if self.skip_hostname {
-            return verified;
+        if !self.skip_hostname {
+            perry_ext_net::verify_server_name(end_entity, verification_name)?;
         }
-        match rustls::server::ParsedCertificate::try_from(end_entity)
-            .and_then(|leaf| rustls::client::verify_server_name(&leaf, verification_name))
-        {
-            Ok(()) => verified,
-            Err(_)
-                if certificate_matches_hostname(
-                    end_entity.as_ref(),
-                    verification_name.to_str().as_ref(),
-                ) =>
-            {
-                verified
-            }
-            // webpki does not read the names of a v1 certificate.
-            Err(error) => Err(match webpki_certificate_error(&error) {
-                Some(_) => {
-                    rustls::Error::InvalidCertificate(rustls::CertificateError::NotValidForName)
-                }
-                None => error,
-            }),
-        }
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -494,79 +476,6 @@ fn build_node_tls_config(
     Ok(builder.with_client_cert_resolver(std::sync::Arc::new(
         rustls::sign::SingleCertAndKey::from(certified_key),
     )))
-}
-
-/// Node/OpenSSL falls back to the subject Common Name only when a certificate
-/// has no relevant DNS/IP Subject Alternative Name. webpki intentionally omits
-/// that legacy fallback, so apply the narrow compatibility rule after it has
-/// already validated the chain and returned only a name mismatch.
-fn certificate_matches_hostname(certificate_der: &[u8], expected: &str) -> bool {
-    use x509_cert::der::Decode;
-    use x509_cert::ext::pkix::{name::GeneralName, SubjectAltName};
-
-    let Ok(certificate) = x509_cert::Certificate::from_der(certificate_der) else {
-        return false;
-    };
-    if let Some(san_extension) = certificate
-        .tbs_certificate()
-        .extensions()
-        .and_then(|extensions| {
-            extensions
-                .iter()
-                .find(|extension| extension.extn_id.to_string() == "2.5.29.17")
-        })
-    {
-        let Ok(subject_alt_name) = SubjectAltName::from_der(san_extension.extn_value.as_bytes())
-        else {
-            return false;
-        };
-        let expected_ip = expected.parse::<std::net::IpAddr>().ok();
-        let mut has_relevant_name = false;
-        for name in &subject_alt_name.0 {
-            let matched = match name {
-                GeneralName::DnsName(dns) if expected_ip.is_none() => {
-                    has_relevant_name = true;
-                    dns_name_matches(dns.as_str(), expected)
-                }
-                GeneralName::IpAddress(bytes) if expected_ip.is_some() => {
-                    has_relevant_name = true;
-                    expected_ip.is_some_and(|ip| match ip {
-                        std::net::IpAddr::V4(ip) => bytes.as_bytes() == ip.octets(),
-                        std::net::IpAddr::V6(ip) => bytes.as_bytes() == ip.octets(),
-                    })
-                }
-                _ => false,
-            };
-            if matched {
-                return true;
-            }
-        }
-        if has_relevant_name {
-            return false;
-        }
-    }
-
-    expected.parse::<std::net::IpAddr>().is_err()
-        && certificate_common_name(certificate_der)
-            .is_some_and(|common_name| dns_name_matches(&common_name, expected))
-}
-
-fn dns_name_matches(pattern: &str, expected: &str) -> bool {
-    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
-    let expected = expected.trim_end_matches('.').to_ascii_lowercase();
-    if pattern == expected {
-        return true;
-    }
-    let Some(suffix) = pattern.strip_prefix("*.") else {
-        return false;
-    };
-    // Node refuses a wildcard directly under a top-level domain.
-    if !suffix.contains('.') {
-        return false;
-    }
-    expected
-        .strip_suffix(suffix)
-        .is_some_and(|prefix| prefix.ends_with('.') && !prefix[..prefix.len() - 1].contains('.'))
 }
 
 /// Parse the client TLS options off a NaN-boxed request options object.
@@ -1158,14 +1067,11 @@ mod tests {
             .next()
             .expect("fixture contains a certificate")
             .expect("fixture certificate is valid");
-        assert!(certificate_matches_hostname(
-            certificate_der.as_ref(),
-            "localhost"
-        ));
-        assert!(!certificate_matches_hostname(
-            certificate_der.as_ref(),
-            "example.com"
-        ));
+        for (host, named) in [("localhost", true), ("example.com", false)] {
+            let host = rustls::pki_types::ServerName::try_from(host).unwrap();
+            let checked = perry_ext_net::verify_server_name(&certificate_der, &host);
+            assert_eq!(checked.is_ok(), named, "{host:?}");
+        }
     }
 
     #[test]
@@ -1185,16 +1091,6 @@ mod tests {
             trusted_ca.as_ref(),
             rustls::pki_types::UnixTime::now(),
         ));
-    }
-
-    #[test]
-    fn dns_name_matching_limits_wildcards_to_one_label() {
-        assert!(dns_name_matches("*.example.com", "api.example.com"));
-        assert!(!dns_name_matches("*.example.com", "a.b.example.com"));
-        assert!(!dns_name_matches("*.example.com", "example.com"));
-        // Node 26.12.1 refuses these for both a subjectAltName and a CN.
-        assert!(!dns_name_matches("*.com", "example.com"));
-        assert!(!dns_name_matches("*.localhost", "a.localhost"));
     }
 }
 

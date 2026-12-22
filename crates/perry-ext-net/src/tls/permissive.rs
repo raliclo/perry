@@ -1,8 +1,7 @@
 //! `rejectUnauthorized: false`: the handshake accepts any chain, and the
 //! verifier a rejecting client would run decides `socket.authorized` after it.
 
-use super::certificate_cause::{chain_cause_code, unknown_issuer_code};
-use super::signature_algorithms;
+use super::{signature_algorithms, PeerAudit};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, SignatureScheme};
@@ -99,32 +98,30 @@ impl ServerCertVerifier for AcceptAnyChain {
     }
 }
 
-/// What a rejecting client's `verifier` says of the accepted `chain`; `Err` is
-/// Node's `authorizationError`. No verifier means the options leave no usable
-/// root to trust.
+/// What a rejecting client's `audit` says of the accepted `chain`; `Err` is
+/// Node's `authorizationError`.
 pub(super) fn verdict(
-    verifier: Option<&dyn ServerCertVerifier>,
+    audit: Option<&dyn PeerAudit>,
     chain: &[Vec<u8>],
     server_name: &ServerName<'_>,
     now: UnixTime,
 ) -> Result<(), &'static str> {
-    let (Some(verifier), Some((leaf, rest))) = (verifier, chain.split_first()) else {
-        return Err(unknown_issuer_code(chain));
-    };
-    let intermediates: Vec<_> = rest
+    let chain: Vec<_> = chain
         .iter()
         .map(|der| CertificateDer::from(der.as_slice()))
         .collect();
-    let leaf = CertificateDer::from(leaf.as_slice());
-    match verifier.verify_server_cert(&leaf, &intermediates, server_name, &[], now) {
-        Ok(_) if checkable_key(&leaf).is_some() => Ok(()),
+    let (Some(audit), Some((leaf, intermediates))) = (audit, chain.split_first()) else {
+        return Err("UNABLE_TO_VERIFY_LEAF_SIGNATURE");
+    };
+    match audit.verify_server_cert(leaf, intermediates, server_name, &[], now) {
+        Ok(_) if checkable_key(leaf).is_some() => Ok(()),
         Ok(_) => Err("UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
         Err(error) => Err(match crate::turnloop_tls::node_code(&error) {
-            code @ ("CERT_HAS_EXPIRED"
-            | "CERT_NOT_YET_VALID"
-            | "CERT_REVOKED"
-            | "ERR_TLS_CERT_ALTNAME_INVALID") => code,
-            _ => chain_cause_code(&error).unwrap_or_else(|| unknown_issuer_code(chain)),
+            name @ "ERR_TLS_CERT_ALTNAME_INVALID" => name,
+            _ => audit
+                .trusted()
+                .cause(&error, leaf, intermediates, now)
+                .code(),
         }),
     }
 }

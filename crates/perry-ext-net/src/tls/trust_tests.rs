@@ -164,3 +164,86 @@ fn a_pem_bundle_is_read_up_to_its_first_broken_certificate() {
         assert_eq!(trusted.anchors.len(), kept, "{pem}");
     }
 }
+
+// Node 26.12.1's `authorizationError` for the same chains.
+#[test]
+fn the_cause_is_the_last_fault_openssl_meets() {
+    let now = UnixTime::now();
+    for (trusted, chain, expected) in [
+        ("", "client-leaf", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+        ("", "client-leaf root", "INVALID_PURPOSE"),
+        ("", "expired-leaf root", "CERT_HAS_EXPIRED"),
+        (
+            "",
+            "leaf-by-expired-intermediate expired-intermediate",
+            "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+        ),
+        (
+            "",
+            "client-leaf-by-no-sign-intermediate no-sign-intermediate",
+            "UNSPECIFIED",
+        ),
+        ("root", "expired-client-leaf", "CERT_HAS_EXPIRED"),
+        (
+            "intermediate",
+            "leaf-by-intermediate",
+            "UNABLE_TO_GET_ISSUER_CERT",
+        ),
+        (
+            "intermediate",
+            "client-leaf-by-intermediate",
+            "INVALID_PURPOSE",
+        ),
+    ] {
+        let trusted = trusting(trusted, false);
+        let chain: Vec<_> = chain.split(' ').map(certificate).collect();
+        let error = trusted
+            .verify_chain(&chain[0], &chain[1..], now)
+            .unwrap_err();
+        let cause = trusted.cause(&error, &chain[0], &chain[1..], now);
+        assert_eq!(cause.code(), expected, "{error:?}");
+        // The rustls error, which the TLS alert follows, is not rewritten.
+        let before = format!("{error:?}");
+        let refused = trusted.refuse(error, &chain[0], &chain[1..], now);
+        assert_eq!(format!("{refused:?}"), before);
+        assert_eq!(crate::tls::take_refusal(), Some(cause));
+    }
+}
+
+#[test]
+fn a_ca_serves_with_a_certificate_a_trusted_ca_issued() {
+    let now = UnixTime::now();
+    for (trusted, chain, accepted) in [
+        ("root", "ca-leaf", true),
+        ("root", "ca-leaf-by-intermediate intermediate", true),
+        ("root intermediate", "ca-leaf-by-intermediate", true),
+        ("root", "ca-leaf-by-intermediate", false),
+        ("root", "expired-ca-leaf", false),
+        ("expired-root", "ca-leaf", false),
+        // The issuer's own faults count as for any other leaf.
+        (
+            "root",
+            "ca-leaf-by-no-sign-intermediate no-sign-intermediate",
+            false,
+        ),
+        (
+            "root",
+            "ca-leaf-by-constrained-intermediate constrained-intermediate",
+            false,
+        ),
+    ] {
+        let judged = judge(&trusting(trusted, false), chain, now);
+        assert_eq!(
+            judged.is_ok(),
+            accepted,
+            "{chain} trusting {trusted}: {judged:?}"
+        );
+    }
+    // A signature by another key with the issuer's name is not its signature.
+    let mut forged = certificate("ca-leaf").as_ref().to_vec();
+    *forged.last_mut().unwrap() ^= 1;
+    let forged = CertificateDer::from(forged);
+    assert!(trusting("root", false)
+        .verify_chain(&forged, &[], now)
+        .is_err());
+}

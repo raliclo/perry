@@ -20,14 +20,16 @@ pub(crate) struct TlsClientConfigData {
     version_mask: i32,
     custom_identity: bool,
     allow_partial_trust_chain: bool,
+    /// `servername: ""`: no SNI is sent, and this host is verified instead.
+    pub(crate) host_without_sni: Option<String>,
     /// With `rejectUnauthorized: false`, the verifier a rejecting client would
     /// run. It decides `socket.authorized` once the handshake is done.
-    audit: Option<Arc<dyn ServerCertVerifier>>,
+    audit: Option<Arc<dyn PeerAudit>>,
 }
 
 impl TlsClientConfigData {
     pub(crate) fn for_cached_config(
-        audit: Option<Arc<dyn ServerCertVerifier>>,
+        audit: Option<Arc<dyn PeerAudit>>,
         certificate_pem: Vec<u8>,
     ) -> Self {
         Self {
@@ -153,8 +155,13 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
     unsafe {
         let secure_context = crate::get_object_value_field(options, "secureContext")
             .unwrap_or_else(|| f64::from_bits(JsValue::UNDEFINED.bits()));
-        let mut ca =
-            option_value(options, secure_context, "ca").and_then(|value| material_list(value));
+        unsafe extern "C" {
+            fn js_is_truthy(value: f64) -> i32;
+        }
+        // Like an absent one, a falsy `ca` leaves the default roots.
+        let mut ca = option_value(options, secure_context, "ca")
+            .filter(|value| js_is_truthy(*value) != 0)
+            .and_then(|value| material_list(value));
         if ca.is_none() {
             unsafe extern "C" {
                 fn js_tls_default_ca_is_configured() -> i32;
@@ -177,7 +184,6 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
             .unwrap_or_default();
         unsafe extern "C" {
             fn js_tls_effective_version_mask(options: f64) -> i32;
-            fn js_is_truthy(value: f64) -> i32;
         }
         TlsClientConfigData {
             ca,
@@ -196,6 +202,7 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
                 "allowPartialTrustChain",
             )
             .is_some_and(|value| js_is_truthy(value) != 0),
+            host_without_sni: None,
             audit: None,
         }
     }
@@ -280,18 +287,15 @@ mod certificate_cause;
 pub(crate) use certificate_cause::node_cause_code;
 mod permissive;
 pub use permissive::AcceptAnyChain;
+mod identity;
+mod openssl_cause;
 mod trust;
-pub(crate) use certificate_cause::chain_defect;
-pub use trust::TrustedCertificates;
+pub(crate) use certificate_cause::{chain_defect, take_refusal};
+pub use identity::verify_server_name;
+pub use trust::{PeerAudit, TrustedCertificates};
 
 fn signature_algorithms() -> rustls::crypto::WebPkiSupportedAlgorithms {
     rustls::crypto::ring::default_provider().signature_verification_algorithms
-}
-
-/// A verifier's rejection with Node's cause attached where webpki's error
-/// does not name it (a self-signed leaf), for verifiers outside this crate.
-pub fn classify_certificate_error(error: rustls::Error, end_entity: &[u8]) -> rustls::Error {
-    certificate_cause::classify(error, end_entity)
 }
 
 fn is_ca_used_as_end_entity(error: &rustls::Error) -> bool {
@@ -299,6 +303,12 @@ fn is_ca_used_as_end_entity(error: &rustls::Error) -> bool {
         return false;
     };
     other.0.to_string() == "CaUsedAsEndEntity"
+}
+
+impl PeerAudit for NodeConfiguredCaVerifier {
+    fn trusted(&self) -> &TrustedCertificates {
+        &self.trusted
+    }
 }
 
 impl ServerCertVerifier for NodeConfiguredCaVerifier {
@@ -310,12 +320,11 @@ impl ServerCertVerifier for NodeConfiguredCaVerifier {
         _ocsp_response: &[u8],
         now: rustls::pki_types::UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
         self.trusted
             .verify_chain(end_entity, intermediates, now)
-            .map_err(|error| certificate_cause::classify(error, end_entity.as_ref()))?;
+            .map_err(|error| self.trusted.refuse(error, end_entity, intermediates, now))?;
         if !self.custom_identity {
-            rustls::client::verify_server_name(&parsed, server_name)?;
+            verify_server_name(end_entity, server_name)?;
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -461,6 +470,7 @@ fn client_config_with(
     };
     if let Some(data) = data {
         config.alpn_protocols = data.alpn_protocols.clone();
+        config.enable_sni = data.host_without_sni.is_none();
     }
     Ok(Arc::new(config))
 }
@@ -704,11 +714,12 @@ pub unsafe extern "C" fn js_tls_connect(arg1: f64, arg2: f64, arg3: f64, arg4: f
                     let host = get_object_string_field(rooted_args[0].get(), "host")
                         .or_else(|| get_object_string_field(rooted_args[0].get(), "hostname"))
                         .unwrap_or_else(|| "localhost".to_owned());
-                    let servername =
-                        get_object_string_field(rooted_args[0].get(), "servername").unwrap_or(host);
+                    let servername = get_object_string_field(rooted_args[0].get(), "servername")
+                        .unwrap_or_else(|| host.clone());
                     let verify = get_object_bool_field(rooted_args[0].get(), "rejectUnauthorized")
                         .unwrap_or(true);
-                    let config = tls_client_config_data(rooted_args[0].get());
+                    let mut config = tls_client_config_data(rooted_args[0].get());
+                    config.host_without_sni = servername.is_empty().then_some(host);
                     record_start(owner.get(), rooted_args[0].get(), &servername);
                     crate::payload_socket::once(owner.get(), "secureConnect", rooted_args[1].get());
                     if crate::payload_transport::socket_ptr(crate::payload_socket::link(
@@ -758,7 +769,8 @@ pub unsafe extern "C" fn js_tls_connect(arg1: f64, arg2: f64, arg3: f64, arg4: f
                 .map(|index| rooted_args[index].get())
                 .unwrap_or_else(|| f64::from_bits(0x7FFC_0000_0000_0001))
         };
-        let config = tls_client_config_data(metadata_options());
+        let mut config = tls_client_config_data(metadata_options());
+        config.host_without_sni = servername.is_empty().then(|| host.clone());
         let owner = root_scope.root_nanbox(crate::payload_socket::new_socket(
             crate::payload_io::ROUTE,
             metadata_options(),

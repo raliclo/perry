@@ -37,7 +37,9 @@ issue() { # name key subject issuer issuer-key extensions [validity]
 }
 root() { issue "$1" "$1" "/CN=Perry Test $1" self - "$2" "${3:-}"; }
 under() { issue "$1" "$1" "/CN=Perry Test $1" "$2" "$2" "$3" "${4:-}"; }
-leaf() { issue "$1" leaf "${4:-/CN=localhost}" "$2" "$2" "$3"; }
+leaf() { # name issuer extensions [subject [validity]]
+  issue "$1" leaf "${4:-/CN=localhost}" "$2" "$2" "$3" "${5:-}"
+}
 plain="$san
 $leaf"
 
@@ -108,4 +110,49 @@ $leaf" /CN=x
 leaf wildcard-tld root "subjectAltName=DNS:*.com
 $leaf" /CN=x
 leaf wildcard-tld-cn root "$leaf" "/CN=*.com"
+
+# Names: a Common Name counts when no DNS name is present.
+leaf cn-only root "$leaf"
+leaf cn-other root "$leaf" /CN=other.example
+leaf cn-wildcard root "$leaf" "/CN=*.example.com"
+leaf cn-with-ip root "subjectAltName=IP:127.0.0.1
+$leaf"
+leaf cn-with-email root "subjectAltName=email:a@example.com
+$leaf"
+leaf ip-only root "subjectAltName=IP:127.0.0.1
+$leaf" /O=Perry
+leaf partial-wildcard root "subjectAltName=DNS:f*.example.com
+$leaf" /CN=x
+
+# Refused whatever the issuer, and a CA as the server's own certificate.
+leaf client-leaf root "$plain
+extendedKeyUsage=clientAuth"
+leaf critical-leaf root "$plain
+1.2.3.4=critical,ASN1:UTF8String:x"
+leaf ca-leaf-by-intermediate intermediate "$san
+$ca"
+leaf expired-ca-leaf root "$san
+$ca" "" "$expired"
+leaf ca-leaf-by-no-sign-intermediate no-sign-intermediate "$san
+$ca"
+under constrained-intermediate root "$ca
+$signs
+nameConstraints=critical,permitted;DNS:example.org"
+leaf leaf-by-constrained-intermediate constrained-intermediate "$plain"
+leaf ca-leaf-by-constrained-intermediate constrained-intermediate "$san
+$ca"
+
+# Several faults at once.
+leaf expired-leaf root "$plain" "" "$expired"
+leaf expired-leaf-by-intermediate intermediate "$plain" "" "$expired"
+leaf expired-client-leaf root "$plain
+extendedKeyUsage=clientAuth" "" "$expired"
+leaf client-leaf-by-intermediate intermediate "$plain
+extendedKeyUsage=clientAuth"
+leaf client-leaf-by-expired-intermediate expired-intermediate "$plain
+extendedKeyUsage=clientAuth"
+leaf client-leaf-by-no-sign-intermediate no-sign-intermediate "$plain
+extendedKeyUsage=clientAuth"
+issue expired-self-signed leaf /CN=localhost self - "$san
+$leaf" "$expired"
 mv all "$here/trust-certs.pem"

@@ -62,11 +62,12 @@ fn untrusted_self_signed_leaf_keeps_rejection_and_cause() {
 #[test]
 fn issued_ca_and_invalid_self_signature_are_not_self_signed() {
     let _serial = crate::test_serial();
-    let mut altered = self_signed_leaf();
+    let unrelated = self_signed_leaf();
+    let mut altered = unrelated.clone();
     *altered.last_mut().unwrap() ^= 1;
-    for leaf in [ISSUED_LEAF, altered.as_slice()] {
+    for (root, leaf) in [(&unrelated[..], ISSUED_LEAF), (ISSUER, &altered[..])] {
         for custom_identity in [false, true] {
-            let error = verify(&verifier(ISSUER, custom_identity), leaf, "localhost").unwrap_err();
+            let error = verify(&verifier(root, custom_identity), leaf, "localhost").unwrap_err();
             assert_ne!(
                 crate::turnloop_tls::node_code(&error),
                 "DEPTH_ZERO_SELF_SIGNED_CERT"
@@ -156,10 +157,11 @@ fn default_factory_session_rejects_with_self_signed_cause() {
 #[test]
 fn factory_session_rejection_and_trust_controls() {
     let _serial = crate::test_serial();
-    let mut altered = self_signed_leaf();
+    let unrelated = self_signed_leaf();
+    let mut altered = unrelated.clone();
     *altered.last_mut().unwrap() ^= 1;
-    for leaf in [ISSUED_LEAF, altered.as_slice()] {
-        let (completed, failure) = handshake(factory(ISSUER, None), leaf, "localhost");
+    for (root, leaf) in [(&unrelated[..], ISSUED_LEAF), (ISSUER, &altered[..])] {
+        let (completed, failure) = handshake(factory(root, None), leaf, "localhost");
         assert!(!completed);
         assert!(!failure.unwrap().starts_with("DEPTH_ZERO_SELF_SIGNED_CERT:"));
     }
@@ -441,20 +443,25 @@ fn a_cause_other_than_the_issuer_is_named_as_such() {
         impl std::error::Error for Text {}
         Cause::Other(rustls::OtherError(Arc::new(Text(text))))
     };
+    use super::trust::Defect;
     for (cause, expected) in [
         (Cause::UnknownIssuer, None),
         (other("CaUsedAsEndEntity"), None),
-        (other("EndEntityUsedAsCa"), Some("INVALID_PURPOSE")),
+        (other("EndEntityUsedAsCa"), Some(Defect::Purpose)),
+        (other("PathLenConstraintViolated"), Some(Defect::PathLength)),
         (
-            other("PathLenConstraintViolated"),
-            Some("PATH_LENGTH_EXCEEDED"),
+            other("NameConstraintViolation"),
+            Some(Defect::NameConstraint),
         ),
-        (other("NameConstraintViolation"), Some("UNSPECIFIED")),
-        (other("UnsupportedCriticalExtension"), Some("UNSPECIFIED")),
+        (
+            other("UnsupportedCriticalExtension"),
+            Some(Defect::Critical),
+        ),
+        (other("MalformedExtensions"), Some(Defect::Unspecified)),
     ] {
         let error = rustls::Error::InvalidCertificate(cause);
         assert_eq!(
-            certificate_cause::chain_cause_code(&error),
+            certificate_cause::chain_cause(&error),
             expected,
             "{error:?}"
         );
@@ -540,7 +547,16 @@ fn a_leaf_key_this_build_cannot_check_is_never_authorized() {
     let _serial = crate::test_serial();
     let p521 = include_bytes!("test_data/p521-self-signed.der").to_vec();
     #[derive(Debug)]
-    struct Trusting;
+    struct Trusting(TrustedCertificates);
+    impl PeerAudit for Trusting {
+        fn trusted(&self) -> &TrustedCertificates {
+            &self.0
+        }
+    }
+    let trusting = Trusting(TrustedCertificates::new(
+        rustls::RootCertStore::empty(),
+        false,
+    ));
     impl ServerCertVerifier for Trusting {
         fn verify_server_cert(
             &self,
@@ -574,7 +590,7 @@ fn a_leaf_key_this_build_cannot_check_is_never_authorized() {
     }
     let name = ServerName::try_from("localhost").unwrap();
     let judge =
-        |leaf: Vec<u8>| permissive::verdict(Some(&Trusting), &[leaf], &name, UnixTime::now());
+        |leaf: Vec<u8>| permissive::verdict(Some(&trusting), &[leaf], &name, UnixTime::now());
     assert_eq!(judge(p521), Err("UNABLE_TO_VERIFY_LEAF_SIGNATURE"));
     assert_eq!(judge(self_signed_leaf()), Ok(()));
 }

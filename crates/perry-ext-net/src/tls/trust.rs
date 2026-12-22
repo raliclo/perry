@@ -6,16 +6,16 @@
 //! certificate of the chain and, without `allowPartialTrustChain`, ends the
 //! chain only at a self-signed one.
 
-use super::certificate_cause::{extension, names_as_issuer};
+use super::certificate_cause::{extension, names_as_issuer, record_refusal, signed_by};
 use rustls::pki_types::{CertificateDer, UnixTime};
 use rustls::{CertificateError, RootCertStore};
 use std::cell::Cell;
 use std::sync::Arc;
 use x509_cert::der::Decode;
-use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage};
+use x509_cert::ext::pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, NameConstraints};
 use x509_cert::{Certificate, Version};
 
-/// Why OpenSSL refuses a chain that webpki accepts.
+/// Why OpenSSL refuses a chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Defect {
     Expired,
@@ -26,6 +26,12 @@ pub(crate) enum Defect {
     CannotSign,
     Critical,
     PathLength,
+    SelfSigned,
+    SelfSignedInChain,
+    NoLocalIssuer,
+    Signature,
+    NameConstraint,
+    Unspecified,
 }
 
 impl Defect {
@@ -37,7 +43,15 @@ impl Defect {
             Defect::NotTheIssuer => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
             Defect::NoSelfSignedRoot => "UNABLE_TO_GET_ISSUER_CERT",
             Defect::Purpose => "INVALID_PURPOSE",
-            Defect::CannotSign | Defect::Critical => "UNSPECIFIED",
+            Defect::SelfSigned => "DEPTH_ZERO_SELF_SIGNED_CERT",
+            Defect::SelfSignedInChain => "SELF_SIGNED_CERT_IN_CHAIN",
+            Defect::NoLocalIssuer => "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+            Defect::Signature => "CERT_SIGNATURE_FAILURE",
+            // Node's code for a cause it does not name.
+            Defect::CannotSign
+            | Defect::Critical
+            | Defect::NameConstraint
+            | Defect::Unspecified => "UNSPECIFIED",
             Defect::PathLength => "PATH_LENGTH_EXCEEDED",
         }
     }
@@ -54,6 +68,12 @@ impl std::fmt::Display for Defect {
             Defect::CannotSign => "key usage does not include certificate signing",
             Defect::Critical => "unhandled critical extension",
             Defect::PathLength => "path length constraint exceeded",
+            Defect::SelfSigned => "self-signed certificate",
+            Defect::SelfSignedInChain => "self-signed certificate in certificate chain",
+            Defect::NoLocalIssuer => "unable to get local issuer certificate",
+            Defect::Signature => "certificate signature failure",
+            Defect::NameConstraint => "permitted subtree violation",
+            Defect::Unspecified => "certificate verification failed",
         })
     }
 }
@@ -71,19 +91,25 @@ impl From<Defect> for rustls::Error {
     }
 }
 
+/// A rejecting client's verifier, which a client that does not reject runs once
+/// the handshake is done, for `socket.authorized`.
+pub trait PeerAudit: rustls::client::danger::ServerCertVerifier {
+    fn trusted(&self) -> &TrustedCertificates;
+}
+
 /// A client's trusted certificates: a bundled root set, taken as it is, and the
 /// certificates of `ca` or of the system store.
 #[derive(Debug)]
 pub struct TrustedCertificates {
     /// `bundled` anchors without a certificate, then one per `anchors` entry.
-    roots: RootCertStore,
-    bundled: usize,
-    anchors: Vec<CertificateDer<'static>>,
+    pub(super) roots: RootCertStore,
+    pub(super) bundled: usize,
+    pub(super) anchors: Vec<CertificateDer<'static>>,
     /// Trusted certificates another one issued. They complete a chain to an
     /// anchor, whether or not the peer sends them, and do not end one.
-    issued: Vec<CertificateDer<'static>>,
+    pub(super) issued: Vec<CertificateDer<'static>>,
     issued_roots: RootCertStore,
-    partial_chain: bool,
+    pub(super) partial_chain: bool,
 }
 
 impl TrustedCertificates {
@@ -183,6 +209,12 @@ impl TrustedCertificates {
             )
         };
         match chain_to(&self.roots) {
+            Err(error) if super::is_ca_used_as_end_entity(&error) => {
+                match self.verify_ca_leaf(leaf, &issuers, now) {
+                    Some(judged) => judged.map_err(Into::into),
+                    None => Err(error),
+                }
+            }
             Ok(()) => Err(defect.get().unwrap_or(Defect::NotTheIssuer).into()),
             Err(rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer))
                 if !self.issued.is_empty() && chain_to(&self.issued_roots).is_ok() =>
@@ -191,6 +223,62 @@ impl TrustedCertificates {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The chain of a leaf marked as a CA, which OpenSSL accepts and webpki
+    /// refuses as a server's own certificate. `None` when it reaches no trusted
+    /// certificate. Name constraints are not read here, so an issuer with any
+    /// is refused.
+    fn verify_ca_leaf(
+        &self,
+        leaf: &CertificateDer<'_>,
+        issuers: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Option<Result<(), Defect>> {
+        let parse = |der: &CertificateDer<'_>| Certificate::from_der(der).ok();
+        let mut candidates: Vec<(Certificate, bool)> = self
+            .anchors
+            .iter()
+            .filter_map(|anchor| Some((parse(anchor)?, true)))
+            .chain(issuers.iter().filter_map(|der| Some((parse(der)?, false))))
+            .collect();
+        let leaf = parse(leaf)?;
+        let mut chain: Vec<Certificate> = Vec::new();
+        let mut anchored = false;
+        while !anchored {
+            let current = chain.last().unwrap_or(&leaf);
+            let next = candidates.iter().position(|(issuer, _)| {
+                names_as_issuer(current, issuer) && signed_by(current, issuer) == Some(true)
+            })?;
+            let (issuer, is_anchor) = candidates.swap_remove(next);
+            chain.push(issuer);
+            anchored = is_anchor;
+        }
+        Some((|| {
+            no_unknown_critical_extension(&leaf)?;
+            serves_tls(&leaf)?;
+            is_current(&leaf, now)?;
+            for (below, issuer) in chain.iter().enumerate() {
+                may_sign(issuer)?;
+                anchor_is_usable(issuer, below, now)?;
+                if checked::<NameConstraints>(issuer)?.is_some() {
+                    return Err(Defect::NameConstraint);
+                }
+            }
+            Ok(())
+        })())
+    }
+
+    /// Refuse `leaf` with `error`, and record OpenSSL's cause for it.
+    pub fn refuse(
+        &self,
+        error: rustls::Error,
+        leaf: &CertificateDer<'_>,
+        presented: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> rustls::Error {
+        record_refusal(self.cause(&error, leaf, presented, now));
+        super::certificate_cause::classify(error, leaf)
     }
 
     /// What OpenSSL checks along a path that webpki accepts.
@@ -248,7 +336,7 @@ fn trusted_leaf(leaf: &CertificateDer<'_>, now: UnixTime) -> Result<(), Defect> 
     is_current(&leaf, now)
 }
 
-fn serves_tls(leaf: &Certificate) -> Result<(), Defect> {
+pub(super) fn serves_tls(leaf: &Certificate) -> Result<(), Defect> {
     let usable = checked::<KeyUsage>(leaf)?.is_none_or(|usage| {
         usage.digital_signature() || usage.key_encipherment() || usage.key_agreement()
     });
@@ -276,14 +364,14 @@ fn for_servers(certificate: &Certificate) -> Result<(), Defect> {
         .ok_or(Defect::Purpose)
 }
 
-fn may_sign(issuer: &Certificate) -> Result<(), Defect> {
+pub(super) fn may_sign(issuer: &Certificate) -> Result<(), Defect> {
     checked::<KeyUsage>(issuer)?
         .is_none_or(|usage| usage.key_cert_sign())
         .then_some(())
         .ok_or(Defect::CannotSign)
 }
 
-fn is_current(certificate: &Certificate, now: UnixTime) -> Result<(), Defect> {
+pub(super) fn is_current(certificate: &Certificate, now: UnixTime) -> Result<(), Defect> {
     let validity = certificate.tbs_certificate().validity();
     if now.as_secs() < validity.not_before.to_unix_duration().as_secs() {
         return Err(Defect::NotYetValid);
@@ -302,32 +390,39 @@ fn anchor_is_usable(
     now: UnixTime,
 ) -> Result<(), Defect> {
     no_unknown_critical_extension(anchor)?;
-    let tbs = anchor.tbs_certificate();
-    let constraints = checked::<BasicConstraints>(anchor)?;
+    issues_for_servers(anchor, intermediates)?;
+    is_current(anchor, now)
+}
+
+/// Whether `issuer` is a CA for TLS servers with room for `intermediates`
+/// below it.
+pub(super) fn issues_for_servers(issuer: &Certificate, intermediates: usize) -> Result<(), Defect> {
+    let tbs = issuer.tbs_certificate();
+    let constraints = checked::<BasicConstraints>(issuer)?;
     // Without basicConstraints, OpenSSL takes a self-signed v1 certificate, or
     // one whose key usage says it signs others.
     let is_ca = match &constraints {
         Some(constraints) => constraints.ca,
         None => {
-            tbs.version() == Version::V1 && names_as_issuer(anchor, anchor)
-                || checked::<KeyUsage>(anchor)?.is_some_and(|usage| usage.key_cert_sign())
+            tbs.version() == Version::V1 && names_as_issuer(issuer, issuer)
+                || checked::<KeyUsage>(issuer)?.is_some_and(|usage| usage.key_cert_sign())
         }
     };
     if !is_ca {
         return Err(Defect::Purpose);
     }
-    for_servers(anchor)?;
+    for_servers(issuer)?;
     if constraints
         .and_then(|constraints| constraints.path_len_constraint)
         .is_some_and(|limit| intermediates > usize::from(limit))
     {
         return Err(Defect::PathLength);
     }
-    is_current(anchor, now)
+    Ok(())
 }
 
 /// OpenSSL's `X509_supported_extension`.
-fn no_unknown_critical_extension(certificate: &Certificate) -> Result<(), Defect> {
+pub(super) fn no_unknown_critical_extension(certificate: &Certificate) -> Result<(), Defect> {
     const SUPPORTED: [&str; 15] = [
         "2.5.29.14",
         "2.5.29.15",

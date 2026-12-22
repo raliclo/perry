@@ -379,11 +379,16 @@ fn step<E: Endpoint>(tls: &mut E, b: &mut Buffers) -> Action {
         flush_scratch(b);
         b.scratch.resize(required, 0);
     }
+    // A certificate the verifier refuses in this step leaves its cause here.
+    let _ = crate::tls::take_refusal();
     let UnbufferedStatus { discard, state } = tls.process(&mut b.input);
     let mut discard = discard;
     let action = match state {
         Err(error) => {
-            b.failed = Some(node_message(&error));
+            b.failed = Some(match crate::tls::take_refusal() {
+                Some(cause) => format!("{}: {cause}", cause.code()),
+                None => node_message(&error),
+            });
             Action::Blocked
         }
         Ok(ConnectionState::EncodeTlsData(mut encode)) => {
@@ -531,13 +536,11 @@ pub fn node_message(error: &rustls::Error) -> String {
 }
 
 /// The reason Node's `tls.checkServerIdentity` gives for a name the certificate
-/// does not cover, rebuilt from the names rustls reports. `presented` holds
-/// webpki's `Debug` form of each subjectAltName entry (`DnsName("a")`,
-/// `IpAddress(1.2.3.4)`, `UniformResourceIdentifier("u")`); Node lists them in
-/// OpenSSL's `subjectaltname` spelling. An entry webpki keeps no value for (an
-/// email address, a directory name) is left out. `None` when Node's reason
-/// names the subject CN (a certificate without a DNS name), which rustls does
-/// not report.
+/// does not cover. `presented` holds what `tls::verify_server_name` lists: each
+/// subjectAltName entry in webpki's `Debug` form (`DnsName("a")`,
+/// `IpAddress(1.2.3.4)`, `UniformResourceIdentifier("u")`), which Node lists in
+/// OpenSSL's `subjectaltname` spelling, then the subject's `CommonName("a")`s,
+/// which count when there is no DNS name. A directory name is left out.
 fn altname_reason(
     expected: &rustls::pki_types::ServerName<'_>,
     presented: &[String],
@@ -549,6 +552,7 @@ fn altname_reason(
             .map(str::to_owned)
     };
     let (mut has_dns, mut ips, mut altnames) = (false, Vec::new(), Vec::new());
+    let mut common = Vec::new();
     for name in presented {
         if let Some(host) = inner(name, "DnsName(\"") {
             has_dns = true;
@@ -570,6 +574,10 @@ fn altname_reason(
             }
         } else if let Some(uri) = inner(name, "UniformResourceIdentifier(\"") {
             altnames.push(format!("URI:{uri}"));
+        } else if let Some(mail) = inner(name, "Rfc822Name(\"") {
+            altnames.push(format!("email:{mail}"));
+        } else if let Some(name) = inner(name, "CommonName(\"") {
+            common.push(name);
         }
     }
     match expected {
@@ -584,6 +592,14 @@ fn altname_reason(
             host.as_ref().trim_end_matches('.'),
             altnames.join(", ")
         )),
+        rustls::pki_types::ServerName::DnsName(host) if !common.is_empty() => Some(format!(
+            "Host: {}. is not cert's CN: {}",
+            host.as_ref().trim_end_matches('.'),
+            common.join(",")
+        )),
+        rustls::pki_types::ServerName::DnsName(_) => {
+            Some("Cert does not contain a DNS name".to_string())
+        }
         _ => None,
     }
 }
@@ -664,7 +680,7 @@ mod node_failure_tests {
     }
 
     // Node 26.12.1 on a leaf with SANs DNS:localhost, IP:10.0.0.1, IP:::1,
-    // URI:spiffe://x/y, email:a@b.c (webpki reports the email as `Unsupported`).
+    // URI:spiffe://x/y, email:a@b.c.
     #[test]
     fn altname_reason_is_node_check_server_identity_text() {
         let presented: Vec<String> = [
@@ -672,7 +688,7 @@ mod node_failure_tests {
             "IpAddress(10.0.0.1)",
             "IpAddress(0::1)",
             "UniformResourceIdentifier(\"spiffe://x/y\")",
-            "Unsupported(0x01)",
+            "Rfc822Name(\"a@b.c\")",
         ]
         .map(str::to_string)
         .to_vec();
@@ -680,17 +696,30 @@ mod node_failure_tests {
         assert_eq!(
             altname_reason(&dns, &presented).unwrap(),
             "Host: example.com. is not in the cert's altnames: DNS:localhost, \
-             IP Address:10.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:spiffe://x/y"
+             IP Address:10.0.0.1, IP Address:0:0:0:0:0:0:0:1, URI:spiffe://x/y, email:a@b.c"
         );
         let ip = ServerName::try_from("127.0.0.1").unwrap();
         assert_eq!(
             altname_reason(&ip, &presented).unwrap(),
             "IP: 127.0.0.1 is not in the cert's list: 10.0.0.1, ::1"
         );
-        // Node names the subject CN here; rustls does not report it.
-        assert_eq!(
-            altname_reason(&dns, &["IpAddress(10.0.0.1)".to_string()]),
-            None
-        );
+        // Without a DNS name, the subject's Common Names are what Node compares.
+        for (names, reason) in [
+            (
+                &["IpAddress(10.0.0.1)"][..],
+                "Cert does not contain a DNS name",
+            ),
+            (
+                &[
+                    "IpAddress(10.0.0.1)",
+                    "CommonName(\"y\")",
+                    "CommonName(\"z\")",
+                ],
+                "Host: example.com. is not cert's CN: y,z",
+            ),
+        ] {
+            let names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+            assert_eq!(altname_reason(&dns, &names).as_deref(), Some(reason));
+        }
     }
 }
