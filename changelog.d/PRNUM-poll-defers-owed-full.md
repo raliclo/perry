@@ -1,0 +1,1 @@
+A full garbage collection no longer depends on which safepoint sees it first. A runtime poll (inside a regular expression, at the microtask pump) that finds an old-generation collection due leaves it to the next precise safepoint, which runs the same synchronous full a loop back-edge would have run (#11988).

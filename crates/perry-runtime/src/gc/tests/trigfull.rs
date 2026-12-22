@@ -1570,7 +1570,7 @@ fn sabotaged_goal_from_the_band_puts_the_full_far_past_its_threshold() {
 
 #[derive(Debug)]
 struct AtThreshold {
-    /// The safepoint handled the old reclaim.
+    /// The safepoint handled the old reclaim (false: a poll before it did).
     handled: bool,
     /// A budgeted cycle was open after the safepoint.
     active: bool,
@@ -1588,6 +1588,12 @@ struct AtThreshold {
 /// dead), then the precise safepoint with the old reclaim owed at its
 /// threshold (pending: H = 0).
 fn at_threshold(sabotaged: bool) -> AtThreshold {
+    at_threshold_seen_by(false, sabotaged, false)
+}
+
+/// `at_threshold`, with a runtime poll before the precise safepoint when
+/// `poll_first`. `poll_opens`: the poll's sabotage.
+fn at_threshold_seen_by(poll_first: bool, sabotaged: bool, poll_opens: bool) -> AtThreshold {
     std::thread::spawn(move || unsafe {
         let _copying = CopyingNurseryTestGuard::new(1);
         let _triggers = GcTriggerThresholdTestGuard::suppress_automatic_triggers();
@@ -1607,8 +1613,18 @@ fn at_threshold(sabotaged: bool) -> AtThreshold {
         let drains = limit_drains();
         let dead_before = crate::gc::oldgen::dead_blocks::dead_blocks_reclaimed();
         let freed_before = GC_STATS.with(|stats| stats.borrow().total_freed_bytes);
-        let handled =
-            policy::test_safepoint_moving_minor_with(Some(policy::BudgetedGcTrigger::OldReclaim));
+        let mut polled = true;
+        if poll_first {
+            let _moving = policy::force_moving_gc_pacing();
+            sw::POLL_DEFERS_SABOTAGED.with(|s| s.set(poll_opens));
+            gc_runtime_safepoint_poll();
+            sw::POLL_DEFERS_SABOTAGED.with(|s| s.set(false));
+            polled = policy::GC_OLD_RECLAIM_PENDING.with(|pending| pending.get());
+        }
+        let handled = polled
+            && policy::test_safepoint_moving_minor_with(Some(
+                policy::BudgetedGcTrigger::OldReclaim,
+            ));
         let active = gc_budgeted_cycle_active();
         let out = AtThreshold {
             handled,
@@ -1659,6 +1675,33 @@ fn sabotaged_threshold_open_drains_a_budgeted_full_that_walks_the_dead_blocks() 
     assert!(
         a.limit_drains == 1 && a.dead_blocks == 0,
         "H = 0 opened a budgeted cycle: the fixture must bite: {a:?}"
+    );
+}
+
+// ---- R-POLL-AT-THRESHOLD-DEFERS (#11988): the observing safepoint does not pick the full ----
+
+#[test]
+fn a_full_a_runtime_poll_sees_first_is_the_one_the_precise_safepoint_runs() {
+    let direct = at_threshold(false);
+    let polled = at_threshold_seen_by(true, false, false);
+    assert!(polled.handled && !polled.active, "{polled:?}");
+    assert_eq!(
+        polled.limit_drains, 0,
+        "the poll opened no cycle: {polled:?}"
+    );
+    assert_eq!(
+        (polled.dead_blocks, polled.freed),
+        (direct.dead_blocks, direct.freed),
+        "the same full either way: {polled:?} {direct:?}"
+    );
+}
+
+#[test]
+fn sabotaged_runtime_poll_drains_a_budgeted_full_at_the_threshold() {
+    let a = at_threshold_seen_by(true, false, true);
+    assert!(
+        !a.handled && a.limit_drains == 1 && a.dead_blocks == 0,
+        "the poll opened and drained the full: the fixture must bite: {a:?}"
     );
 }
 

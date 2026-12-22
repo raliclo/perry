@@ -26,11 +26,11 @@ pub(in crate::gc) fn old_reclaim_defer_within_slack(
     }
 }
 
-/// #11873: defer an owed old reclaim from this allocation point to the next
-/// precise safepoint. Returns false when the slack is spent and the caller must
-/// collect here instead (the valve).
-fn defer_old_reclaim_to_precise_safepoint() -> bool {
-    if !defer_within_slack() {
+/// #11873: defer an owed old reclaim from this allocation point (or runtime
+/// poll, #11988) to the next precise safepoint. Returns false when the slack is
+/// spent and the caller must collect here instead (the valve).
+pub(super) fn defer_old_reclaim_to_precise_safepoint(site: &'static str) -> bool {
+    if !defer_within_slack(site) {
         return false;
     }
     // Sticky: the safepoint must run the full even if the pressure reading it
@@ -47,7 +47,7 @@ fn defer_old_reclaim_to_precise_safepoint() -> bool {
 /// limit first; the same slack and valve as an owed old reclaim (the open full
 /// IS the reclaim, so nothing new is owed). False: drain here.
 pub(super) fn defer_open_full_limit_to_precise_safepoint() -> bool {
-    if !gc_moving_loop_polls_enabled() || !defer_within_slack() {
+    if !gc_moving_loop_polls_enabled() || !defer_within_slack("alloc_point_defer") {
         return false;
     }
     arm_precise_safepoint();
@@ -56,7 +56,7 @@ pub(super) fn defer_open_full_limit_to_precise_safepoint() -> bool {
 
 /// The #11873 slack both deferrals share: measured from where the first one
 /// started, one growth band.
-fn defer_within_slack() -> bool {
+fn defer_within_slack(site: &'static str) -> bool {
     if GC_OLD_RECLAIM_VALVE_TEST_OVERRIDE.with(|forced| forced.replace(false)) {
         return false;
     }
@@ -69,7 +69,7 @@ fn defer_within_slack() -> bool {
     }
     if deferred_at.is_none() {
         GC_OLD_RECLAIM_DEFER_BASE.with(|base| base.set(Some(old_in_use)));
-        super::diagnostic_hooks::site_trigger_decision("alloc_point_defer", "OldReclaim");
+        super::diagnostic_hooks::site_trigger_decision(site, "OldReclaim");
     }
     true
 }
@@ -81,7 +81,8 @@ fn defer_within_slack() -> bool {
 #[cold]
 #[inline(never)]
 pub(super) fn old_reclaim_at_allocation_point() {
-    if gc_moving_loop_polls_enabled() && defer_old_reclaim_to_precise_safepoint() {
+    if gc_moving_loop_polls_enabled() && defer_old_reclaim_to_precise_safepoint("alloc_point_defer")
+    {
         return;
     }
     let _reentry = OldReclaimReentryGuard::enter();

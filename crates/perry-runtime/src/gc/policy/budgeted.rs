@@ -686,6 +686,10 @@ pub(in crate::gc) mod budgeted_test {
         /// (step 1b) instead of its caller's synchronous full.
         pub(in crate::gc) static AT_THRESHOLD_SYNC_SABOTAGED: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
+        /// Sabotage: a runtime poll opens a budgeted full for an arm at its
+        /// threshold and drains it at once (before R-POLL-AT-THRESHOLD-DEFERS).
+        pub(in crate::gc) static POLL_DEFERS_SABOTAGED: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
         /// Sabotage: the ask before a minor reads `R` alone (`P` = 0), as
         /// before R-LIMIT-COUNTS-PROMOTION.
         pub(in crate::gc) static PROMOTION_UNCOUNTED_SABOTAGED: std::cell::Cell<bool> =
@@ -1683,6 +1687,9 @@ fn gc_budgeted_start_or_step(
             defer_nursery_cap_to_precise_safepoint();
             return gc_idle_step_result();
         }
+        if automatic && due == BudgetedGcTrigger::OldReclaim && poll_defers_owed_full() {
+            return gc_idle_step_result();
+        }
         if gc_budgeted_start_blocked() {
             super::instruments::note_budgeted_step_skip(
                 super::instruments::BudgetedStepSkip::StartBlocked,
@@ -1819,6 +1826,32 @@ fn gc_budgeted_start_or_step(
         }
         BudgetedStepOutcome::Completed(cycle) => gc_finish_budgeted_cycle(cycle),
     }
+}
+
+/// R-POLL-AT-THRESHOLD-DEFERS (#11988): the kind of a full does not depend on
+/// the safepoint that sees it due. An arm at its threshold (`H = 0`, or an old
+/// reclaim already owed) runs the synchronous full, and only a precise
+/// safepoint can: a runtime poll (a regex quantum, the pump, the event loop)
+/// that sees it first leaves it owed to the next one, as an allocation point
+/// does. Opening here ran the same blocking work as a budgeted full drained at
+/// once, without the dead-block reclaim. False past the deferral slack (no
+/// precise safepoint came), or when only the budgeted cycle may reclaim: the
+/// poll then opens, as before.
+fn poll_defers_owed_full() -> bool {
+    #[cfg(test)]
+    if budgeted_test::POLL_DEFERS_SABOTAGED.with(Cell::get) {
+        return false;
+    }
+    let at_threshold = || {
+        GC_OLD_RECLAIM_PENDING.with(TriggerInput::get)
+            || !opens_ahead(FullOwed::now(
+                super::allocation_pacing::BurstBoundaryGuard::active(),
+            ))
+    };
+    gc_moving_loop_polls_enabled()
+        && !super::schedule::budgeted_old_reclaim_forced()
+        && at_threshold()
+        && super::old_reclaim::defer_old_reclaim_to_precise_safepoint("runtime_poll_defer")
 }
 
 /// PERRY_GC_LOG only: this thread's CPU time, to tell a long step from a
