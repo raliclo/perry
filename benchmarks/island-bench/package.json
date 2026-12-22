@@ -1,0 +1,16 @@
+{
+  "name": "perry-island-bench",
+  "private": true,
+  "type": "module",
+  "description": "Record-only Perry-vs-React island speed test",
+  "scripts": {
+    "build": "node build.mjs",
+    "bench": "node bench.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.66.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  }
+}
