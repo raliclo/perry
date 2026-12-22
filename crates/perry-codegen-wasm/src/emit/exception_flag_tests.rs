@@ -829,10 +829,12 @@ runAll();
 "#;
     let (_, script) = build_runtime_harness(
         source,
-        "globalThis.shouldRun = false; globalThis.registerFail = (box) => { globalThis.__failClosure = box.fn; };",
+        "globalThis.shouldRun = false; globalThis.registerFail = (box) => { globalThis.__failBox = box; };",
         r#"
 const assert = require('node:assert/strict');
 await bootPerryWasm(WASM_B64);
+// The host is handed a view of the box; the raw closure is on the program's object.
+globalThis.__failClosure = (hostViewTargets.get(globalThis.__failBox) ?? globalThis.__failBox).fn;
 assert.equal(typeof globalThis.__failClosure.funcIdx, 'number');
 const bareOuterFail = wasmInstance.exports.__indirect_function_table.get(globalThis.__failClosure.funcIdx | 0);
 globalThis.hostCatchBare = (a, b) => {
