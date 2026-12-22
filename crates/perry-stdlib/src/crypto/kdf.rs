@@ -88,7 +88,7 @@ pub unsafe extern "C" fn js_crypto_pbkdf2_bytes(
     digest_ptr: i64,
 ) -> *mut perry_runtime::buffer::BufferHeader {
     let password = secret_bytes_from_ptr(password_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
     let digest = pbkdf2_digest_name(digest_ptr);
     let out = pbkdf2_derive(
         &password,
@@ -118,7 +118,7 @@ pub unsafe extern "C" fn js_crypto_pbkdf2_async_alg(
     // Reading the arguments and allocating the result Buffer stay on this
     // thread; only the owned bytes cross.
     let password = secret_bytes_from_ptr(password_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
     let digest = pbkdf2_digest_name(alg_ptr);
     let iterations = iterations as u32;
     let keylen = keylen as usize;
@@ -215,8 +215,8 @@ pub unsafe extern "C" fn js_crypto_hkdf_bytes_alg(
         .unwrap_or("sha256")
         .to_ascii_lowercase();
     let ikm = secret_bytes_from_ptr(ikm_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
-    let info = bytes_from_ptr(info_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
+    let info = utf8_bytes_from_ptr(info_ptr);
     let len = keylen as usize;
     if len == 0 || len > 8160 {
         return alloc_buffer_from_slice(&[]);
@@ -282,7 +282,7 @@ pub unsafe extern "C" fn js_crypto_scrypt_async(
     // expensive of the two — it is memory-hard by construction. Argument
     // validation (which throws) and the result Buffer stay on this thread.
     let password = secret_bytes_from_ptr(password_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
     let keylen_value = JSValue::from_bits(keylen.to_bits());
     let klen = scrypt_numeric_value(keylen_value, "keylen", i32::MAX as u64) as usize;
     let (n, r, p, maxmem) = read_scrypt_options(options_bits);
@@ -359,8 +359,8 @@ fn argon2_number_type_error(name: &str) -> ! {
 }
 
 unsafe fn argon2_value_bytes(bits: u64) -> Option<Vec<u8>> {
-    if let Some(s) = string_from_jsvalue(bits) {
-        return Some(s.into_bytes());
+    if let Some(text) = js_string_bytes(bits).map(Zeroizing::new) {
+        return Some(decode_string_bytes_with_tag(&text, EncodingTag(0)));
     }
     let addr = if (bits >> 48) >= 0x7FF8 {
         (bits & 0x0000_FFFF_FFFF_FFFF) as usize
@@ -1321,7 +1321,7 @@ pub unsafe extern "C" fn js_crypto_scrypt_bytes(
     options_bits: f64,
 ) -> *mut perry_runtime::buffer::BufferHeader {
     let password = secret_bytes_from_ptr(password_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
     let keylen_value = JSValue::from_bits(key_length.to_bits());
     let klen = scrypt_numeric_value(keylen_value, "keylen", i32::MAX as u64) as usize;
     let (n, r, p, maxmem) = read_scrypt_options(options_bits);
@@ -1357,8 +1357,8 @@ pub unsafe extern "C" fn js_crypto_hkdf_sync(
         .to_ascii_lowercase()
         .replace('-', "");
     let ikm = secret_bytes_from_ptr(ikm_ptr);
-    let salt = bytes_from_ptr(salt_ptr);
-    let info = bytes_from_ptr(info_ptr);
+    let salt = utf8_bytes_from_ptr(salt_ptr);
+    let info = utf8_bytes_from_ptr(info_ptr);
     let out_len = keylen as usize;
     // Cap at the largest HKDF output across supported digests (255*64 for
     // sha512); per-digest over-length is rejected by `expand` below.

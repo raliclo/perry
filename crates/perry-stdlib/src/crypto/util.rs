@@ -48,10 +48,28 @@ pub(super) fn b2c_sabotage(fault: &str) -> bool {
     std::env::var("PERRY_B2C_SABOTAGE").ok().as_deref() == Some(fault)
 }
 
-pub(super) use crate::common::bytes_from_header as string_from_header;
+/// The UTF-8 bytes of a string argument, a lone surrogate as U+FFFD.
+pub(super) unsafe fn string_from_header(ptr: *const StringHeader) -> Option<Vec<u8>> {
+    crate::common::map_string_header_bytes(ptr, |text| {
+        decode_string_bytes_with_tag(text, EncodingTag(0))
+    })
+}
 
-/// Copy a byte value through the scoped API, or read a crypto string argument.
+/// Copy a byte value through the scoped API, or read a crypto string argument
+/// as it is stored: a caller that knows its encoding decodes it.
 pub(super) unsafe fn bytes_from_ptr(ptr: i64) -> Vec<u8> {
+    argument_from_ptr(ptr, <[u8]>::to_vec)
+}
+
+/// [`bytes_from_ptr`] for an argument without an encoding: a string is UTF-8,
+/// where a lone surrogate is U+FFFD.
+pub(super) unsafe fn utf8_bytes_from_ptr(ptr: i64) -> Vec<u8> {
+    argument_from_ptr(ptr, |text| {
+        decode_string_bytes_with_tag(text, EncodingTag(0))
+    })
+}
+
+unsafe fn argument_from_ptr(ptr: i64, read_text: impl FnOnce(&[u8]) -> Vec<u8>) -> Vec<u8> {
     let addr = ptr as usize;
     if addr < 0x1000 {
         return Vec::new();
@@ -82,13 +100,13 @@ pub(super) unsafe fn bytes_from_ptr(ptr: i64) -> Vec<u8> {
     let hdr = ptr as *const StringHeader;
     let len = (*hdr).byte_len as usize;
     let data = (hdr as *const u8).add(std::mem::size_of::<StringHeader>());
-    std::slice::from_raw_parts(data, len).to_vec()
+    read_text(std::slice::from_raw_parts(data, len))
 }
 
-/// [`bytes_from_ptr`] for an argument that carries key material: the native
+/// [`utf8_bytes_from_ptr`] for an argument that carries key material: the native
 /// copy is cleared when it drops.
 pub(super) unsafe fn secret_bytes_from_ptr(ptr: i64) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(bytes_from_ptr(ptr))
+    Zeroizing::new(utf8_bytes_from_ptr(ptr))
 }
 
 /// Allocate a new Buffer, copy `bytes` into it, return the registered pointer.
@@ -625,6 +643,68 @@ pub(super) fn decode_string_bytes_with_tag(str_bytes: &[u8], tag: EncodingTag) -
     perry_runtime::buffer::string_bytes_in_encoding(str_bytes, tag.0).into_owned()
 }
 
+/// `options[name]`, `None` when it is `undefined` or `null`. Reading it can run
+/// a getter, so a caller roots what it holds.
+unsafe fn option_value(options: f64, name: &str) -> Option<f64> {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let options = scope.root_nanbox_f64(options);
+    if !JSValue::from_bits(options.get_nanbox_u64()).is_pointer() {
+        return None;
+    }
+    let name = js_string_from_bytes(name.as_ptr(), name.len() as u32);
+    let object = perry_runtime::value::js_nanbox_get_pointer(options.get_nanbox_f64());
+    let value = js_object_get_field_by_name(object as *const ObjectHeader, name);
+    (!value.is_undefined() && !value.is_null()).then(|| f64::from_bits(value.bits()))
+}
+
+/// node's `getStringOption(options, "encoding")`: `undefined` when absent.
+pub(super) unsafe fn encoding_option(options: f64) -> f64 {
+    let Some(encoding) = option_value(options, "encoding") else {
+        return f64::from_bits(JSValue::undefined().bits());
+    };
+    perry_runtime::validators::validate_string(encoding, "options.encoding");
+    encoding
+}
+
+/// node's `getUIntOption(options, name)`.
+pub(super) unsafe fn uint_option(options: f64, name: &str) -> Option<u32> {
+    let value = option_value(options, name)?;
+    let is_number = JSValue::from_bits(value.to_bits()).is_number();
+    if is_number && value == f64::from(value as u32) {
+        return Some(value as u32);
+    }
+    perry_runtime::validators::throw_invalid_arg_value(
+        &format!("options.{name}"),
+        "is invalid",
+        &super::mac::inspected(value),
+    )
+}
+
+/// How to decode `value`, an argument that comes with an `encoding`: `None`
+/// when it is no string, as the encoding applies to a string only. An unknown
+/// one throws, so this runs before the caller copies a secret.
+pub(super) unsafe fn string_encoding(value: f64, encoding: f64) -> Option<EncodingTag> {
+    if !JSValue::from_bits(value.to_bits()).is_any_string() {
+        return None;
+    }
+    match super::ecdh::ecdh_input_encoding(encoding) {
+        Ok(tag) => Some(tag),
+        Err(error) => error.throw(),
+    }
+}
+
+/// The bytes of an argument whose [`string_encoding`] is `tag`.
+pub(super) unsafe fn encoded_argument_bytes(
+    value: f64,
+    tag: Option<EncodingTag>,
+) -> Zeroizing<Vec<u8>> {
+    let bytes = Zeroizing::new(bytes_from_ptr(perry_runtime::value::js_ffi_arg_ptr(value)));
+    match tag {
+        Some(tag) => Zeroizing::new(decode_string_bytes_with_tag(&bytes, tag)),
+        None => bytes,
+    }
+}
+
 /// Encode raw `bytes` into a JS string per `tag`, reusing the runtime's
 /// `Buffer#toString(encoding)` codec. Returns a NaN-boxed STRING_TAG value.
 pub(super) unsafe fn encode_bytes_with_tag(bytes: &[u8], tag: EncodingTag) -> f64 {
@@ -783,10 +863,13 @@ pub(super) unsafe fn object_field_string(obj_bits: u64, name: &[u8]) -> Option<S
     string_from_jsvalue(object_field_bits(obj_bits, name)?)
 }
 
-/// The bytes of a string of either form (heap or inline), or of a Buffer,
+/// The UTF-8 bytes of a string of either form (heap or inline), or those of a Buffer,
 /// typed array, DataView or ArrayBuffer; `None` for every other value.
 pub(super) unsafe fn bytes_from_value_bits(bits: u64) -> Option<Vec<u8>> {
-    js_string_bytes(bits).or_else(|| super::mac::buffer_source_bytes(f64::from_bits(bits)))
+    match js_string_bytes(bits).map(Zeroizing::new) {
+        Some(text) => Some(decode_string_bytes_with_tag(&text, EncodingTag(0))),
+        None => super::mac::buffer_source_bytes(f64::from_bits(bits)),
+    }
 }
 
 /// Whether [`bytes_from_value_bits`] reads `value`.
