@@ -27,7 +27,9 @@
 //!   `arr[i]` leaves the fact in place).
 //!
 //! The result is the set of function spans `(lo, hi)`, the key lowering uses
-//! for run-once classes as well.
+//! for run-once classes as well. It is empty for a module no function of which
+//! can use the fact: a strict module (its functions have no global `this`), or
+//! one where no function declaration reads its own `this`.
 
 use std::collections::{HashMap, HashSet};
 use swc_common::{Globals, Mark, SyntaxContext, GLOBALS};
@@ -36,12 +38,11 @@ use swc_ecma_visit::{Visit, VisitMutWith, VisitWith};
 
 mod reach;
 
-pub(crate) fn construct_only_fn_spans(ast_module: &ast::Module) -> HashSet<(u32, u32)> {
-    // Cheap by-name gate: most modules declare no function that is called
-    // with `new`, and the resolver walk is the expensive part.
-    let mut gate = Gate::default();
-    ast_module.visit_with(&mut gate);
-    if !gate.has_new_ident || gate.poisoned {
+pub(crate) fn construct_only_fn_spans(
+    ast_module: &ast::Module,
+    module_strict: bool,
+) -> HashSet<(u32, u32)> {
+    if module_strict || !needs_resolution(ast_module) {
         return HashSet::new();
     }
     GLOBALS.set(&Globals::new(), || {
@@ -75,6 +76,14 @@ pub(crate) fn construct_only_fn_spans(ast_module: &ast::Module) -> HashSet<(u32,
     })
 }
 
+/// Cheap by-name gate: cloning and resolving the module is the expensive part,
+/// and few modules have a function the fact can matter for.
+fn needs_resolution(ast_module: &ast::Module) -> bool {
+    let mut gate = Gate::default();
+    ast_module.visit_with(&mut gate);
+    gate.has_new_ident && gate.decl_reads_this && !gate.poisoned
+}
+
 /// A computed key that is a literal: it cannot be assembled at run time, and
 /// a string spelling `"constructor"` is caught by `Gate::visit_str`.
 fn is_literal_key(mut e: &ast::Expr) -> bool {
@@ -96,10 +105,39 @@ fn is_literal_key(mut e: &ast::Expr) -> bool {
 #[derive(Default)]
 struct Gate {
     has_new_ident: bool,
+    /// Some function declaration reads its own `this` (block-level
+    /// declarations included; `Scan` drops those).
+    decl_reads_this: bool,
     poisoned: bool,
+    /// The walk is where `this` is the receiver of a function declaration.
+    in_decl: bool,
+}
+
+impl Gate {
+    fn with_in_decl(&mut self, in_decl: bool, walk: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.in_decl, in_decl);
+        walk(self);
+        self.in_decl = outer;
+    }
 }
 
 impl Visit for Gate {
+    fn visit_fn_decl(&mut self, n: &ast::FnDecl) {
+        self.with_in_decl(true, |gate| n.function.visit_children_with(gate));
+    }
+    fn visit_function(&mut self, n: &ast::Function) {
+        self.with_in_decl(false, |gate| n.visit_children_with(gate));
+    }
+    fn visit_constructor(&mut self, n: &ast::Constructor) {
+        self.with_in_decl(false, |gate| n.visit_children_with(gate));
+    }
+    fn visit_this_expr(&mut self, _: &ast::ThisExpr) {
+        self.decl_reads_this |= self.in_decl;
+    }
+    // `<this.View />` spells its receiver as an identifier.
+    fn visit_ident(&mut self, i: &ast::Ident) {
+        self.decl_reads_this |= self.in_decl && &*i.sym == "this";
+    }
     fn visit_new_expr(&mut self, n: &ast::NewExpr) {
         if matches!(&*n.callee, ast::Expr::Ident(_)) {
             self.has_new_ident = true;
@@ -214,14 +252,62 @@ impl Visit for Scan {
 
 #[cfg(test)]
 mod tests {
-    use super::construct_only_fn_spans;
+    use super::{construct_only_fn_spans, needs_resolution};
 
     fn spans_for(src: &str) -> usize {
         let ast = perry_parser::parse_typescript(src, "t.ts").expect("parses");
-        construct_only_fn_spans(&ast).len()
+        construct_only_fn_spans(&ast, false).len()
     }
 
     const E: &str = "function E() { return this; }";
+
+    /// Only a declaration that reads its own `this` sends the module through
+    /// the clone and the resolver.
+    #[test]
+    fn only_a_declaration_reading_its_this_needs_resolution() {
+        for (src, expected) in [
+            ("function E() { this.a = 1; } new E();", true),
+            ("function E() { return () => this; } new E();", true),
+            ("function E(a = this) { return a; } new E();", true),
+            ("function E() { return { [this.k]() {} }; } new E();", true),
+            (
+                "function o() { function E() { this.a = 1; } return new E(); }",
+                true,
+            ),
+            (
+                "export const m = new Map(); export function f(x) { return x; }",
+                false,
+            ),
+            (
+                "class A { constructor() { this.a = 1; } m() { return this; } } new A();",
+                false,
+            ),
+            (
+                "function f() { class A { constructor() { this.a = 1; } } return new A(); }",
+                false,
+            ),
+            (
+                "function f() { return function () { return this; }; } new Map();",
+                false,
+            ),
+            ("function E() { this.a = 1; }", false),
+        ] {
+            let ast = perry_parser::parse_typescript(src, "t.ts").expect("parses");
+            assert_eq!(needs_resolution(&ast), expected, "{src}");
+        }
+        let jsx = "function E() { return <this.View />; } new E();";
+        let ast = perry_parser::parse_typescript(jsx, "t.tsx").expect("parses");
+        assert!(needs_resolution(&ast), "{jsx}");
+    }
+
+    /// A strict function has no global `this` for the fact to rule out.
+    #[test]
+    fn strict_module_claims_nothing() {
+        let src = format!("{E} console.log(new E());");
+        let ast = perry_parser::parse_typescript(&src, "t.ts").expect("parses");
+        assert_eq!(construct_only_fn_spans(&ast, false).len(), 1);
+        assert!(construct_only_fn_spans(&ast, true).is_empty());
+    }
 
     #[test]
     fn runtime_assembled_constructor_key_poisons_construct_only() {

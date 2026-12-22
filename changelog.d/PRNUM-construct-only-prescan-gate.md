@@ -1,0 +1,1 @@
+perf(compile): the construct-only pre-scan clones and resolves a module only when it is sloppy and a function declaration in it reads its own `this`. Before, any `new Name(...)` sent the module through the resolver.
