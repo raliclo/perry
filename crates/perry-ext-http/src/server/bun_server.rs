@@ -656,8 +656,10 @@ fn settle_failure(
         return;
     }
     let roots = TransientRootScope::enter();
+    let request = roots.root_nanbox(context.request);
     let response = roots.root_nanbox(context.response);
     let call = invoke_error(context.server_handle, reason);
+    context.request = request.get();
     context.response = response.get();
     match call {
         Some(call) => {
@@ -698,6 +700,7 @@ pub(crate) fn process_request(mut pending: HttpPendingRequest) {
             )
             .bits(),
         );
+        pending.request = req_root.get();
         pending.response = res_root.get();
         settle_failure(
             &mut pending,
@@ -705,12 +708,14 @@ pub(crate) fn process_request(mut pending: HttpPendingRequest) {
             reason,
             PromiseStage::Fetch,
         );
+        pending.request = req_root.get();
         pending.response = res_root.get();
         finalize_or_park_request(&pending);
         return;
     };
 
     let call = invoke_fetch(pending.server_handle, fetch_request);
+    pending.request = req_root.get();
     pending.response = res_root.get();
     if let Some(reason) = call.thrown {
         settle_failure(&mut pending, fetch_request, reason, PromiseStage::Fetch);
@@ -720,6 +725,7 @@ pub(crate) fn process_request(mut pending: HttpPendingRequest) {
         unsafe {
             js_promise_run_microtasks();
         }
+        pending.request = req_root.get();
         pending.response = res_root.get();
         settle_value(
             &mut pending,
@@ -728,6 +734,7 @@ pub(crate) fn process_request(mut pending: HttpPendingRequest) {
             PromiseStage::Fetch,
         );
     }
+    pending.request = req_root.get();
     pending.response = res_root.get();
     finalize_or_park_request(&pending);
 }
@@ -765,7 +772,16 @@ pub(crate) fn process_pending_promises() -> i32 {
                 }) {
                     let request = roots.root_nanbox(entry.request);
                     let response = roots.root_nanbox(entry.response);
-                    settled.push((server, entry, request, response, state, handles_alive));
+                    let promise = roots.root_addr(entry.promise);
+                    settled.push((
+                        server,
+                        entry,
+                        promise,
+                        request,
+                        response,
+                        state,
+                        handles_alive,
+                    ));
                 }
             } else {
                 index += 1;
@@ -774,7 +790,7 @@ pub(crate) fn process_pending_promises() -> i32 {
     }
 
     let count = settled.len() as i32;
-    for (server_handle, entry, request, response, state, handles_alive) in settled {
+    for (server_handle, entry, promise, request, response, state, handles_alive) in settled {
         if !handles_alive {
             remove_request_ip(entry.fetch_request);
             continue;
@@ -790,7 +806,8 @@ pub(crate) fn process_pending_promises() -> i32 {
             h2_stream_headers: Vec::new(),
             is_check_continue: false,
         };
-        let promise = entry.promise as *mut Promise;
+        // An entry settled before this one may have run JS.
+        let promise = promise.get() as *mut Promise;
         if state == 1 {
             settle_value(
                 &mut context,
@@ -811,6 +828,7 @@ pub(crate) fn process_pending_promises() -> i32 {
             } else {
                 unsafe { js_promise_reason(promise) }
             };
+            context.request = request.get();
             context.response = response.get();
             settle_failure(&mut context, entry.fetch_request, reason, entry.stage);
         }
