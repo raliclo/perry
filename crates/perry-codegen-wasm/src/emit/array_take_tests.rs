@@ -24,6 +24,8 @@ for (const k of ["rt_arrayRecordTake", "rt_arrayRecordLength", "rt_getIterator"]
   const f = __memDispatch[k];
   __memDispatch[k] = (...a) => { seen[k] = (seen[k] || 0) + 1; return f(...a); };
 }
+// The id-indexed dispatch cache was built at boot; rebuild it so it calls the wrappers.
+if (typeof __buildMemDispatchCache === "function") __buildMemDispatchCache();
 globalThis.counts = () => {
   const s = Object.keys(seen).sort().map((k) => k + ":" + seen[k]).join(" ");
   seen = {};
