@@ -305,7 +305,10 @@ pub(crate) fn cells_enabled() -> bool {
 /// write barrier, since neither the value it drops nor the value it writes is
 /// ever a heap pointer. A cell that may hold `undefined` steps through the
 /// exact ToNumeric of its two kinds (`undefined` gives NaN) and is not a Number
-/// at a read (`cell_is_number`). Module globals keep their own storage and path.
+/// at a read (`cell_is_number`); so is the cell of a defaulted parameter that
+/// a call may give no value, whatever its node says of the value after the
+/// default (`undef_entry_params`). Module globals keep their own storage and
+/// path.
 pub(crate) fn facts_number_cells(
     facts: &super::ElisionFacts,
     cells: impl IntoIterator<Item = u32>,
@@ -328,7 +331,9 @@ pub(crate) fn facts_number_cells(
 
 /// The cell holds a Number at every read (not `undefined` too).
 pub(crate) fn cell_is_number(ctx: &crate::expr::FnCtx<'_>, id: u32) -> bool {
-    ctx.facts_number_cells.contains(&id) && ctx.wpfacts.number_inputs.contains(&id)
+    ctx.facts_number_cells.contains(&id)
+        && ctx.wpfacts.number_inputs.contains(&id)
+        && !ctx.wpfacts.undef_entry_params.contains(&id)
 }
 
 /// A value read from or stored into a cell of `facts_number_cells`: records

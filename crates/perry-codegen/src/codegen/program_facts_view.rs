@@ -425,6 +425,12 @@ pub struct ElisionFacts {
     /// Locals that hold only Numbers and `undefined` (at least a Number):
     /// their ToInt32 runs no user code (`expr::int32_shadow`).
     pub undef_number_inputs: std::collections::BTreeSet<u32>,
+    /// Defaulted parameters a call may give no value (wpfacts
+    /// `BindingFacts::entry_undef`): the facts of such a local state its
+    /// value once the default is assigned. Its storage holds `undefined`
+    /// before that, which the default's own test reads, so a rule about the
+    /// storage (an R-INT-CELL or R-NUM-CELL cell) must admit it.
+    pub undef_entry_params: std::collections::BTreeSet<u32>,
     /// Number bindings whose every value is an int32 (the wpfacts interval
     /// proof, `BindingFacts::int_range`), never an observable `-0`.
     pub int32_inputs: std::collections::BTreeSet<u32>,

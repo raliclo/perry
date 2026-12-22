@@ -34,6 +34,9 @@
 //! **Exclusions** (a binding with any of these keeps its NaN-boxed slot):
 //! - a TDZ-seeded group (`ScopeSlot::tdz`): a dead-zone read must see `TAG_TDZ`;
 //! - a `const_numbers` binding: R-CONST-CELL already folds its reads;
+//! - a defaulted parameter a call may give no value
+//!   (`ElisionFacts::undef_entry_params`): the default's test must see the
+//!   `undefined` the entry stores, which the i32 word cannot hold;
 //! - a binding that an async function, a generator (or a body the
 //!   async-to-generator pass made one), a CPS async step closure, or any
 //!   closure nested in one declares, names or captures: those bodies reach
@@ -99,6 +102,7 @@ pub(crate) fn admit(
         .filter(|id| {
             map.slot(*id).is_some_and(|s| !s.tdz)
                 && !facts.const_numbers.contains_key(id)
+                && !facts.undef_entry_params.contains(id)
                 && !private_controls(*id)
         })
         .collect();

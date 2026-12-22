@@ -1545,6 +1545,9 @@ fn elision_for(
                 _ => {}
             }
         }
+        if b.entry_undef {
+            out.undef_entry_params.insert(*id);
+        }
         // A Number or `undefined` and nothing else (the negative control
         // `undefnum` claims it for anything that may be a Number).
         if b.prims & prim::NUM != 0
