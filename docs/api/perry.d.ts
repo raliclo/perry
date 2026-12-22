@@ -2932,6 +2932,8 @@ declare module "perry/ui" {
   /** stdlib */
   export function HStackWithInsets(...args: any[]): any;
   /** stdlib */
+  export function HostView(...args: any[]): any;
+  /** stdlib */
   export function Image(...args: any[]): any;
   /** stdlib */
   export function ImageFile(...args: any[]): any;
@@ -3482,6 +3484,8 @@ declare module "perry/ui" {
   /** stdlib */
   export function widgetLockPointer(...args: any[]): any;
   /** stdlib */
+  export function widgetElement(...args: any[]): any;
+  /** stdlib */
   export function widgetMatchParentHeight(...args: any[]): any;
   /** stdlib */
   export function widgetMatchParentWidth(...args: any[]): any;
@@ -3512,6 +3516,8 @@ declare module "perry/ui" {
   /** stdlib */
   export function widgetSetBorderWidth(...args: any[]): any;
   /** stdlib */
+  export function widgetSetClass(...args: any[]): any;
+  /** stdlib */
   export function widgetSetContextMenu(...args: any[]): any;
   /** stdlib */
   export function widgetSetControlSize(...args: any[]): any;
@@ -3535,6 +3541,8 @@ declare module "perry/ui" {
   export function widgetSetHidden(...args: any[]): any;
   /** stdlib */
   export function widgetSetHugging(...args: any[]): any;
+  /** stdlib */
+  export function widgetSetId(...args: any[]): any;
   /** stdlib */
   export function widgetSetMaxWidth(...args: any[]): any;
   /** stdlib */

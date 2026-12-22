@@ -2498,6 +2498,7 @@ Total: 2945 entries across 108 modules.
 - `ForEach` — module
 - `HStack` — module
 - `HStackWithInsets` — module
+- `HostView` — module
 - `Image` — module
 - `ImageFile` — module
 - `ImageGallery` — module
@@ -2773,6 +2774,7 @@ Total: 2945 entries across 108 modules.
 - `widgetAnimatePosition` — module
 - `widgetClearChildren` — module
 - `widgetLockPointer` — module
+- `widgetElement` — module
 - `widgetMatchParentHeight` — module
 - `widgetMatchParentWidth` — module
 - `widgetOnDrop` — module
@@ -2788,6 +2790,7 @@ Total: 2945 entries across 108 modules.
 - `widgetSetBackgroundGradient` — module
 - `widgetSetBorderColor` — module
 - `widgetSetBorderWidth` — module
+- `widgetSetClass` — module
 - `widgetSetContextMenu` — module
 - `widgetSetControlSize` — module
 - `widgetSetDragFile` — module
@@ -2800,6 +2803,7 @@ Total: 2945 entries across 108 modules.
 - `widgetSetHeight` — module
 - `widgetSetHidden` — module
 - `widgetSetHugging` — module
+- `widgetSetId` — module
 - `widgetSetMaxWidth` — module
 - `widgetSetOnClick` — module
 - `widgetSetOnDoubleClick` — module

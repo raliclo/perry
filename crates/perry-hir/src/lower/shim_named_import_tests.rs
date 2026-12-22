@@ -100,6 +100,16 @@ fn every_perry_dispatch_row_is_a_manifest_member() {
                 .map(move |row| format!("{module}.{}", row.method))
         })
         .collect();
+    let missing: Vec<&str> = missing
+        .iter()
+        .map(String::as_str)
+        .chain(
+            perry_dispatch::PERRY_UI_WEB_ONLY
+                .iter()
+                .filter(|(method, _)| perry_api_manifest::module_lacks_member("perry/ui", method))
+                .map(|(method, _)| *method),
+        )
+        .collect();
     assert!(
         missing.is_empty(),
         "missing from the API manifest: {missing:?}"
