@@ -1695,11 +1695,11 @@ fn a_full_a_runtime_poll_sees_first_is_the_one_the_precise_safepoint_runs() {
 }
 
 #[test]
-fn sabotaged_runtime_poll_leaves_the_precise_safepoint_a_budgeted_full_to_drain() {
+fn sabotaged_runtime_poll_opens_a_budgeted_full_the_precise_safepoint_finds() {
     let a = at_threshold_seen_by(true, false, true);
     assert!(
-        a.limit_drains == 1 && a.dead_blocks == 0,
-        "the poll opened the full: the fixture must bite: {a:?}"
+        a.active && a.freed < a.planted,
+        "the poll's budgeted full, not the synchronous one: the fixture must bite: {a:?}"
     );
 }
 

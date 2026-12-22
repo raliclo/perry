@@ -1833,11 +1833,11 @@ fn gc_budgeted_start_or_step(
 /// reclaim already owed) runs the synchronous full, and only a precise
 /// safepoint can: a runtime poll (a regex quantum, the pump, the event loop)
 /// that sees it first leaves it owed to the next one, as an allocation point
-/// does. A budgeted full opened here is at its limit, so the next precise
-/// safepoint drains it whole: as blocking as the synchronous full, without its
-/// dead-block reclaim. False past the deferral slack (no
-/// precise safepoint came), or when only the budgeted cycle may reclaim: the
-/// poll then opens, as before.
+/// does. Opening a budgeted full here would give the same trigger another
+/// collection, one the next precise safepoint mostly finds at its limit and
+/// drains whole: as blocking as the synchronous full, without its dead-block
+/// reclaim. False past the deferral slack (no precise safepoint came), or when
+/// only the budgeted cycle may reclaim: the poll then opens the full.
 fn poll_defers_owed_full() -> bool {
     #[cfg(test)]
     if budgeted_test::POLL_DEFERS_SABOTAGED.with(Cell::get) {
