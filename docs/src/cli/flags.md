@@ -279,6 +279,10 @@ The program's static shape seed image (the precomputed key lists and records of 
 |---|---|
 | `-o, --output <PATH>` | Output executable, bundle, shared library, archive, or object path. |
 | `--platform node\|bun` | Select the JavaScript host global surface. `node` is the default; `bun` installs a real, stable `Bun === globalThis.Bun` namespace and, as JavaScriptCore does, makes a JS call in tail position (`return f(x)`) to another function with the same calling convention reuse its caller's frame on x86-64 and ARM64 macOS, iOS, tvOS, watchOS, visionOS and Linux, on x86-64 Windows, and on WebAssembly (`--target wasip1`, `wasip2` and `web`, through `return_call`, which the host must support), so deep tail recursion does not overflow the stack; such frames are then absent from `Error.stack` (Android, OpenHarmony, ARM64 Windows and arm64_32 watchOS keep every frame), and unbounded tail recursion loops (still stoppable by `worker.terminate()`) instead of throwing `RangeError`. A caller that passes the address of its own stack slots to a helper that may keep it (any but an audited few, such as `push` and object literals) keeps its frame, and `--debug-symbols` keeps every frame. |
+| `--web-layout single\|split` | For `--target web`/`wasm` HTML output. `single` (the default) writes one self-contained `.html`. `split` writes `perry-runtime.<hash>.css`, `perry-runtime.<hash>.js`, `<stem>.<hash>.js`, `<stem>.<hash>.wasm` and `<stem>.html` beside each other, for long-lived caching and a strict CSP; see [Split layout](../platforms/wasm.md#split-layout). Refused with a `.wasm` output path. |
+| `--web-css <URL>` | `--target web`: link a stylesheet in the page, after Perry's own. Repeatable. See [JavaScript libraries](../platforms/wasm.md#javascript-libraries). |
+| `--web-script <URL>` | `--target web`: load a classic script before Perry's scripts, so its globals exist when the program starts. Repeatable; runs in the order given. |
+| `--web-module [NAME=]URL` | `--target web`: `import()` an ES module before the program starts, in the order given, after every `--web-script`; `NAME=` stores its namespace as `globalThis.NAME`. Repeatable. URLs resolve against the page. |
 | `--libc glibc\|musl` | Select Linux libc/linkage; `musl` upgrades the corresponding Linux target to a fully static headless build. |
 | `--app-bundle-id <ID>` | Bundle identifier required by home-screen widget targets. |
 | `--bundle-extensions <DIR>` | Discover and statically bundle native extension packages from a directory. |
@@ -788,6 +792,13 @@ perry app.ts -o app --type-check
 perry app.ts -o app.html --target web-legacy
 perry app.ts -o app.wasm --target web-legacy    # raw module, no bridge
 perry app.ts -o app.html --target web-legacy --minify
+
+# Cacheable web-legacy output: hashed runtime, app script and .wasm, plus dist/app.html
+perry app.ts -o dist/app --target web-legacy --web-layout split
+
+# A web-legacy page that loads three.js (an ES module) and GSAP (a classic script) first
+perry app.ts -o dist/app --target web-legacy --web-layout split \
+  --web-module THREE=./three.module.js --web-script ./gsap.min.js
 ```
 
 ## Next Steps

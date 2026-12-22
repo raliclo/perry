@@ -5188,6 +5188,7 @@ dependencies = [
  "perry-hir",
  "perry-parser",
  "perry-transform",
+ "sha2 0.11.3",
  "wasm-encoder 0.258.3",
 ]
 
