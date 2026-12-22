@@ -2007,7 +2007,8 @@ fn bounded_buffer_read_modify_write_keeps_inline_byte_store() {
     assert!(ir.contains("bytes.hoisted.read"), "{ir}");
     // The loop has two copies. In the fast one, entered with the view
     // admitted, the read and the store are each one bounds test and one byte
-    // access; the slow one admits per access.
+    // access; the slow one admits per access, and what it admits may be a
+    // view over shared storage, so its lanes are unordered.
     let fast_at = ir
         .find("\nfor.byte_view_fast.body.")
         .unwrap_or_else(|| panic!("missing the admitted loop copy:\n{ir}"));
@@ -2018,8 +2019,8 @@ fn bounded_buffer_read_modify_write_keeps_inline_byte_store() {
     for (copy, label, access) in [
         (&ir[fast_at..slow_at], "bufacc.inbounds.", " = load i8, "),
         (&ir[fast_at..slow_at], "bufacc.inbounds.", "  store i8 "),
-        (&ir[slow_at..], "u8c.getv.load.", " = load i8, "),
-        (&ir[slow_at..], "u8c.set.store.", "  store i8 "),
+        (&ir[slow_at..], "u8c.getv.load.", " = load atomic i8, "),
+        (&ir[slow_at..], "u8c.set.store.", "  store atomic i8 "),
     ] {
         let block = copy
             .split("\n\n")

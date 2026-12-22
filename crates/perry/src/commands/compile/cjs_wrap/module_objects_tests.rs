@@ -169,27 +169,50 @@ fn the_wrappers_own_reads_are_proven_one_load_sites() {
 }
 
 /// Every record shares one key sequence, so one slot per key. A key one
-/// module adds to its own record is not a birth key: it must not be read at
-/// another key's slot.
+/// module adds to its own record gets a reserved slot after the birth keys
+/// (R-LATE-SLOTS), whose presence is not claimed: it is never read at another
+/// key's slot.
 #[test]
 fn a_key_one_record_adds_is_not_read_at_a_shared_slot() {
     let b = "module.extra = 1;\nexports.extra = module.extra;\n";
     let (_dir, _names, pf) = solve(&[("b.js", b), ("c.js", C), ("a.js", A)]);
     let dump = pf.dump_text();
     let support = support_index(&pf);
-    let extra: Vec<_> = pf
-        .sites
+    let read = pf.sites.iter().any(|s| {
+        s.module != support
+            && s.key == "extra"
+            && !s.is_call
+            && !s.access.is_store()
+            && s.receivers.iter().any(|r| r.contains("__AnonShape_"))
+    });
+    assert!(read, "{dump}");
+    let records: Vec<_> = pf
+        .templates
         .iter()
-        .filter(|s| s.module != support && s.key == "extra" && !s.is_call && !s.access.is_store())
-        .filter(|s| s.receivers.iter().any(|r| r.contains("__AnonShape_")))
+        .filter(|t| t.late_keys.iter().any(|k| k == "extra"))
         .collect();
-    assert!(!extra.is_empty(), "{dump}");
-    for s in extra {
-        assert!(
-            !proven(&s.verdict),
-            "an added record key was proven\n{dump}"
-        );
-    }
+    assert_eq!(records.len(), 1, "b.js's record alone adds the key\n{dump}");
+    let record = records[0];
+    let extra = record
+        .fields
+        .iter()
+        .find(|f| f.key == "extra")
+        .expect("a field");
+    assert!(!extra.definite, "the key may be absent\n{dump}");
+    let slot = extra.slot.expect("a reserved slot") as usize;
+    assert!(
+        slot >= record.birth_keys.len(),
+        "no birth key's slot\n{dump}"
+    );
+    assert_eq!(
+        record
+            .fields
+            .iter()
+            .filter(|f| f.slot == extra.slot)
+            .count(),
+        1,
+        "a slot of its own\n{dump}"
+    );
     // The records' shared keys stay proven around it.
     assert!(
         pf.sites

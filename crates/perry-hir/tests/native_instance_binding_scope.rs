@@ -195,7 +195,7 @@ export function widthLike(q: any): number {
     };
 
     let arm_a = normalise(body_of(&lower(&ARM.replace("NAME", "notO")), "widthLike"));
-    let arm_b = normalise(body_of(&lower(&ARM.replace("NAME", "O")), "widthLike"));
+    let arm_b = normalise(body_of(&lower(&ARM.replace("NAME", "O   ")), "widthLike"));
 
     assert_eq!(
         arm_a, arm_b,

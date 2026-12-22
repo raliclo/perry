@@ -107,11 +107,14 @@ export function fromExpr(a: number[], lo: number, n: number): number {
 
 #[test]
 fn a_literal_start_keeps_the_i32_copy_without_an_entry_test() {
+    // The call keeps the loop from having a call-free copy, whose exits enter
+    // this one part-way through and make it read the counter.
     let body = function_ir(
         r#"
+declare function tick(): void;
 export function fromLiteral(a: number[], n: number): number {
   let c = 0;
-  for (let i = 0; i < n; i++) { c = c + a[i]; }
+  for (let i = 0; i < n; i++) { c = c + a[i]; tick(); }
   return c;
 }
 "#,

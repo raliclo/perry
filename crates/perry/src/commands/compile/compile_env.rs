@@ -77,6 +77,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_EXACT_SUM",
     "PERRY_EXPORT_DEMAND",
     "PERRY_EXTRA_LINK_ARGS",
+    "PERRY_FACTS_ABUF_LEN",
     "PERRY_FACTS_ARGALIAS",
     "PERRY_FACTS_ARGSBIRTH",
     "PERRY_FACTS_ARGSKEY",
@@ -314,6 +315,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_INLINE_PURE_ARGS",
     "PERRY_INT32_OPERANDS",
     "PERRY_INT32_SHADOWS",
+    "PERRY_INT_ADD",
     "PERRY_INT_CMP_BRANCH",
     "PERRY_INT_CMP_RANGED",
     "PERRY_INT_CMP_SABOTAGE",
@@ -323,6 +325,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_INT_TWIN",
     "PERRY_INT_VALUED_LOCALS",
     "PERRY_IOM_KEYS",
+    "PERRY_IOM_VALUE_READS",
     "PERRY_IOS_SYSROOT",
     "PERRY_ISUM_DUMP",
     "PERRY_JSCVT",
@@ -486,6 +489,7 @@ pub(super) const COMPILE_ENV_VARS: &[&str] = &[
     "PERRY_TA_PARAM_F64_READ",
     "PERRY_TA_SLICE_DIAG",
     "PERRY_TA_STORE_LANE",
+    "PERRY_TA_VIEW_NULLISH_SABOTAGE",
     "PERRY_TOINT32_LOCAL",
     "PERRY_TRANSITION_IC_PROBE",
     "PERRY_TREE_SHAKE",
@@ -886,6 +890,18 @@ const COMPILE_ENV_EXCLUSIONS: &[(&str, &str)] = &[
     (
         "PERRY_INLINE_DEBUG",
         "Prints lowering diagnostics; no emitted instructions depend on the report.",
+    ),
+    (
+        "PERRY_GUARD_BIND_TEST_CHILD",
+        "Marks the child process of a unit test; no compile reads it.",
+    ),
+    (
+        "PERRY_GUARD_BIND_TRACE",
+        "Writes IR/report files or diagnostic output without changing emitted objects.",
+    ),
+    (
+        "PERRY_IOM_DUMP",
+        "Writes IR/report files or diagnostic output without changing emitted objects.",
     ),
     (
         "PERRY_LAYOUT_REPORT",

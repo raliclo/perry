@@ -3067,7 +3067,9 @@ fn bigint_binary_result_live_across_collection_keeps_a_precise_root() {
                 init: Some(Expr::Binary {
                     byte_offset: 0,
                     op: BinaryOp::Mul,
-                    left: Box::new(Expr::BigInt("1n".to_string())),
+                    // Past the region-local i128 form, so the product is a
+                    // heap BigInt.
+                    left: Box::new(Expr::BigInt(format!("0x1{}n", "0".repeat(32)))),
                     right: Box::new(Expr::BigInt("2n".to_string())),
                 }),
             },
@@ -3093,9 +3095,11 @@ fn bigint_binary_result_live_across_collection_keeps_a_precise_root() {
         "the BigInt result local must be bound as a precise root before the collection point:\n{probe}"
     );
     assert_eq!(
-        probe.matches("call void @js_shadow_slot_bind").count(),
-        1,
-        "the fixture has exactly one pointer-bearing frame local, so its root must be the BigInt result:\n{probe}"
+        probe[..collection]
+            .matches("call void @js_shadow_slot_bind")
+            .count(),
+        2,
+        "the wide literal and the BigInt result are the two rooted values:\n{probe}"
     );
     assert!(
         probe[collection..].contains("load double, ptr "),
