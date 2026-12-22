@@ -29,6 +29,14 @@ own tests, which also run as a `perry` unit test:
 node --test crates/perry/src/commands/compile/run_pipeline/wasi-fs.test.mjs
 ```
 
+The words a `declare function` call passes (NaN-boxed tags, doubles with the
+sign bit set, addresses and ids above 2^31) have their own host test, also run
+as a `perry` unit test:
+
+```sh
+node --test crates/perry/src/commands/compile/run_pipeline/perry-host.test.mjs
+```
+
 The runner reads `tests/parity/snapshots/<platform>-web/<subject>.json`.
 A missing snapshot means no known failures, not a skipped check. Exit 0 means
 the selection matches its snapshots, 1 means divergence, and 2 means a harness
