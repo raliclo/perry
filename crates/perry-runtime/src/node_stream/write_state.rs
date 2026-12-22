@@ -88,19 +88,18 @@ pub(super) fn writable_sync(stream: f64) -> bool {
 
 /// `writable.write(chunk, encoding, cb)`.
 pub(super) fn write_writable_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -> f64 {
-    if writable_side_ended(stream)
-        || has_truthy_hidden(stream, hidden_transform_end_pending_key())
-        || has_truthy_hidden(stream, hidden_transform_finishing_key())
-    {
-        let err = writable_write_after_end_error();
-        let _ = emit_stream_event(stream, literal_string_value(b"error"), &[err]);
-        return f64::from_bits(TAG_FALSE);
-    }
     if JSValue::from_bits(chunk.to_bits()).is_null() {
         throw_writable_null_chunk();
     }
     if !has_truthy_hidden(stream, hidden_writable_object_mode_key()) {
         crate::validators::refuse_key_chunk(chunk);
+    }
+    if writable_side_ended(stream)
+        || has_truthy_hidden(stream, hidden_transform_end_pending_key())
+        || has_truthy_hidden(stream, hidden_transform_finishing_key())
+    {
+        reject_write_after_end(stream, if is_callable_value(enc) { enc } else { cb });
+        return f64::from_bits(TAG_FALSE);
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let s = scope.root_nanbox_f64(stream);
@@ -114,7 +113,7 @@ pub(super) fn write_writable_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -
         // stream (already destroyed) emits nothing more. Without a callback
         // nothing can observe the error, so none is built.
         if is_callable_value(callback.get_nanbox_f64()) {
-            let err = scope.root_nanbox_f64(writable_destroyed_error());
+            let err = scope.root_nanbox_f64(writable_destroyed_error("write"));
             queue_write_error_callback(callback.get_nanbox_f64(), err.get_nanbox_f64());
         }
         return f64::from_bits(TAG_FALSE);
@@ -138,9 +137,40 @@ pub(super) fn write_writable_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -
     ret
 }
 
-/// node's `new ERR_STREAM_DESTROYED('write')`.
-fn writable_destroyed_error() -> f64 {
-    let msg = b"Cannot call write after a stream was destroyed";
+/// node's `_write` on an ended stream: `process.nextTick(cb, err)`, then
+/// `errorOrDestroy(stream, err, true)`.
+fn reject_write_after_end(stream: f64, callback: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_nanbox_f64(stream);
+    let callback = scope.root_nanbox_f64(callback);
+    let err = scope.root_nanbox_f64(writable_write_after_end_error());
+    if is_callable_value(callback.get_nanbox_f64()) {
+        // The queue the destroy events use, so the callback comes first from
+        // synchronous code and from a promise reaction alike.
+        crate::builtins::js_queue_microtask(write_error_closure(
+            crate::fn_info!(ns_write_error_tick, 0),
+            callback.get_nanbox_f64(),
+            err.get_nanbox_f64(),
+        ));
+    }
+    if stream_destroyed(s.get_nanbox_f64()) {
+        return;
+    }
+    if stream_auto_destroy_enabled(s.get_nanbox_f64()) {
+        destroy_stream(s.get_nanbox_f64(), err.get_nanbox_f64());
+    } else if readable_hidden_error(s.get_nanbox_f64()).is_none() {
+        set_hidden_value(s.get_nanbox_f64(), hidden_error_key(), err.get_nanbox_f64());
+        crate::builtins::js_queue_microtask(write_error_closure(
+            crate::fn_info!(ns_emit_error_tick, 0),
+            s.get_nanbox_f64(),
+            err.get_nanbox_f64(),
+        ));
+    }
+}
+
+/// node's `new ERR_STREAM_DESTROYED(method)`.
+pub(super) fn writable_destroyed_error(method: &str) -> f64 {
+    let msg = format!("Cannot call {method} after a stream was destroyed");
     let s = crate::string::js_string_from_bytes(msg.as_ptr(), msg.len() as u32);
     crate::node_submodules::register_error_code_pub(s, "ERR_STREAM_DESTROYED");
     let err = crate::error::js_error_new_with_message(s);
@@ -149,13 +179,30 @@ fn writable_destroyed_error() -> f64 {
 
 /// `process.nextTick(cb, err)` for a write that never started.
 fn queue_write_error_callback(callback: f64, err: f64) {
+    let info = crate::fn_info!(ns_write_error_tick, 0);
+    crate::builtins::js_queue_next_tick(write_error_closure(info, callback, err));
+}
+
+/// A queued closure over `target` (a callback or a stream) and an error.
+fn write_error_closure(info: *const crate::closure::JsFunctionInfo, target: f64, err: f64) -> i64 {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let callback = scope.root_nanbox_f64(callback);
+    let target = scope.root_nanbox_f64(target);
     let err = scope.root_nanbox_f64(err);
-    let closure = js_closure_alloc(crate::fn_info!(ns_write_error_tick, 0), 2);
-    js_closure_set_capture_f64(closure, 0, callback.get_nanbox_f64());
+    let closure = js_closure_alloc(info, 2);
+    js_closure_set_capture_f64(closure, 0, target.get_nanbox_f64());
     js_closure_set_capture_f64(closure, 1, err.get_nanbox_f64());
-    crate::builtins::js_queue_next_tick(closure as i64);
+    closure as i64
+}
+
+/// node's `emitErrorNT` for a stream that is not destroyed by the error.
+extern "C" fn ns_emit_error_tick(
+    closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+) -> f64 {
+    let stream = js_closure_get_capture_f64(closure, 0);
+    let err = js_closure_get_capture_f64(closure, 1);
+    let _ = emit_stream_event(stream, literal_string_value(b"error"), &[err]);
+    f64::from_bits(TAG_UNDEFINED)
 }
 
 extern "C" fn ns_write_error_tick(

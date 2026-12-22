@@ -482,7 +482,24 @@ extern "C" fn ns_writable_finish_microtask(
         hidden_finish_scheduled_key(),
         f64::from_bits(TAG_FALSE),
     );
-    if !has_truthy_hidden(stream, hidden_finish_emitted_key()) {
+    let destroyed = stream_destroyed(stream);
+    // node's `needFinish`: an error or `destroy()` since `end()` cancels
+    // `finish`, unless a `_final` (a Transform always has one) completed.
+    let errored = destroyed
+        || (!stream_auto_destroy_enabled(stream) && readable_hidden_error(stream).is_some());
+    let cancelled = errored
+        && !is_transform_stream(stream)
+        && !has_truthy_hidden(stream, hidden_writable_final_invoked_key());
+    if cancelled {
+        if is_callable_value(callback) {
+            let scope = crate::gc::RuntimeHandleScope::new();
+            let stream = scope.root_nanbox_f64(stream);
+            let callback = scope.root_nanbox_f64(callback);
+            let err = readable_hidden_error(stream.get_nanbox_f64())
+                .unwrap_or_else(|| write_state::writable_destroyed_error("end"));
+            call_listener_args(stream.get_nanbox_f64(), callback.get_nanbox_f64(), &[err]);
+        }
+    } else if !has_truthy_hidden(stream, hidden_finish_emitted_key()) {
         set_hidden_value(
             stream,
             hidden_finish_emitted_key(),
@@ -493,6 +510,10 @@ extern "C" fn ns_writable_finish_microtask(
             call_listener_args(stream, callback, &[]);
         }
         emit_stream_event_via_method(stream, literal_string_value(b"finish"));
+        // `destroy()` has queued its own `close`.
+        if destroyed {
+            return f64::from_bits(TAG_UNDEFINED);
+        }
         let readable_done = get_hidden_value(stream, hidden_readable_flag_key()).is_none()
             || has_truthy_hidden(stream, hidden_end_emitted_key());
         if readable_done {
