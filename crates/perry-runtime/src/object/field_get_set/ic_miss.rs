@@ -866,6 +866,11 @@ fn private_instance_element_is_present(
         return private_storage_key_by_id(declaring_class_id, evaluation_id, name)
             .is_present(storage.get_nanbox_f64());
     }
+    if evaluation_id == PRIVATE_TEMPLATE_EVALUATION_ID
+        && private_brand_element(declaring_class_id).is_present(storage.get_nanbox_f64())
+    {
+        return true;
+    }
     let brand = private_brand_id(declaring_class_id, evaluation_id);
     match unsafe { private_element_holder(storage.get_nanbox_f64()) } {
         Some(KeyTarget::Object(holder)) => unsafe {
@@ -878,6 +883,23 @@ fn private_instance_element_is_present(
     }
 }
 
+/// The name of a class's brand element (`perry_hir::private_names::
+/// private_brand_key`): no source private name spells it.
+static PRIVATE_BRAND_ELEMENT: &str = "[[Brand]]";
+
+/// The brand of class `class_id` as a private element (#11791). A class
+/// family's layout lists it, so an instance keeps its layout when the brand
+/// is added: the add fills the element's slot. A holder whose layout does not
+/// list it carries the brand in its shape's brand list ([`private_brand_id`]);
+/// never both.
+fn private_brand_element(class_id: u32) -> std::rc::Rc<PrivateStorageKey> {
+    private_storage_key_by_id(
+        class_id,
+        PRIVATE_TEMPLATE_EVALUATION_ID,
+        PRIVATE_BRAND_ELEMENT,
+    )
+}
+
 /// The name a class takes in its brand-check messages.
 fn private_class_display_name(class_id: u32) -> String {
     super::super::class_registry::class_name_for_id(class_id)
@@ -885,8 +907,9 @@ fn private_class_display_name(class_id: u32) -> String {
         .unwrap_or_else(|| "anonymous".to_string())
 }
 
-/// Install one class's instance-private brand on `obj` (#11791): move `obj`
-/// to the shape that also carries the brand.
+/// Install one class's instance-private brand on `obj` (#11791): fill the
+/// brand element its class family's layout lists, else move `obj` to the
+/// shape that also carries the brand.
 ///
 /// A class contributes one brand regardless of how many private methods or
 /// accessors it declares. Re-installing that brand on the same object is the
@@ -912,12 +935,22 @@ pub extern "C" fn js_private_brand_add(obj: f64, declaring_class_id: u32) -> f64
             private_class_display_name(declaring_class_id)
         ));
     };
-    let added = match holder {
-        KeyTarget::Object(holder) => unsafe {
-            crate::object::shapes::transition_object_shape_add_brand(holder, brand)
-        },
-        KeyTarget::Function(p) => unsafe { crate::closure::props::fn_private_add_brand(p, brand) },
-    };
+    let element = (evaluation_id == PRIVATE_TEMPLATE_EVALUATION_ID)
+        .then(|| private_brand_element(declaring_class_id));
+    if let Some(element) = &element {
+        if element.fill_optional(obj.get_nanbox_f64(), f64::from_bits(crate::value::TAG_TRUE)) {
+            return obj.get_nanbox_f64();
+        }
+    }
+    let added = !element.is_some_and(|e| e.is_present(obj.get_nanbox_f64()))
+        && match holder {
+            KeyTarget::Object(holder) => unsafe {
+                crate::object::shapes::transition_object_shape_add_brand(holder, brand)
+            },
+            KeyTarget::Function(p) => unsafe {
+                crate::closure::props::fn_private_add_brand(p, brand)
+            },
+        };
     if !added {
         throw_private_type_error(&format!(
             "Cannot initialize private methods of class {} twice on the same object",
@@ -955,6 +988,19 @@ pub extern "C" fn js_private_field_add(
         std::slice::from_raw_parts(field_name_ptr, field_name_len as usize)
     })
     .unwrap_or_else(|| throw_private_type_error("Invalid private field name"));
+    // Without a fresh evaluation of the template the element is the
+    // template's own: a family instance fills the slot its layout gave the
+    // last one.
+    if !private_template_may_be_evaluated(declaring_class_id)
+        && private_storage_key_by_id(
+            declaring_class_id,
+            PRIVATE_TEMPLATE_EVALUATION_ID,
+            field_name,
+        )
+        .fill_cached(obj.get_nanbox_f64(), value.get_nanbox_f64())
+    {
+        return value.get_nanbox_f64();
+    }
     let storage =
         private_instance_value_name(declaring_class_id, field_name, obj.get_nanbox_f64(), None);
     if storage.is_present(obj.get_nanbox_f64()) {

@@ -459,6 +459,23 @@ fn symbol_atom(
     (name, hash)
 }
 
+/// [`symbol_atom`] of a known symbol by its key spelling
+/// (`codegen::static_prototype::symbol_key_spelling`).
+fn known_symbol_atom(
+    llmod: &mut LlModule,
+    strings: &mut StringPool,
+    emitted: &mut BTreeMap<String, String>,
+    module_prefix: &str,
+    spelling: &str,
+) -> Option<(String, u64)> {
+    let symbol = spelling.strip_prefix('\u{1}')?;
+    let key = match symbol.strip_prefix("@@wk:") {
+        Some(index) => create_families::ImageKey::WellKnown(index.parse().ok()?),
+        None => create_families::ImageKey::Registered(symbol.strip_prefix("@@for:")?.to_string()),
+    };
+    Some(symbol_atom(llmod, strings, emitted, module_prefix, &key))
+}
+
 thread_local! {
     /// R-CLASS-PROTO-IMAGE: the module (by prefix) whose prototype key lists
     /// were emitted last, and per class id the key records global and the
@@ -510,18 +527,11 @@ fn emit_prototype_key_lists(
             let Ok(name) = std::str::from_utf8(name) else {
                 break;
             };
-            let key = if let Some(symbol) = name.strip_prefix('\u{1}') {
-                let image = if let Some(index) = symbol.strip_prefix("@@wk:") {
-                    match index.parse() {
-                        Ok(index) => create_families::ImageKey::WellKnown(index),
-                        Err(_) => break,
-                    }
-                } else if let Some(desc) = symbol.strip_prefix("@@for:") {
-                    create_families::ImageKey::Registered(desc.to_string())
-                } else {
-                    break;
-                };
-                symbol_atom(llmod, strings, atoms, module_prefix, &image)
+            let key = if name.starts_with('\u{1}') {
+                match known_symbol_atom(llmod, strings, atoms, module_prefix, name) {
+                    Some(key) => key,
+                    None => break,
+                }
             } else {
                 match atom(llmod, strings, atoms, name) {
                     Some(atom) => (atom, fnv1a(name.as_bytes())),
@@ -1133,7 +1143,11 @@ fn emit_desc(
                 } else {
                     key.attrs()
                 };
-            (atom.clone(), fnv1a(key.spelling().as_bytes()), attrs, *slot)
+            // A symbol atom's hash is of its spelling past the `\u{1}` mark
+            // (`symbol_atom`).
+            let spelling = key.spelling();
+            let hashed = spelling.strip_prefix('\u{1}').unwrap_or(spelling);
+            (atom.clone(), fnv1a(hashed.as_bytes()), attrs, *slot)
         })
         .collect::<Vec<_>>();
     let image_keys = crate::codegen::realm_image::emit_layout_key_list(
@@ -1447,9 +1461,15 @@ pub(crate) fn emit_module_layouts(
         if !owned_families.contains(&class.id) {
             continue;
         }
+        let mut key_atom = |llmod: &mut LlModule, k: &FamilyKey| match k {
+            FamilyKey::Symbol(s) => {
+                known_symbol_atom(llmod, strings, &mut atoms, module_prefix, s).map(|(a, _)| a)
+            }
+            _ => atom(llmod, strings, &mut atoms, k.spelling()),
+        };
         let mut named = Vec::with_capacity(fam.keys.len());
         for (k, slot) in &fam.keys {
-            match atom(llmod, strings, &mut atoms, k.spelling()) {
+            match key_atom(llmod, k) {
                 Some(a) => named.push((k.clone(), a, *slot)),
                 None => continue 'class,
             }
@@ -1469,7 +1489,7 @@ pub(crate) fn emit_module_layouts(
         for v in &fam.variants {
             let mut vnamed = Vec::with_capacity(v.keys.len());
             for (k, slot) in &v.keys {
-                match atom(llmod, strings, &mut atoms, k.spelling()) {
+                match key_atom(llmod, k) {
                     Some(a) => vnamed.push((k.clone(), a, *slot)),
                     None => break,
                 }

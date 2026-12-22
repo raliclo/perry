@@ -65,6 +65,7 @@ pub(crate) struct PrivateFieldSite<'e> {
     receiver_is_brand_owner: bool,
     pub(super) is_static: bool,
     static_final: Option<StaticFinal>,
+    family: Option<super::private_family::FamilyElement>,
 }
 
 /// The declaring class's completed static shape (#11791,
@@ -131,7 +132,12 @@ pub(crate) fn private_field_site<'e>(
     if class_id == 0 {
         return None;
     }
-    let static_final = if is_static {
+    let family = if is_static {
+        None
+    } else {
+        super::private_family::element(ctx, class_id, property)
+    };
+    let static_final = if is_static || family.is_some() {
         None
     } else {
         crate::codegen::static_private_class::static_private_field_slot(ctx, class_name, property)
@@ -144,13 +150,15 @@ pub(crate) fn private_field_site<'e>(
         receiver_is_brand_owner: *receiver_is_brand_owner,
         is_static,
         static_final,
+        family,
     })
 }
 
-/// Where a hit's slot comes from: the completed static shape, or the site
-/// word the runtime published.
+/// Where a hit's slot comes from: the completed static shape, the class's
+/// family layout, or the site word the runtime published.
 enum SiteHit {
     Static(StaticFinal),
+    Family(super::private_family::FamilyElement),
     Word(String),
 }
 
@@ -161,15 +169,15 @@ struct Probe {
 }
 
 /// The inline half shared by reads and writes: the receiver tests, then the
-/// shape compared with the declaring class's completed static id (when there
-/// is one) and with the site word. Returns each hit block with where its slot
+/// shape compared with the declaring class's completed static id or family
+/// words (when there are any) and with the site word. Returns each hit block with where its slot
 /// comes from; the miss block is empty. Leaves no block current.
 fn emit_site_probe(
     ctx: &mut FnCtx<'_>,
     obj: &str,
     class_id: u32,
     site: &str,
-    static_final: Option<StaticFinal>,
+    access: &PrivateFieldSite<'_>,
 ) -> Probe {
     let shape_idx = ctx.new_block("pfield.shape");
     let miss_idx = ctx.new_cold_block("pfield.miss");
@@ -194,7 +202,17 @@ fn emit_site_probe(
     let shape_ptr = blk.inttoptr(I64, &shape_addr);
     let shape = blk.load(I32, &shape_ptr);
     let mut hits = Vec::new();
-    if let Some(sf) = static_final {
+    if let Some(family) = &access.family {
+        let hit_idx = ctx.new_block("pfield.hit_family");
+        let word_idx = ctx.new_block("pfield.word");
+        let hit_l = ctx.block_label(hit_idx);
+        let word_l = ctx.block_label(word_idx);
+        let on_family = super::private_family::emit_word_test(ctx, family, &shape);
+        ctx.block().cond_br(&on_family, &hit_l, &word_l);
+        hits.push((hit_idx, SiteHit::Family(family.clone())));
+        ctx.current_block = word_idx;
+    }
+    if let Some(sf) = access.static_final {
         let hit_idx = ctx.new_block("pfield.hit_final");
         let word_idx = ctx.new_block("pfield.word");
         let hit_l = ctx.block_label(hit_idx);
@@ -228,6 +246,9 @@ fn emit_slot_ptr(ctx: &mut FnCtx<'_>, hit: &SiteHit, payload: &str) -> String {
     let off = match hit {
         SiteHit::Static(sf) => {
             crate::target_layout::layout_key_off(ctx.target_triple, hit.form(), sf.slot).to_string()
+        }
+        SiteHit::Family(el) => {
+            crate::target_layout::layout_key_off(ctx.target_triple, hit.form(), el.slot).to_string()
         }
         SiteHit::Word(word) => {
             let blk = ctx.block();
@@ -309,7 +330,7 @@ pub(crate) fn lower_get(
     let brand_owner = lower_brand_owner(ctx, &site, &obj)?;
     let name_label = emit_string_literal_global(ctx, site.field_name);
     let cache = emit_private_site_cache(ctx, 1);
-    let probe = emit_site_probe(ctx, &obj, site.class_id, &cache, site.static_final);
+    let probe = emit_site_probe(ctx, &obj, site.class_id, &cache, &site);
     let join_idx = ctx.new_block("pfield.join");
     let join_l = ctx.block_label(join_idx);
 
@@ -319,7 +340,7 @@ pub(crate) fn lower_get(
         ctx.current_block = *hit_idx;
         let slot_ptr = emit_slot_ptr(ctx, hit, &probe.payload);
         let value = ctx.block().load(DOUBLE, &slot_ptr);
-        if matches!(hit, SiteHit::Word(_)) {
+        if !matches!(hit, SiteHit::Static(_)) {
             let bits = ctx.block().bitcast_double_to_i64(&value);
             emit_present_check(ctx, &bits, &miss_l);
         }
@@ -463,7 +484,7 @@ pub(super) fn lower_set_operands(
     let value_kind = super::StoredValue::of_value(
         super::expr_produces_non_pointer_bits_by_construction(ctx, value),
     );
-    let probe = emit_site_probe(ctx, obj, site.class_id, &cache, site.static_final);
+    let probe = emit_site_probe(ctx, obj, site.class_id, &cache, site);
     let miss_l = ctx.block_label(probe.miss_idx);
     let join_idx = ctx.new_block("pfield.join");
     let join_l = ctx.block_label(join_idx);
@@ -477,6 +498,14 @@ pub(super) fn lower_set_operands(
                 stored.push(emit_raw_store(ctx, val, &slot_ptr, &miss_l, &join_l));
             }
             SiteHit::Static(_) => {
+                stored.push(emit_boxed_store(
+                    ctx, obj, val, &slot_ptr, value_kind, &join_l,
+                ));
+            }
+            // Every slot of a class family is an `Any` lane.
+            SiteHit::Family(_) => {
+                let bits = ctx.block().load(I64, &slot_ptr);
+                emit_present_check(ctx, &bits, &miss_l);
                 stored.push(emit_boxed_store(
                     ctx, obj, val, &slot_ptr, value_kind, &join_l,
                 ));
@@ -543,6 +572,7 @@ impl SiteHit {
     fn form(&self) -> crate::target_layout::HeaderForm {
         match self {
             SiteHit::Static(s) => s.form(),
+            SiteHit::Family(_) => crate::target_layout::HeaderForm::Meta,
             // The runtime-published site word names its own layout; the
             // form is the class's, whose instances all have the meta word.
             SiteHit::Word(_) => crate::target_layout::HeaderForm::Meta,

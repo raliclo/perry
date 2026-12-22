@@ -73,6 +73,11 @@ pub(super) fn try_lower_private_method_call(
     let static_id =
         crate::codegen::static_private_class::class_static_private_final(ctx, class_name)
             .map(|(id, _)| id);
+    let family = crate::expr::private_family::element(
+        ctx,
+        class_id,
+        &perry_hir::private_names::private_brand_key(class_id),
+    );
     // #11791: inside the proven-`this` clone of the declaring class, `this` is
     // exactly that class (the clone's call-site guard matched its class id
     // and a shape it accepts), so `this.#m()` calls `#m`'s own clone when one
@@ -103,8 +108,14 @@ pub(super) fn try_lower_private_method_call(
         };
         let name_label = emit_string_literal_global(ctx, field_name);
         let guard_site = emit_private_site_cache(ctx, 1);
-        let guarded =
-            emit_private_site_guard(ctx, &recv, class_id, &guard_site, static_id, |ctx| {
+        let guarded = emit_private_site_guard(
+            ctx,
+            &recv,
+            class_id,
+            &guard_site,
+            static_id,
+            family.as_ref(),
+            |ctx| {
                 ctx.block().call(
                     DOUBLE,
                     "js_private_method_guard",
@@ -117,7 +128,8 @@ pub(super) fn try_lower_private_method_call(
                         (PTR, &guard_site),
                     ],
                 )
-            });
+            },
+        );
         // Root the guarded receiver across the arguments, each argument
         // across the ones after it, then re-read everything below the last
         // collection point.

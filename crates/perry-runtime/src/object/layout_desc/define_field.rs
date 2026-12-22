@@ -28,7 +28,7 @@ pub(crate) enum DefinedFill {
 /// As [`super::family_store`].
 pub(crate) unsafe fn family_define_field(receiver: f64, key: f64, value: f64) -> DefinedFill {
     let Some(obj) = layout_receiver(receiver, key) else {
-        return DefinedFill::Declined;
+        return family_define_symbol_field(receiver, key, value);
     };
     if family_desc_of(obj).is_none() {
         return DefinedFill::Declined;
@@ -38,6 +38,38 @@ pub(crate) unsafe fn family_define_field(receiver: f64, key: f64, value: f64) ->
         return DefinedFill::Declined;
     }
     fill_defined(obj, key, LAYOUT_KEY_LATE, value)
+}
+
+/// [`family_define_field`] of a field whose computed key is a symbol the
+/// family's layout lists (`[Symbol.toStringTag] = v`).
+unsafe fn family_define_symbol_field(receiver: f64, key: f64, value: f64) -> DefinedFill {
+    let bits = receiver.to_bits();
+    if bits & !crate::value::POINTER_MASK != crate::value::POINTER_TAG
+        || crate::symbol::js_is_symbol(key) == 0
+    {
+        return DefinedFill::Declined;
+    }
+    let obj = (bits & crate::value::POINTER_MASK) as *mut ObjectHeader;
+    if family_desc_of(obj).is_none() {
+        return DefinedFill::Declined;
+    }
+    let gc = crate::gc::header_from_trusted_user_ptr(obj.cast());
+    if (*gc)._reserved
+        & (crate::gc::OBJ_FLAG_HAS_DESCRIPTORS
+            | crate::gc::OBJ_FLAG_FROZEN
+            | crate::gc::OBJ_FLAG_SEALED
+            | crate::gc::OBJ_FLAG_NO_EXTEND)
+        != 0
+    {
+        return DefinedFill::Declined;
+    }
+    let symbol = (key.to_bits() & crate::value::POINTER_MASK) as usize;
+    crate::symbol::note_symbol_key_installed(symbol);
+    if crate::object::shaped_symbols::fill_listed_hole(obj, symbol, value.to_bits(), 0) {
+        DefinedFill::Filled
+    } else {
+        DefinedFill::Declined
+    }
 }
 
 /// A new data descriptor fills an optional slot when its writable,

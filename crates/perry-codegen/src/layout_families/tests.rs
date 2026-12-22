@@ -352,6 +352,48 @@ fn a_constructor_lists_its_keys_in_first_store_order() {
     assert_eq!(reserved("Exit"), ["e", "o", "r", "only"]);
 }
 
+/// A class with private methods or accessors is a family whose layout lists
+/// the brand ahead of the class's own fields and keeps its slot after them;
+/// a subclass keeps its parent's slots. A known-symbol field is a key too.
+#[cfg(not(feature = "native-frontend-host"))]
+#[test]
+fn private_brands_and_known_symbol_fields_are_family_elements() {
+    let hir = lower(
+        "class B { a = 1; #x = 2; #m() { return this.#x; } run() { return this.#m(); } }\n\
+         class D extends B { b = 3; get #g() { return this.b; } read() { return this.#g; } }\n\
+         class T { [Symbol.toStringTag] = \"T\"; c = 4; [Symbol.for(\"k\")] = 5; }\n\
+         const local = Symbol(); class L { [local] = 1; c = 4; }\n",
+    );
+    let id = |name: &str| hir.classes.iter().find(|c| c.name == name).unwrap().id;
+    let layouts = compute([("m.ts", &hir)], true, &BTreeMap::new());
+    let keys = |name: &str| layouts.families[&id(name)].keys.clone();
+    let brand = |c| FamilyKey::Brand(perry_hir::private_names::private_brand_key(c));
+    let name = |n: &str| FamilyKey::Name(n.to_string());
+    let (b, d) = (id("B"), id("D"));
+    let x = FamilyKey::Private(perry_hir::private_names::private_value_key(b, "#x"));
+    let base = vec![(brand(b), 2), (name("a"), 0), (x, 1)];
+    assert_eq!(keys("B"), base);
+    assert_eq!(
+        keys("D"),
+        [base, vec![(brand(d), 4), (name("b"), 3)]].concat()
+    );
+    let tag = crate::codegen::static_prototype::symbol_key_spelling("@@__perry_wk_toStringTag");
+    let symbols = [tag.unwrap(), "\u{1}@@for:k".to_string()].map(FamilyKey::Symbol);
+    assert_eq!(
+        keys("T"),
+        [
+            (symbols[0].clone(), 1),
+            (name("c"), 0),
+            (symbols[1].clone(), 2)
+        ]
+    );
+    assert!(symbols[0].name().is_none() && !symbols[0].is_private());
+    assert!(
+        !layouts.families.contains_key(&id("L")),
+        "a symbol the compiler does not name"
+    );
+}
+
 /// THR3: a constructor's literal data definition is a family key with
 /// the definition's attributes, at its statement position; an all-default
 /// one, an accessor, a computed key, a key also stored by `[[Set]]` and a

@@ -964,7 +964,8 @@ pub(crate) fn apply_field_initializers_recursive(
         // Temporarily swap class_stack so `this.field` in the init
         // resolves against the correct class.
         ctx.class_stack.push(class_name_in_chain.clone());
-        let private_class_id = private_element_class_id(ctx, &class_name_in_chain).to_string();
+        let private_cid = private_element_class_id(ctx, &class_name_in_chain);
+        let private_class_id = private_cid.to_string();
         // Private methods/accessors are installed before fields and share a
         // single per-class brand. Private fields are added individually below
         // so their initializer ordering and duplicate check remain observable.
@@ -975,10 +976,21 @@ pub(crate) fn apply_field_initializers_recursive(
                 .cloned()
                 .map(|slot| ctx.block().load(DOUBLE, &slot))
                 .unwrap_or_else(|| double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
-            ctx.block().call(
-                DOUBLE,
-                "js_private_brand_add",
-                &[(DOUBLE, &this_val), (I32, &private_class_id)],
+            let brand = double_literal(f64::from_bits(crate::nanbox::TAG_TRUE));
+            crate::expr::private_family::emit_claim(
+                ctx,
+                private_cid,
+                &perry_hir::private_names::private_brand_key(private_cid),
+                &this_val,
+                &brand,
+                true,
+                |ctx| {
+                    ctx.block().call(
+                        DOUBLE,
+                        "js_private_brand_add",
+                        &[(DOUBLE, &this_val), (I32, &private_class_id)],
+                    );
+                },
             );
         }
         // The run of this class's field definitions (`layout_read::field_run_plan`).
@@ -1068,15 +1080,27 @@ pub(crate) fn apply_field_initializers_recursive(
                 let key_idx = ctx.strings.intern(&prop);
                 let key_global = format!("@{}", ctx.strings.entry(key_idx).handle_global);
                 let key = ctx.block().load(DOUBLE, &key_global);
-                ctx.block().call(
-                    DOUBLE,
-                    "js_private_field_add",
-                    &[
-                        (DOUBLE, &this_val),
-                        (I32, &private_class_id),
-                        (DOUBLE, &key),
-                        (DOUBLE, &value),
-                    ],
+                let scalar =
+                    crate::expr::expr_produces_non_pointer_bits_by_construction(ctx, &init_expr);
+                crate::expr::private_family::emit_claim(
+                    ctx,
+                    private_cid,
+                    &perry_hir::private_names::private_value_key(private_cid, &prop),
+                    &this_val,
+                    &value,
+                    scalar,
+                    |ctx| {
+                        ctx.block().call(
+                            DOUBLE,
+                            "js_private_field_add",
+                            &[
+                                (DOUBLE, &this_val),
+                                (I32, &private_class_id),
+                                (DOUBLE, &key),
+                                (DOUBLE, &value),
+                            ],
+                        );
+                    },
                 );
                 continue;
             }

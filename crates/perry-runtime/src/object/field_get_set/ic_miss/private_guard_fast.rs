@@ -128,9 +128,9 @@ struct PrivateShapeProof {
     name: &'static str,
     /// A field (kind 0) or the class brand (methods and accessors).
     is_field: bool,
-    /// `NO_ELEMENT_SLOT`, or the slot of a field the shape lists as optional
-    /// (a class family's): present only while this object's slot holds no
-    /// hole, which every hit reads.
+    /// `NO_ELEMENT_SLOT`, or the slot of a field or brand the shape lists as
+    /// optional (a class family's): present only while this object's slot
+    /// holds no hole, which every hit reads.
     element_slot: u32,
 }
 
@@ -318,19 +318,26 @@ fn private_shape_proof_learn(
     // The template namespace: the callers established that no fresh
     // evaluation is involved.
     let mut element_slot = NO_ELEMENT_SLOT;
-    let present = if is_field {
-        let storage = private_storage_key_by_id(class_id, PRIVATE_TEMPLATE_EVALUATION_ID, interned);
-        // A layout's optional element (a class family's) is present per
-        // object: the proof names its slot.
-        unsafe {
-            if let Some(slot) =
-                crate::object::key_attrs::object_optional_private_slot(object, storage.as_bytes())
-            {
-                element_slot = slot;
-            }
-            crate::object::key_attrs::object_key_has_private_entry(object, storage.as_bytes())
-        }
+    let storage = if is_field {
+        private_storage_key_by_id(class_id, PRIVATE_TEMPLATE_EVALUATION_ID, interned)
     } else {
+        private_brand_element(class_id)
+    };
+    // A layout's optional element (a class family's) is present per object:
+    // the proof names its slot.
+    let listed = unsafe {
+        if let Some(slot) =
+            crate::object::key_attrs::object_optional_private_slot(object, storage.as_bytes())
+        {
+            element_slot = slot;
+        }
+        crate::object::key_attrs::object_key_has_private_entry(object, storage.as_bytes())
+    };
+    let present = if is_field || listed {
+        listed
+    } else {
+        // The brand is a fact of the shape: no slot of this object says it.
+        element_slot = NO_ELEMENT_SLOT;
         unsafe {
             crate::object::shapes::object_has_brand(
                 object,
@@ -396,19 +403,35 @@ unsafe fn private_site_hit(obj: f64, class_id: u32, site: *const u64) -> bool {
     }
     // A class family's element is present only while its slot holds no hole
     // (`private_element_present`), so a field word's hit reads this object's
-    // slot. A method site's word is a bare ShapeId and has no slot bits.
+    // slot. A method site's word has slot bits only for a family's brand
+    // element.
     let off = (word >> 32) & PRIVATE_FIELD_SITE_SLOT_MASK;
     off == 0 || *((object as *const u8).add(off as usize) as *const u64) != crate::value::TAG_HOLE
 }
 
-/// Publish a proven receiver shape to `site`.
+/// Publish a proven receiver shape to `site`, with the slot of the brand
+/// element when the shape lists the brand as one. (The compiled compare of a
+/// bare ShapeId never equals such a word; [`private_site_hit`] reads it.)
 #[inline]
 unsafe fn private_site_publish(class_id: u32, site: *mut u64, proof: PrivateShapeProof) {
     if site.is_null() || private_template_may_be_evaluated(class_id) {
         return;
     }
+    let slot = match proof.element_slot {
+        NO_ELEMENT_SLOT => 0,
+        slot => {
+            let inline = crate::object::shapes::shape_live_inline_slot_count_of_receiver(
+                proof.shape_id.0,
+            )
+            .is_some_and(|live| slot < live && slot <= PRIVATE_FIELD_SITE_MAX_SLOT);
+            if !inline {
+                return;
+            }
+            u64::from(crate::object::header::meta_form_slot_off(slot)) << 32
+        }
+    };
     (*(site as *const std::sync::atomic::AtomicU64)).store(
-        u64::from(proof.shape_id.0),
+        u64::from(proof.shape_id.0) | slot,
         std::sync::atomic::Ordering::Relaxed,
     );
 }

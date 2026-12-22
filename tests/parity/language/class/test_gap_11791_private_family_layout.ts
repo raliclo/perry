@@ -1,0 +1,170 @@
+// A class with private methods or accessors is born on one layout that lists
+// its brand and private fields as absent until each is defined. Nothing may
+// see an element earlier, later, or on another object than Node does.
+const attempt = (label: string, f: () => unknown) => {
+  try {
+    console.log(label, f());
+  } catch (e: any) {
+    console.log(label, e.name + ": " + e.message);
+  }
+};
+
+class Point {
+  #x = 1;
+  y = 2;
+  #z;
+  #sum(k: number) { return this.#x + this.y + k; }
+  get #twice() { return this.#x * 2; }
+  set #twice(v: number) { this.#x = v / 2; }
+  get #readOnly() { return 7; }
+  set #writeOnly(v: number) { this.y = v; }
+  static has(o: any) { return [#x in o, #sum in o, #twice in o].join(); }
+  static sum(o: any, k: number) { return o.#sum(k); }
+  static twice(o: any) { return o.#twice; }
+  static setX(o: any, v: number) { o.#x = v; return o.#x; }
+  bump() { this.#twice += 2; return this.#sum(10); }
+  z() { return this.#z; }
+  badRead() { return (this as any).#writeOnly; }
+  badWrite() { (this as any).#readOnly = 1; }
+  badMethod() { (this as any).#sum = 1; }
+  w(v: number) { this.#writeOnly = v; return this.y; }
+}
+const p = new Point();
+console.log(Point.has(p), p.bump(), p.z(), p.w(5), JSON.stringify(p), Object.keys(p), p);
+for (const [name, o] of [
+  ["plain", {}], ["array", []], ["fn", () => 1], ["proxy", new Proxy(p, {})], ["child", Object.create(p)],
+  ["proto", Point.prototype],
+] as [string, any][]) {
+  attempt(name + " has", () => Point.has(o));
+  attempt(name + " sum", () => Point.sum(o, 1));
+  attempt(name + " twice", () => Point.twice(o));
+  attempt(name + " setX", () => Point.setX(o, 1));
+}
+attempt("primitive in", () => Point.has(3));
+attempt("undefined sum", () => Point.sum(undefined, 1));
+attempt("badRead", () => p.badRead());
+attempt("badWrite", () => p.badWrite());
+attempt("badMethod", () => p.badMethod());
+
+// A parent constructor runs before the subclass's brand and fields exist.
+const seen: string[] = [];
+class Base {
+  a = 1;
+  #own = "base";
+  #hidden() { return this.#own; }
+  constructor(mode?: string) {
+    seen.push(Derived.probe(this));
+    if (mode === "call") seen.push(attemptText(() => Derived.call(this)));
+    if (mode === "keys") for (let i = 0; i < 20; i++) (this as any)["k" + i] = i;
+    if (mode === "delete") delete (this as any).a;
+  }
+  reveal() { return this.#hidden(); }
+}
+const attemptText = (f: () => unknown) => {
+  try { return String(f()); } catch (e: any) { return e.name + ": " + e.message; }
+};
+class Derived extends Base {
+  #own = "derived";
+  b = 2;
+  #hidden() { return this.#own; }
+  static probe(o: any) { return [#own in o, #hidden in o].join(); }
+  static call(o: any) { return o.#hidden(); }
+  show() { return this.#hidden() + "/" + this.reveal(); }
+}
+class Leaf extends Derived { c = 3; }
+for (const mode of [undefined, "call", "keys", "delete"]) {
+  const d = new Derived(mode);
+  console.log(mode, seen.splice(0).join(" | "), Derived.probe(d), d.show(), Object.keys(d).join());
+}
+const leaf = new Leaf();
+console.log(seen.splice(0).join(" | "), Derived.probe(leaf), leaf.show(), Object.keys(leaf).join(), leaf);
+
+// A private element is no property: a frozen object still takes it.
+class Frozen { constructor() { Object.freeze(this); } }
+class OnFrozen extends Frozen {
+  #v = 1;
+  #m() { return ++this.#v; }
+  run() { return this.#m(); }
+}
+const onFrozen = new OnFrozen();
+console.log(onFrozen.run(), onFrozen.run(), Object.isFrozen(onFrozen));
+
+// Reflect.construct with another newTarget runs only the target's elements.
+const target: any = Derived;
+const half: any = Reflect.construct(Base, [], target);
+seen.length = 0;
+console.log(half instanceof Derived, Derived.probe(half), half.reveal(), attemptText(() => half.show()));
+
+// A returned object takes the elements, once.
+class Returns { constructor(o?: any) { if (o) return o; } }
+class Stamp extends Returns {
+  #m() { return "stamped"; }
+  static has(o: any) { return #m in o; }
+  static call(o: any) { return o.#m(); }
+}
+const other: any = { q: 1 };
+new Stamp(other);
+console.log(Stamp.has(other), Stamp.call(other), Object.keys(other).join(), other);
+attempt("twice", () => new Stamp(other));
+const own = new Stamp();
+console.log(Stamp.has(own), Stamp.call(own));
+attempt("own twice", () => new Stamp(own));
+const arr: any = [1, 2];
+new Stamp(arr);
+console.log(Stamp.has(arr), Stamp.call(arr), arr);
+
+// An initializer that throws leaves the elements defined so far.
+let leaked: any;
+class Throws {
+  #first = 1;
+  #second = (() => { leaked = this; throw new Error("half way"); })();
+  #third = 3;
+  #m() { return "m"; }
+  static state(o: any) { return [#first in o, #second in o, #third in o, #m in o].join(); }
+  static third(o: any) { return o.#third; }
+  static m(o: any) { return o.#m(); }
+}
+attempt("throws", () => new Throws());
+console.log(Throws.state(leaked), Throws.m(leaked));
+attempt("third", () => Throws.third(leaked));
+
+// Nested classes own their names; an inner class reads the outer's.
+class Outer {
+  #v = "outer";
+  #name() { return "outer." + this.#v; }
+  Inner = class {
+    #v = "inner";
+    #name() { return "inner." + this.#v; }
+    both(o: Outer) { return this.#name() + "," + (#v in (o as any)); }
+  };
+  run() { const i = new this.Inner(); return this.#name() + " " + i.both(this) + " " + i.both(i as any); }
+}
+console.log(new Outer().run());
+
+// Each evaluation of one class expression has names of its own.
+const make = () => class Made {
+  #m() { return "ok"; }
+  static has(o: any) { return #m in o; }
+  call(o: any) { return o.#m(); }
+};
+const A = make(), B = make();
+const a = new A(), b = new B();
+console.log(A.has(a), A.has(b), B.has(b), B.has(a), a.call(a), attemptText(() => a.call(b)));
+
+// Static private members are the constructor's alone.
+class Counter {
+  static #count = 0;
+  static #next() { return ++Counter.#count; }
+  #id = Counter.#next();
+  #show() { return "#" + this.#id; }
+  toString() { return this.#show(); }
+  static peek(o: any) { return o.#count; }
+}
+console.log(String(new Counter()), String(new Counter()), Counter.peek(Counter));
+attempt("static on instance", () => Counter.peek(new Counter()));
+
+// Later changes of the object keep its elements.
+const q: any = new Point();
+q.extra = 1; delete q.y; q.y = 9;
+Object.freeze(q);
+console.log(Point.has(q), Point.setX(q, 41), Point.sum(q, 0), Object.keys(q).join());

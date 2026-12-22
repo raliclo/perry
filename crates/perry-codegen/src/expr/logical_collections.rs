@@ -118,8 +118,12 @@ pub(crate) fn emit_private_site_guard(
     class_id: u32,
     site: &str,
     static_id: Option<u32>,
+    family: Option<&super::private_family::FamilyElement>,
     miss: impl FnOnce(&mut FnCtx<'_>) -> String,
 ) -> String {
+    if let Some(family) = family {
+        return emit_private_family_guard(ctx, obj, class_id, family, miss);
+    }
     let probe_idx = ctx.new_block("psite.shape");
     let miss_idx = ctx.new_cold_block("psite.miss");
     let join_idx = ctx.new_block("psite.join");
@@ -178,6 +182,51 @@ pub(crate) fn emit_private_site_guard(
     ctx.current_block = join_idx;
     ctx.block()
         .phi(DOUBLE, &[(obj, &probe_l), (&slow, &slow_end)])
+}
+
+/// [`emit_private_site_guard`] for an element of a class family: a receiver
+/// at one of the family's layout words holds the element exactly while its
+/// slot is not the hole, so the site needs no word of its own.
+fn emit_private_family_guard(
+    ctx: &mut FnCtx<'_>,
+    obj: &str,
+    class_id: u32,
+    family: &super::private_family::FamilyElement,
+    miss: impl FnOnce(&mut FnCtx<'_>) -> String,
+) -> String {
+    let word_idx = ctx.new_block("pfamily.word");
+    let slot_idx = ctx.new_block("pfamily.slot");
+    let miss_idx = ctx.new_cold_block("pfamily.miss");
+    let join_idx = ctx.new_block("pfamily.join");
+    let word_l = ctx.block_label(word_idx);
+    let slot_l = ctx.block_label(slot_idx);
+    let miss_l = ctx.block_label(miss_idx);
+    let join_l = ctx.block_label(join_idx);
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(obj);
+    let recv = crate::expr::receiver_range::emit_fused_receiver_test(blk, &bits);
+    let inert = emit_private_template_inert(blk, class_id);
+    let ready = blk.and(crate::types::I1, &recv.is_object_pointer, &inert);
+    blk.cond_br(&ready, &word_l, &miss_l);
+
+    ctx.current_block = word_idx;
+    let word_ptr = crate::expr::receiver_range::emit_field_ptr(ctx.block(), &recv.biased, 4);
+    let word = ctx.block().load(I32, &word_ptr);
+    let on_family = super::private_family::emit_word_test(ctx, family, &word);
+    ctx.block().cond_br(&on_family, &slot_l, &miss_l);
+
+    ctx.current_block = slot_idx;
+    let present = super::private_family::emit_present(ctx, family, &recv.biased);
+    ctx.block().cond_br(&present, &join_l, &miss_l);
+
+    ctx.current_block = miss_idx;
+    let slow = miss(ctx);
+    let slow_end = ctx.block_label(ctx.current_block);
+    ctx.block().br(&join_l);
+
+    ctx.current_block = join_idx;
+    ctx.block()
+        .phi(DOUBLE, &[(obj, &slot_l), (&slow, &slow_end)])
 }
 
 fn guarded_map_number_key_delete(ctx: &mut FnCtx<'_>, map_handle: &str, key_box: &str) -> String {
@@ -1054,12 +1103,18 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             if *kind == 0 && *op < 2 && class_id != 0 {
                 let site = emit_private_site_cache(ctx, 1);
                 let (kind, op) = (*kind, *op);
+                let family = super::private_family::element(
+                    ctx,
+                    class_id,
+                    &perry_hir::private_names::private_value_key(class_id, field_name),
+                );
                 return Ok(emit_private_site_guard(
                     ctx,
                     &obj,
                     class_id,
                     &site,
                     None,
+                    family.as_ref(),
                     |ctx| {
                         ctx.block().call(
                             DOUBLE,

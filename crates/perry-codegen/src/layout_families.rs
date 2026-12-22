@@ -59,6 +59,18 @@ pub enum FamilyKey {
     /// definition is the runtime's claim (`js_private_field_add`), which
     /// fills the slot's hole.
     Private(String),
+    /// The brand of a class with private methods or accessors on the chain
+    /// (#11791), an `ENTRY_PRIVATE` element like a private field, stored
+    /// under `perry_hir::private_names::private_brand_key`. Its slot holds
+    /// the hole until the class's brand add (`js_private_brand_add`), so an
+    /// instance a parent constructor hands out carries no brand of its
+    /// subclass yet.
+    Brand(String),
+    /// A field whose computed key is a known symbol (`[Symbol.toStringTag] =
+    /// v`), as the atom spelling `codegen::static_prototype::
+    /// symbol_key_spelling` gives it. Its definition fills the slot's hole
+    /// (the runtime's `layout_desc::family_define_field`).
+    Symbol(String),
     /// A string-named property its constructor defines with a literal data
     /// descriptor (`Object.defineProperty(this, "k", {value, ...})`), whose
     /// attributes are not all default: the byte is the key's
@@ -76,7 +88,7 @@ impl FamilyKey {
     pub fn name(&self) -> Option<&str> {
         match self {
             FamilyKey::Name(n) | FamilyKey::Defined(n, _) => Some(n),
-            FamilyKey::Private(_) => None,
+            FamilyKey::Private(_) | FamilyKey::Brand(_) | FamilyKey::Symbol(_) => None,
         }
     }
 
@@ -84,7 +96,11 @@ impl FamilyKey {
     /// qualified storage name.
     pub fn spelling(&self) -> &str {
         match self {
-            FamilyKey::Name(n) | FamilyKey::Private(n) | FamilyKey::Defined(n, _) => n,
+            FamilyKey::Name(n)
+            | FamilyKey::Private(n)
+            | FamilyKey::Brand(n)
+            | FamilyKey::Symbol(n)
+            | FamilyKey::Defined(n, _) => n,
         }
     }
 
@@ -104,7 +120,20 @@ impl FamilyKey {
     }
 
     pub fn is_private(&self) -> bool {
-        matches!(self, FamilyKey::Private(_))
+        matches!(self, FamilyKey::Private(_) | FamilyKey::Brand(_))
+    }
+
+    /// Is the key the known symbol spelled `spelling`
+    /// (`codegen::static_prototype::symbol_key_spelling`)?
+    pub fn is_symbol(&self, spelling: &str) -> bool {
+        matches!(self, FamilyKey::Symbol(s) if s == spelling)
+    }
+
+    /// Does the key take a slot after the layout's other keys of its tier
+    /// ([`assign_slots`])? No compiled access of a program key names these
+    /// slots, so the other keys keep their constructor-order ones.
+    fn trails(&self) -> bool {
+        matches!(self, FamilyKey::Brand(_) | FamilyKey::Symbol(_))
     }
 }
 
@@ -895,6 +924,21 @@ fn own_keys(
     let mut reserved: Vec<String> = Vec::new();
     let receiver_free_init =
         |f: &perry_hir::ClassField| f.init.as_ref().is_none_or(|e| !mentions_receiver(e));
+    // Private elements keyed by the class's own id: a fresh evaluation's and
+    // a specialized class's carry another.
+    let own_private = class.specialized_from.is_none() && !fresh;
+    if class.has_private_instance_brand() {
+        if !own_private {
+            return Err("private brand of a fresh evaluation or specialized class".into());
+        }
+        // The brand is added before the class's first field definition.
+        defined.push((
+            FamilyKey::Brand(perry_hir::private_names::private_brand_key(class.id)),
+            false,
+        ));
+        defined_open = false;
+        unobserved = false;
+    }
     for f in &class.fields {
         // A class capture (`__perry_cap_*`) is never defined by the
         // field-initialisation phase (`field_init` skips it): the
@@ -909,16 +953,12 @@ fn own_keys(
             continue;
         }
         // A private field: its element joins the layout under its qualified
-        // storage name. A brand (private methods or accessors) would move
-        // the instance off its layout, and a specialized class's elements
-        // carry another class's id.
+        // storage name.
         if f.origin.is_definition()
             && f.is_private
             && f.key_expr.is_none()
             && f.decorators.is_empty()
-            && !class.has_private_instance_brand()
-            && class.specialized_from.is_none()
-            && !fresh
+            && own_private
         {
             unobserved &= receiver_free_init(f);
             let key = FamilyKey::Private(
@@ -929,6 +969,24 @@ fn own_keys(
             }
             // The claim is a runtime call: no later key is an unchecked
             // initialization.
+            defined_open = false;
+            unobserved = false;
+            continue;
+        }
+        // A field keyed by a known symbol. The class of a fresh evaluation
+        // keeps its evaluated keys per evaluation.
+        let symbol = f
+            .key_expr
+            .as_ref()
+            .filter(|_| !fresh && f.origin.is_definition() && f.decorators.is_empty())
+            .and_then(Expr::known_symbol)
+            .and_then(|key| crate::codegen::static_prototype::symbol_key_spelling(&key));
+        if let Some(spelling) = symbol {
+            let key = FamilyKey::Symbol(spelling);
+            if defined.iter().any(|(x, _)| *x == key) {
+                return Err("declared field: symbol key defined twice".into());
+            }
+            defined.push((key, false));
             defined_open = false;
             unobserved = false;
             continue;
@@ -983,7 +1041,7 @@ fn own_keys(
                 let why = if f.key_expr.is_some() {
                     "computed key"
                 } else if f.is_private {
-                    "private name (brand, fresh evaluation, specialized class or decorator)"
+                    "private name (fresh evaluation, specialized class or decorator)"
                 } else if !f.decorators.is_empty() {
                     "decorator"
                 } else if f.origin.is_capture() {
@@ -2034,7 +2092,7 @@ fn colour_candidates<'a>(
 /// permutation of the layout's key positions and agree along a parent chain:
 /// an inherited key takes its parent's slot. A coloured key takes its colour
 /// slot when that is free and inside the layout; every other key the lowest
-/// free slot.
+/// free slot, a class brand or symbol key after the rest.
 pub fn assign_slots(
     raw: &[(u32, u32, Vec<FamilyKey>, usize)],
     colored: &BTreeMap<String, (u32, u32)>,
@@ -2091,17 +2149,18 @@ pub fn assign_slots(
                 }
             }
         }
-        let mut out: Vec<u32> = Vec::with_capacity(n);
-        for (pos, s) in slots.into_iter().enumerate() {
-            let s = s.unwrap_or_else(|| {
-                let s = tier(pos)
-                    .find(|s| !taken[*s])
-                    .expect("a tier has a free slot for each of its keys");
-                taken[s] = true;
-                s as u32
-            });
-            out.push(s);
+        for trails in [false, true] {
+            for (pos, k) in keys.iter().enumerate() {
+                if slots[pos].is_none() && k.trails() == trails {
+                    let s = tier(pos)
+                        .find(|s| !taken[*s])
+                        .expect("a tier has a free slot for each of its keys");
+                    taken[s] = true;
+                    slots[pos] = Some(s as u32);
+                }
+            }
         }
+        let out: Vec<u32> = slots.into_iter().flatten().collect();
         done[i] = Some(out.clone());
         out
     }

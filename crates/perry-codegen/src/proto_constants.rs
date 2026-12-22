@@ -852,7 +852,7 @@ fn holder_class(ctx: &crate::expr::FnCtx<'_>, class: &str, property: &str) -> Op
         .get(&cid)?
         .keys
         .iter()
-        .find(|(k, _)| k == property)
+        .find(|(k, _)| k == property || k.is_symbol(property))
         .map(|(_, slot)| *slot);
     let chain = crate::codegen::static_prototype::chain(ctx, class, property)?;
     let &(holder_cid, _) = chain.last()?;

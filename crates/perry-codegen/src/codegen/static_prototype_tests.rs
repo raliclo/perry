@@ -55,6 +55,18 @@ fn evaluated_parent_is_a_candidate_only_with_its_admitted_family() {
     assert!(births(&leaf, &ProgramLayouts::default()).is_empty());
 }
 #[test]
+fn a_private_method_is_no_key_of_the_static_prototype() {
+    let hir = module(
+        "/private",
+        "class P { #v = 1; a() { return this.#m(); } #m() { return this.#v; } get #g() { return 1; } z() { return this.#g; } }",
+        300,
+    );
+    let result = births(&hir, &ProgramLayouts::default());
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].shape.keys, b"constructor\0a\0z\0");
+    assert_eq!(result[0].shape.constfn.len(), 2);
+}
+#[test]
 fn nested_evaluation_needs_the_structural_run_once_program_proof() {
     let (mut leaf, mut layouts, _) = fixture();
     leaf.classes[0].is_nested = true;

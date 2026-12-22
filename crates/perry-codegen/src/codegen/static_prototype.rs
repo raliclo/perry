@@ -55,12 +55,8 @@ pub(crate) fn collect(
                     Some("known-symbol-member")
                 } else if !c.decorators.is_empty() {
                     Some("decorated-class")
-                } else if c
-                    .methods
-                    .iter()
-                    .any(|m| !m.decorators.is_empty() || m.name.starts_with('#'))
-                {
-                    Some("decorated-or-private-method")
+                } else if c.methods.iter().any(|m| !m.decorators.is_empty()) {
+                    Some("decorated-method")
                 } else {
                     None
                 };
@@ -92,7 +88,9 @@ pub(crate) fn collect(
                     }
                 };
                 let mut members = std::collections::BTreeMap::new();
-                for m in &c.methods {
+                // A private method or accessor is no property of the prototype
+                // (the runtime's `class_prototype_member_names`).
+                for m in c.methods.iter().filter(|m| !m.name.starts_with('#')) {
                     if members
                         .insert(m.name.clone(), (m.id, Some(m), 2u8))
                         .is_some()

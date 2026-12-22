@@ -1398,6 +1398,10 @@ mod slot_order_tests;
 #[path = "runtime_layouts/hole_tests.rs"]
 mod hole_tests;
 
+#[cfg(test)]
+#[path = "runtime_layouts/private_element_tests.rs"]
+mod private_element_tests;
+
 const fn runtime_layout_word(name: &str) -> u32 {
     const fn same(a: &str, b: &str) -> bool {
         let a = a.as_bytes();
@@ -1879,6 +1883,10 @@ const fn runtime_layout_word(name: &str) -> u32 {
     if same(name, "DEFINED_HOLE") {
         return test_layout_word(9);
     }
+    #[cfg(test)]
+    if same(name, "PRIVATE_ELEMENTS") {
+        return test_layout_word(13);
+    }
     panic!("runtime descriptor absent from native catalog");
 }
 
@@ -1887,7 +1895,7 @@ const fn runtime_layout_word(name: &str) -> u32 {
 /// rows. They are runtime layouts like the native ones, so their shape is
 /// installed at their first birth; no startup walk sees them.
 #[cfg(test)]
-const TEST_LAYOUT_ROWS: u32 = 13;
+const TEST_LAYOUT_ROWS: u32 = 14;
 #[cfg(not(test))]
 const TEST_LAYOUT_ROWS: u32 = 0;
 
@@ -1895,7 +1903,7 @@ const TEST_LAYOUT_ROWS: u32 = 0;
 /// the band (the family rows a literal test descriptor takes). Rows 0..10 are
 /// the `runtime_layout!` test layouts above, 10..13 the hand-written test
 /// descriptors (`decl_prototype_birth_tests`, `class_family_birth`,
-/// `hole_tests`). Counted from the native rows, so a native row added on
+/// `hole_tests`), 13 `private_element_tests`. Counted from the native rows, so a native row added on
 /// either side of a merge moves the band instead of landing a test layout on
 /// a native row (the empty ordinary row is the last native one). The word
 /// carries the physical row minus [`LAYOUT_ROW_BIAS`] like every row word.
