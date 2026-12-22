@@ -1551,6 +1551,9 @@ mod class_value;
 #[path = "private_name_tests.rs"]
 mod private_name;
 
+#[path = "super_call_tests.rs"]
+mod super_call;
+
 #[path = "weak_ref_tests.rs"]
 mod weak_ref;
 
