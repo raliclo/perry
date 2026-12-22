@@ -101,9 +101,6 @@ use crate::types::{DOUBLE, I1, I16, I32, I64, I8};
 
 /// `perry_abi::GC_FLAG_FORWARDED` in the header word's second byte.
 const FORWARDED_I32: &str = "32768";
-/// The raw-f64 element-kind bits in the Array's `_reserved` half-word
-/// (`GC_ARRAY_RAW_F64_LAYOUT | GC_ARRAY_RAW_F64_HOLES`).
-const ARRAY_F64_KIND_BITS_I16: &str = "4224"; // 0x1080
 /// The header bits a layout note clears (`GC_LAYOUT_ALL_POINTERS | GC_ARRAY_ELEMENT_SHAPE`,
 /// 0x2000 | 0x0800): an element add must find both clear, else the guarded store notes.
 const ARRAY_NOTE_BITS_I16: &str = "10240"; // 0x2800

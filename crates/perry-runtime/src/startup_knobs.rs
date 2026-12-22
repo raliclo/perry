@@ -34,7 +34,7 @@ const PREFIX: &[u8] = b"PERRY_";
 
 static FIRST_ENTRY_TAKEN: AtomicBool = AtomicBool::new(false);
 
-thread_local! {
+crate::perry_thread_local! {
     static WALK_ALLOWED: Cell<bool> = const { Cell::new(false) };
 }
 
