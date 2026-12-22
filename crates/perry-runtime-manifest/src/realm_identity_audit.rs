@@ -150,14 +150,15 @@ pub(crate) fn reaches_identity(
     fns: &BTreeMap<String, Vec<String>>,
     body: &str,
 ) -> Option<Vec<String>> {
-    reaches_identity_from(fns, body, fns.get(body).map_or(&[][..], Vec::as_slice))
+    let defs = |name: &str| fns.get(name).map(Vec::as_slice);
+    reaches_identity_from(&defs, body, defs(body).unwrap_or_default())
 }
 
 /// [`reaches_identity`] from the body's own definitions `defs` (those of
 /// the file that declares it, where that file defines it: another crate's
-/// `fn data` is not `getter!(data, ..)`'s).
+/// `fn data` is not `getter!(data, ..)`'s). `lookup` names a callee's bodies.
 pub(crate) fn reaches_identity_from<'a>(
-    fns: &'a BTreeMap<String, Vec<String>>,
+    lookup: &dyn Fn(&str) -> Option<&'a [String]>,
     body: &str,
     defs: &'a [String],
 ) -> Option<Vec<String>> {
@@ -174,8 +175,8 @@ pub(crate) fn reaches_identity_from<'a>(
                         return Some(p);
                     }
                     if seen.insert(c.clone()) {
-                        if let Some(d) = fns.get(&c) {
-                            next.push((d.as_slice(), p));
+                        if let Some(d) = lookup(&c) {
+                            next.push((d, p));
                         }
                     }
                 }
@@ -241,7 +242,13 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/..")).to_path_buf()
     }
 
-    fn runtime() -> (Vec<Value>, BTreeMap<String, Vec<String>>) {
+    /// The declarations, the bodies of every crate together, and each
+    /// crate's own.
+    fn runtime() -> (
+        Vec<Value>,
+        BTreeMap<String, Vec<String>>,
+        BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    ) {
         let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../perry-runtime/src"));
         let manifest = crate::realm_source::read(src).unwrap();
         let ds = manifest
@@ -259,18 +266,24 @@ mod tests {
             .chain(["perry-runtime", "perry-stdlib"])
             .collect();
         let mut files = Vec::new();
+        let mut own = BTreeMap::new();
         for c in crates {
+            let start = files.len();
             read_sources(&src.join("../..").join(c).join("src"), &mut files);
+            own.insert(c.to_string(), fn_bodies(&files[start..]));
         }
-        (ds, fn_bodies(&files))
+        let all = fn_bodies(&files);
+        (ds, all, own)
     }
 
     /// Every declared body that compares by identity within `DEPTH` hops
     /// declares `identity(slot)`; every declared body is found (the audit
-    /// is not vacuous).
+    /// is not vacuous). A callee the declaring crate defines is that crate's:
+    /// `socket::destroy` in perry-ext-net is not the runtime's `destroy` of
+    /// component payloads.
     #[test]
     fn declared_bodies_that_compare_by_identity_declare_it() {
-        let (ds, fns) = runtime();
+        let (ds, fns, by_crate) = runtime();
         let mut missing = Vec::new();
         let mut found = Vec::new();
         let mut unresolved = Vec::new();
@@ -291,7 +304,17 @@ mod tests {
                 .map(|text| fn_bodies(&[text]))
                 .and_then(|mut local| local.remove(&body));
             let defs = own.as_deref().unwrap_or(&fns[&body]);
-            if let Some(path) = reaches_identity_from(&fns, &body, defs) {
+            let in_crate = d
+                .get("source")
+                .and_then(Value::string)
+                .and_then(|s| by_crate.get(s.split('/').next()?));
+            let lookup = |name: &str| {
+                in_crate
+                    .and_then(|c| c.get(name))
+                    .or_else(|| fns.get(name))
+                    .map(Vec::as_slice)
+            };
+            if let Some(path) = reaches_identity_from(&lookup, &body, defs) {
                 found.push(name.to_string());
                 if !declares_identity(d) {
                     missing.push(format!("{name}: {body} -> {}", path.join(" -> ")));

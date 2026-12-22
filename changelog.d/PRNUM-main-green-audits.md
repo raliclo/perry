@@ -1,0 +1,1 @@
+- The realm identity audit resolves a call to the declaring crate's own function first, and the runtime-reach list classifies the two accepted-address entries.

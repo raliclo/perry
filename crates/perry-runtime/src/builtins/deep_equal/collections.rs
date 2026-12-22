@@ -98,7 +98,7 @@ enum Step {
 
 impl Walk<'_> {
     fn keys_equal(self, member: &Member<'_>, key: &RuntimeHandle<'_>) -> bool {
-        self.values(member.key.get_nanbox_f64(), key.get_nanbox_f64())
+        self.equal_values(member.key.get_nanbox_f64(), key.get_nanbox_f64())
     }
 
     /// Node's `setEquiv`.
@@ -159,7 +159,7 @@ impl Walk<'_> {
             let scope = RuntimeHandleScope::new();
             let left = scope.root_nanbox_f64(left);
             let right = lookup(b, key);
-            self.values(left.get_nanbox_f64(), right)
+            self.equal_values(left.get_nanbox_f64(), right)
         };
         // The keys of `b` that `a` does not hold by identity.
         let mut pending = Vec::new();

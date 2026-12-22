@@ -122,6 +122,8 @@ pub const RUNTIME_ENTRIES: &[(&str, RuntimeReach)] = &[
     ("js_perry_bytes_unpin", Program),
     ("js_perry_net_abi_layout", Program),
     ("js_perry_net_accept_start", Program),
+    ("js_perry_net_accepted_local_address", Program),
+    ("js_perry_net_accepted_peer_address", Program),
     ("js_perry_net_adopt_stream", Program),
     ("js_perry_net_available", Program),
     ("js_perry_net_close", Program),
