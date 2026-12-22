@@ -414,8 +414,12 @@ fn named_once_registers_each_scanner_once() {
     std::thread::spawn(|| {
         fn scan(_: &mut crate::gc::RuntimeRootVisitor<'_>) {}
         let count = || {
-            MUTABLE_ROOT_SCANNERS
-                .with(|s| s.borrow().iter().filter(|e| e.name == "test:named_once").count())
+            MUTABLE_ROOT_SCANNERS.with(|s| {
+                s.borrow()
+                    .iter()
+                    .filter(|e| e.name == "test:named_once")
+                    .count()
+            })
         };
         for _ in 0..3 {
             crate::gc::gc_register_mutable_root_scanner_named_once("test:named_once", scan);
