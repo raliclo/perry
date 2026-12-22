@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 
 // Buffer reads a string by UTF-16 code unit; a lone surrogate is U+FFFD in
 // UTF-8.
-const texts = ["\u00e9", "\u{1F600}", "a\ud800b", "\udc00", "\u4e2dx", "plain", ""];
+const texts = ["\u00e9", "\u{1F600}", "a\ud800b", "\udc00", "\u4e2d\u0416", "plain", ""];
 const encodings: any[] = ["utf8", "latin1", "binary", "ascii", "utf16le", "ucs2", "hex", "base64"];
 
 for (const text of texts) {

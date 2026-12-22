@@ -34,6 +34,8 @@ pub(super) unsafe fn boxed_primitive_base_for_object(
                 }
             ))
         }
+        CLASS_ID_BOXED_BIGINT => Some(format!("[BigInt: {}]", format_jsvalue(payload, 0))),
+        CLASS_ID_BOXED_SYMBOL => Some(format!("[Symbol: {}]", format_jsvalue(payload, 0))),
         _ => None,
     }
 }

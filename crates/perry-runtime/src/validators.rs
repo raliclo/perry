@@ -264,7 +264,10 @@ pub fn is_buffer_like(value: f64) -> bool {
 /// for that specific API (the accepted view set varies slightly between
 /// APIs). Throws `TypeError [ERR_INVALID_ARG_TYPE]` otherwise.
 pub fn validate_string_or_buffer_view(value: f64, name: &str, expected: &str) {
-    if jv(value).is_any_string() || is_buffer_like(value) {
+    // An ArrayBuffer is a byte cell too, but no view.
+    let addr = (value.to_bits() & crate::value::POINTER_MASK) as usize;
+    let is_view = is_buffer_like(value) && !crate::buffer::is_any_array_buffer(addr);
+    if jv(value).is_any_string() || is_view {
         return;
     }
     throw_invalid_arg_type(name, expected, value);
