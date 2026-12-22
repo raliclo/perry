@@ -632,6 +632,19 @@ fn relocated_address(address: usize, preferred_base: usize, image_base: usize) -
     }
 }
 
+/// The image-start marker `nm` prints: Mach-O `__mh_execute_header`, ELF
+/// `__executable_start`. Matched whole: a debug build also carries rustc's
+/// `_rust_extern_with_linkage_<hash>___executable_start` data cell for the
+/// weak declaration in `snap_image`, and taking its data address as the base
+/// shifts every symbol.
+#[cfg(unix)]
+fn is_image_base_marker(name: &str) -> bool {
+    matches!(
+        name,
+        "__mh_execute_header" | "_mh_execute_header" | "__executable_start"
+    )
+}
+
 /// Read the executable's retained `t`/`T` symbols exactly once. `nm -nC`
 /// gives us the same address order and demangling a developer would use by
 /// hand, without making an object-file parser part of every shipped runtime.
@@ -665,7 +678,7 @@ fn load_static_symbol_index() -> Option<StaticSymbolIndex> {
             continue;
         };
         let name = fields.collect::<Vec<_>>().join(" ");
-        if name.ends_with("__mh_execute_header") || name.ends_with("__executable_start") {
+        if is_image_base_marker(&name) {
             preferred_base = Some(address);
         }
         if !matches!(kind, "t" | "T") || name.is_empty() {
@@ -1112,6 +1125,16 @@ pub(crate) unsafe fn materialize_error_stack(error: *mut ErrorHeader) -> *mut St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn image_base_marker_is_the_linker_symbol_not_the_extern_weak_cell() {
+        assert!(is_image_base_marker("__executable_start"));
+        assert!(is_image_base_marker("__mh_execute_header"));
+        assert!(!is_image_base_marker(
+            "_rust_extern_with_linkage_b9ed937a9d62f778___executable_start"
+        ));
+    }
 
     #[cfg(unix)]
     #[inline(never)]
