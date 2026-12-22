@@ -1,0 +1,1 @@
+`util.inspect` and `console.log` keep the object they print alive and follow it when it moves, so a nested `[util.inspect.custom]` hook that triggers a collection no longer disturbs the properties printed after it.

@@ -1664,13 +1664,21 @@ unsafe fn format_object_as_json(
 
     let mut string_parts: Vec<(String, String)> = Vec::with_capacity(key_count);
 
+    // Formatting a value can run user code, which can collect: every step
+    // below reads the object back from its root.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let obj_root = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(obj_ptr as i64));
+    let current = || {
+        crate::value::js_nanbox_get_pointer(obj_root.get_nanbox_f64())
+            as *const crate::object::ObjectHeader
+    };
+
     // A plain object's index store holds its index keys (ascending), which
     // its layout does not name: they print first, as `Object.keys` lists them.
     if let Some(view) = crate::array::subclass_elements::own_elements(obj_addr) {
         if view.plain {
             for index in crate::array::subclass_elements::own_index_keys(view) {
-                // Re-read per element: formatting a value can run user code.
-                let Some(bits) = crate::array::subclass_elements::own_elements(obj_addr)
+                let Some(bits) = crate::array::subclass_elements::own_elements(current() as usize)
                     .filter(|view| view.plain)
                     .and_then(|view| crate::array::subclass_elements::view_get(view, index))
                 else {
@@ -1685,6 +1693,13 @@ unsafe fn format_object_as_json(
     }
 
     for i in 0..key_count {
+        obj_ptr = current();
+        obj_addr = obj_ptr as usize;
+        let keys_array_view = crate::object::object_keys(obj_ptr);
+        let keys_array = keys_array_view.arr();
+        if i >= keys_array_view.count() as usize {
+            break;
+        }
         // Get the key (NaN-boxed string pointer)
         let key_val = crate::array::js_array_get(keys_array, i as u32);
         let key_str = if key_val.is_string() {
@@ -1766,7 +1781,7 @@ unsafe fn format_object_as_json(
         let value_str = if let Some(acc) =
             crate::object::get_accessor_descriptor(obj_addr, &key_str)
         {
-            format_accessor_property(acc, crate::value::js_nanbox_pointer(obj_addr as i64), depth)
+            format_accessor_property(acc, obj_root.get_nanbox_f64(), depth)
         } else {
             let value =
                 f64::from_bits(crate::object::js_object_get_key_field(obj_ptr, i as u32).bits());
@@ -1782,6 +1797,7 @@ unsafe fn format_object_as_json(
         };
         string_parts.push((key_str, rendered));
     }
+    obj_ptr = current();
 
     if inspect_sorted_enabled() {
         crate::cold_sort::sort_by(&mut string_parts, |(left, _), (right, _)| left.cmp(right));
@@ -1802,15 +1818,22 @@ unsafe fn format_object_as_json(
     // string keys first, then symbol keys): `Symbol(<desc>): <value>`, and
     // a non-enumerable one (a class method) only under `showHidden`, in
     // brackets. Refs #1201.
-    let sym_entries = crate::symbol::clone_symbol_entries_for_obj_ptr(obj_addr);
-    for (sym_ptr_usize, val_bits) in sym_entries {
-        let is_enumerable = crate::symbol::symbol_property_is_enumerable(obj_addr, sym_ptr_usize);
+    let sym_entries: Vec<_> = crate::symbol::clone_symbol_entries_for_obj_ptr(current() as usize)
+        .into_iter()
+        .map(|(sym, bits)| {
+            let sym = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(sym as i64));
+            (sym, scope.root_nanbox_f64(f64::from_bits(bits)))
+        })
+        .collect();
+    for (sym, value) in sym_entries {
+        let sym_ptr = || crate::value::js_nanbox_get_pointer(sym.get_nanbox_f64()) as usize;
+        let is_enumerable =
+            crate::symbol::symbol_property_is_enumerable(current() as usize, sym_ptr());
         if !is_enumerable && !show_hidden {
             continue;
         }
-        let sym_label = symbol_key_label(sym_ptr_usize);
-        let value = f64::from_bits(val_bits);
-        let value_str = format_jsvalue_for_json(value, depth + 1);
+        let sym_label = symbol_key_label(sym_ptr());
+        let value_str = format_jsvalue_for_json(value.get_nanbox_f64(), depth + 1);
         parts.push(if is_enumerable {
             format!("{}: {}", sym_label, value_str)
         } else {
