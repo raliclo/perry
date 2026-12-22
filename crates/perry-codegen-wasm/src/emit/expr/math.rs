@@ -24,28 +24,45 @@ impl<'a> FuncEmitCtx<'a> {
                 let op = NumericOp::f64(Instruction::F64Sqrt);
                 self.emit_guarded_numeric(func, &[x], "math_sqrt", op);
             }
-            Expr::MathRound(x) => {
-                // Not `f64.nearest`: that rounds a tie to even (2.5 → 2), and
-                // Math.round rounds it toward +∞ (2.5 → 3, -2.5 → -2).
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_round", 1);
-            }
-            Expr::MathTrunc(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_trunc", 1);
-            }
-            Expr::MathSign(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_sign", 1);
-            }
+            // Not `f64.nearest`: that rounds a tie to even (2.5 → 2), and Math.round rounds
+            // it toward +∞ (2.5 → 3, -2.5 → -2). With r = ceil(x), the result is r - 1 when
+            // x < r - 0.5 and r otherwise; r - 0.5 is exact wherever x can lie below it.
+            Expr::MathRound(x) => self.emit_number_unary(func, x, "math_round", |ctx, func| {
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&Instruction::F64Ceil);
+                func.instruction(&Instruction::I64ReinterpretF64);
+                func.instruction(&Instruction::LocalSet(ctx.temp_store_local));
+                ctx.emit_number_operand(func, ctx.temp_store_local);
+                func.instruction(&f64_const(1.0));
+                func.instruction(&Instruction::F64Sub);
+                ctx.emit_number_operand(func, ctx.temp_store_local);
+                ctx.emit_number_operand(func, ctx.temp_store_local);
+                func.instruction(&f64_const(0.5));
+                func.instruction(&Instruction::F64Sub);
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&Instruction::F64Gt);
+                func.instruction(&Instruction::Select);
+            }),
+            Expr::MathTrunc(x) => self.emit_number_unary(func, x, "math_trunc", |ctx, func| {
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&Instruction::F64Trunc);
+            }),
+            // x > 0 ? 1 : x < 0 ? -1 : x, which keeps -0 and NaN.
+            Expr::MathSign(x) => self.emit_number_unary(func, x, "math_sign", |ctx, func| {
+                func.instruction(&f64_const(1.0));
+                func.instruction(&f64_const(-1.0));
+                ctx.emit_number_operand(func, ctx.temp_local);
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&f64_const(0.0));
+                func.instruction(&Instruction::F64Lt);
+                func.instruction(&Instruction::Select);
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&f64_const(0.0));
+                func.instruction(&Instruction::F64Gt);
+                func.instruction(&Instruction::Select);
+            }),
             Expr::MathPow(base, exp) => {
-                self.emit_frame_begin(func, 2);
-                self.emit_store_arg(func, 0, base);
-                self.emit_store_arg(func, 1, exp);
-                self.emit_memcall(func, "math_pow", 2);
+                self.emit_number_binary_import(func, base, exp, "math_pow", "num_pow")
             }
             // Two numbers compare inline. Any other operand goes through the bridge, which
             // converts both with ToNumber as `Math.min` / `Math.max` do.
@@ -110,113 +127,36 @@ impl<'a> FuncEmitCtx<'a> {
                 self.emit_memcall(func, "math_random", 0);
             }
 
-            Expr::MathLog2(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_log2", 1);
-            }
-            Expr::MathLog10(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_log10", 1);
-            }
-            // Issue #133 item 4: trig / exp / etc. are lowered to Expr::Math* at the HIR level
-            // (see perry-hir/src/lower.rs). Route them through the Firefox-safe mem_call bridge.
-            Expr::MathSin(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_sin", 1);
-            }
-            Expr::MathCos(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_cos", 1);
-            }
-            Expr::MathTan(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_tan", 1);
-            }
-            Expr::MathAsin(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_asin", 1);
-            }
-            Expr::MathAcos(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_acos", 1);
-            }
-            Expr::MathAtan(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_atan", 1);
-            }
+            Expr::MathLog(x) => self.emit_number_unary_import(func, x, "math_log", "num_log"),
+            Expr::MathLog2(x) => self.emit_number_unary_import(func, x, "math_log2", "num_log2"),
+            Expr::MathLog10(x) => self.emit_number_unary_import(func, x, "math_log10", "num_log10"),
+            Expr::MathSin(x) => self.emit_number_unary_import(func, x, "math_sin", "num_sin"),
+            Expr::MathCos(x) => self.emit_number_unary_import(func, x, "math_cos", "num_cos"),
+            Expr::MathTan(x) => self.emit_number_unary_import(func, x, "math_tan", "num_tan"),
+            Expr::MathAsin(x) => self.emit_number_unary_import(func, x, "math_asin", "num_asin"),
+            Expr::MathAcos(x) => self.emit_number_unary_import(func, x, "math_acos", "num_acos"),
+            Expr::MathAtan(x) => self.emit_number_unary_import(func, x, "math_atan", "num_atan"),
             Expr::MathAtan2(y, x) => {
-                self.emit_frame_begin(func, 2);
-                self.emit_store_arg(func, 0, y);
-                self.emit_store_arg(func, 1, x);
-                self.emit_memcall(func, "math_atan2", 2);
+                self.emit_number_binary_import(func, y, x, "math_atan2", "num_atan2")
             }
-            Expr::MathSinh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_sinh", 1);
-            }
-            Expr::MathCosh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_cosh", 1);
-            }
-            Expr::MathTanh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_tanh", 1);
-            }
-            Expr::MathAsinh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_asinh", 1);
-            }
-            Expr::MathAcosh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_acosh", 1);
-            }
-            Expr::MathAtanh(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_atanh", 1);
-            }
-            Expr::MathCbrt(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_cbrt", 1);
-            }
-            Expr::MathExp(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_exp", 1);
-            }
-            Expr::MathExpm1(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_expm1", 1);
-            }
-            Expr::MathLog1p(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_log1p", 1);
-            }
-            Expr::MathFround(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_fround", 1);
-            }
-            Expr::MathClz32(x) => {
-                self.emit_frame_begin(func, 1);
-                self.emit_store_arg(func, 0, x);
-                self.emit_memcall(func, "math_clz32", 1);
+            Expr::MathSinh(x) => self.emit_number_unary_import(func, x, "math_sinh", "num_sinh"),
+            Expr::MathCosh(x) => self.emit_number_unary_import(func, x, "math_cosh", "num_cosh"),
+            Expr::MathTanh(x) => self.emit_number_unary_import(func, x, "math_tanh", "num_tanh"),
+            Expr::MathAsinh(x) => self.emit_number_unary_import(func, x, "math_asinh", "num_asinh"),
+            Expr::MathAcosh(x) => self.emit_number_unary_import(func, x, "math_acosh", "num_acosh"),
+            Expr::MathAtanh(x) => self.emit_number_unary_import(func, x, "math_atanh", "num_atanh"),
+            Expr::MathCbrt(x) => self.emit_number_unary_import(func, x, "math_cbrt", "num_cbrt"),
+            Expr::MathExp(x) => self.emit_number_unary_import(func, x, "math_exp", "num_exp"),
+            Expr::MathExpm1(x) => self.emit_number_unary_import(func, x, "math_expm1", "num_expm1"),
+            Expr::MathLog1p(x) => self.emit_number_unary_import(func, x, "math_log1p", "num_log1p"),
+            Expr::MathFround(x) => self.emit_number_unary(func, x, "math_fround", |ctx, func| {
+                ctx.emit_number_operand(func, ctx.temp_local);
+                func.instruction(&Instruction::F32DemoteF64);
+                func.instruction(&Instruction::F64PromoteF32);
+            }),
+            Expr::MathClz32(x) => self.emit_number_unary_import(func, x, "math_clz32", "num_clz32"),
+            Expr::MathHypot(args) if args.len() == 2 => {
+                self.emit_number_binary_import(func, &args[0], &args[1], "math_hypot", "num_hypot")
             }
             Expr::MathHypot(args) => {
                 // Variadic: iteratively fold via math_hypot(acc, x)
@@ -241,10 +181,7 @@ impl<'a> FuncEmitCtx<'a> {
                 }
             }
             Expr::MathImul(a, b) => {
-                self.emit_frame_begin(func, 2);
-                self.emit_store_arg(func, 0, a);
-                self.emit_store_arg(func, 1, b);
-                self.emit_memcall(func, "math_imul", 2);
+                self.emit_number_binary_import(func, a, b, "math_imul", "num_imul")
             }
             // A lone argument folds from the identity so the bridge still applies ToNumber;
             // with more, the first is converted only after the second is evaluated.
@@ -288,5 +225,164 @@ impl<'a> FuncEmitCtx<'a> {
             _ => return false,
         }
         true
+    }
+}
+
+impl<'a> FuncEmitCtx<'a> {
+    /// Pushes 1 if the value bits in `local` are a number, NaN included: a NaN-boxed tag
+    /// (undefined, null, a boolean, a string, a pointer, an int32, a BigInt) has its top
+    /// 14 bits set, and a number does not.
+    fn emit_is_number(&self, func: &mut Function, local: u32) {
+        func.instruction(&Instruction::LocalGet(local));
+        func.instruction(&Instruction::I64Const(50));
+        func.instruction(&Instruction::I64ShrU);
+        func.instruction(&Instruction::I64Const(0x1FFF));
+        func.instruction(&Instruction::I64Ne);
+    }
+
+    /// Pushes the number whose bits are in `local` as an f64.
+    pub(super) fn emit_number_operand(&self, func: &mut Function, local: u32) {
+        func.instruction(&Instruction::LocalGet(local));
+        func.instruction(&Instruction::F64ReinterpretI64);
+    }
+
+    /// `x`'s bits go to `temp_local`. A number goes to `fast`, which leaves an f64 and
+    /// emits nothing that clobbers the temps it reads; any other value goes to `bridge`,
+    /// which applies ToNumber (or the BigInt operation) first.
+    pub(super) fn emit_number_unary(
+        &mut self,
+        func: &mut Function,
+        x: &Expr,
+        bridge: &str,
+        fast: impl FnOnce(&mut Self, &mut Function),
+    ) {
+        self.emit_expr(func, x);
+        func.instruction(&Instruction::LocalSet(self.temp_local));
+        self.emit_is_number(func, self.temp_local);
+        self.emit_number_or_bridge(func, bridge, &[self.temp_local], fast);
+    }
+
+    /// `a`'s bits go to `temp_local` and `b`'s to `temp_store_local`, after both are
+    /// evaluated; then as `emit_number_unary`, with both operands numbers for `fast`.
+    pub(super) fn emit_number_binary(
+        &mut self,
+        func: &mut Function,
+        a: &Expr,
+        b: &Expr,
+        bridge: &str,
+        fast: impl FnOnce(&mut Self, &mut Function),
+    ) {
+        self.emit_expr(func, a);
+        self.emit_expr(func, b);
+        func.instruction(&Instruction::LocalSet(self.temp_store_local));
+        func.instruction(&Instruction::LocalSet(self.temp_local));
+        self.emit_is_number(func, self.temp_local);
+        self.emit_is_number(func, self.temp_store_local);
+        func.instruction(&Instruction::I32And);
+        let operands = [self.temp_local, self.temp_store_local];
+        self.emit_number_or_bridge(func, bridge, &operands, fast);
+    }
+
+    pub(super) fn emit_number_unary_import(
+        &mut self,
+        func: &mut Function,
+        x: &Expr,
+        bridge: &str,
+        import: &str,
+    ) {
+        let idx = self.rt().num(import);
+        self.emit_number_unary(func, x, bridge, |ctx, func| {
+            ctx.emit_number_operand(func, ctx.temp_local);
+            func.instruction(&Instruction::Call(idx));
+        });
+    }
+
+    pub(super) fn emit_number_binary_import(
+        &mut self,
+        func: &mut Function,
+        a: &Expr,
+        b: &Expr,
+        bridge: &str,
+        import: &str,
+    ) {
+        let idx = self.rt().num(import);
+        self.emit_number_binary(func, a, b, bridge, |ctx, func| {
+            ctx.emit_number_operand(func, ctx.temp_local);
+            ctx.emit_number_operand(func, ctx.temp_store_local);
+            func.instruction(&Instruction::Call(idx));
+        });
+    }
+
+    /// JS `%` on two numbers. Two int32 values with a nonzero divisor take `i32.rem_s`,
+    /// which is exact (and gives 0 for -2³¹ % -1); copysign then gives a zero remainder
+    /// the dividend's sign. Any other pair of numbers takes the imported `%`.
+    pub(super) fn emit_number_mod(&mut self, func: &mut Function, a: &Expr, b: &Expr) {
+        let num_mod = self.rt().num("num_mod");
+        self.emit_number_binary(func, a, b, "js_mod", |ctx, func| {
+            let (a, b, tb) = (ctx.temp_local, ctx.temp_store_local, ctx.temp_local_i32);
+            for local in [a, b] {
+                ctx.emit_number_operand(func, local);
+                func.instruction(&Instruction::I32TruncSatF64S);
+                if local == b {
+                    func.instruction(&Instruction::LocalTee(tb));
+                }
+                func.instruction(&Instruction::F64ConvertI32S);
+                ctx.emit_number_operand(func, local);
+                func.instruction(&Instruction::F64Eq);
+            }
+            func.instruction(&Instruction::I32And);
+            func.instruction(&Instruction::LocalGet(tb));
+            func.instruction(&Instruction::I32Const(0));
+            func.instruction(&Instruction::I32Ne);
+            func.instruction(&Instruction::I32And);
+            func.instruction(&Instruction::If(wasm_encoder::BlockType::Result(
+                ValType::F64,
+            )));
+            ctx.block_depth += 1;
+            ctx.emit_number_operand(func, a);
+            func.instruction(&Instruction::I32TruncSatF64S);
+            func.instruction(&Instruction::LocalGet(tb));
+            func.instruction(&Instruction::I32RemS);
+            func.instruction(&Instruction::F64ConvertI32S);
+            ctx.emit_number_operand(func, a);
+            func.instruction(&Instruction::F64Copysign);
+            func.instruction(&Instruction::Else);
+            ctx.emit_number_operand(func, a);
+            ctx.emit_number_operand(func, b);
+            func.instruction(&Instruction::Call(num_mod));
+            ctx.block_depth -= 1;
+            func.instruction(&Instruction::End);
+        });
+    }
+
+    /// The branch on the `is number` flag on the stack: `fast`, or `bridge` called with
+    /// the bits in `operands`.
+    fn emit_number_or_bridge(
+        &mut self,
+        func: &mut Function,
+        bridge: &str,
+        operands: &[u32],
+        fast: impl FnOnce(&mut Self, &mut Function),
+    ) {
+        func.instruction(&Instruction::If(wasm_encoder::BlockType::Result(
+            ValType::I64,
+        )));
+        self.block_depth += 1;
+        fast(self, func);
+        func.instruction(&Instruction::I64ReinterpretF64);
+        func.instruction(&Instruction::Else);
+        self.emit_frame_begin(func, operands.len() as u32);
+        for (slot, &local) in operands.iter().enumerate() {
+            self.emit_slot_addr(func, slot as u32);
+            func.instruction(&Instruction::LocalGet(local));
+            func.instruction(&Instruction::I64Store(wasm_encoder::MemArg {
+                offset: 0,
+                align: 3,
+                memory_index: 0,
+            }));
+        }
+        self.emit_memcall(func, bridge, operands.len() as u32);
+        self.block_depth -= 1;
+        func.instruction(&Instruction::End);
     }
 }
