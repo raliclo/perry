@@ -1178,7 +1178,26 @@ fn declared_object_proto(name: &str) -> NsProto {
 
 /// The own properties and [[Prototype]] of a builtin namespace. Missing
 /// own descriptions remain opaque even when a structural parent is known.
+///
+/// The store rules ask this for every token of every store, and the answer
+/// costs realm-table searches by name, so it is kept per namespace. It
+/// depends only on `ns`, the realm (fixed for the process) and the host
+/// table in force; host tables are leaked, so their address names one.
 pub(super) fn ns_statics(ns: BuiltinNs) -> NsStatics {
+    thread_local! {
+        static KEPT: std::cell::RefCell<crate::pts::FxHashMap<(usize, BuiltinNs), NsStatics>> =
+            Default::default();
+    }
+    let host = crate::host::current().map_or(0, |h| std::ptr::from_ref(h) as usize);
+    if let Some(d) = KEPT.with(|k| k.borrow().get(&(host, ns)).copied()) {
+        return d;
+    }
+    let d = describe_ns_statics(ns);
+    KEPT.with(|k| k.borrow_mut().insert((host, ns), d));
+    d
+}
+
+fn describe_ns_statics(ns: BuiltinNs) -> NsStatics {
     let (prototype, members): (NsProto, Option<&'static [(&'static str, Mem)]>) = match ns {
         BuiltinNs::Object => (
             NsProto::Function,
@@ -2387,4 +2406,52 @@ pub(crate) fn runtime_unread_birth(name: &str) -> bool {
             None => true,
         }
     })
+}
+
+#[cfg(test)]
+mod kept_statics_tests {
+    use super::*;
+
+    fn print(d: NsStatics) -> String {
+        let own = match d.members {
+            None => "-".to_string(),
+            Some(Own::Listed(s)) => format!("L{:p}/{}", s.as_ptr(), s.len()),
+            Some(Own::Realm(s)) => format!("R{:p}/{}", s.as_ptr(), s.len()),
+        };
+        let proto = match d.prototype {
+            NsProto::Function => "F".to_string(),
+            NsProto::Object => "O".to_string(),
+            NsProto::Constructor(ns) => format!("C{ns:?}"),
+            NsProto::Unknown(f) => format!("U{f:?}"),
+            NsProto::Realm(p) => format!("R{p}"),
+        };
+        format!("{proto} {own}")
+    }
+
+    /// The kept answer is the description itself, on the first ask and
+    /// every later one, for namespaces described by the listed tables, by
+    /// the realm's constructor entries, by `console`'s birth and by a module
+    /// object's declaration.
+    #[test]
+    fn a_kept_namespace_description_is_the_described_one() {
+        let all = [
+            BuiltinNs::Object,
+            BuiltinNs::Array,
+            BuiltinNs::Promise,
+            BuiltinNs::Error,
+            BuiltinNs::NativeError("TypeError"),
+            BuiltinNs::TypedArrayKind("Uint8Array"),
+            BuiltinNs::Console,
+            BuiltinNs::Stdout,
+            BuiltinNs::Process,
+            BuiltinNs::Module("node:fs"),
+            BuiltinNs::Module("node:crypto.webcrypto"),
+            BuiltinNs::Require,
+        ];
+        for ns in all {
+            let described = print(describe_ns_statics(ns));
+            assert_eq!(print(ns_statics(ns)), described, "{ns:?}, first ask");
+            assert_eq!(print(ns_statics(ns)), described, "{ns:?}, kept");
+        }
+    }
 }
