@@ -17,10 +17,14 @@ perry-stdlib = { path = "../../../../crates/perry-stdlib", default-features = fa
   "external-http-client-pump",
   "external-http-server-pump",
   "external-net-pump",
+  "external-net-tls",
+  "external-tls-server",
   "external-ws-pump",
+  "external-zlib-pump",
   "http-client",
   "http-server",
   "ids",
+  "streams-compression",
 ] }
 perry-ext-http = { path = "../../../../crates/perry-ext-http" }
 
