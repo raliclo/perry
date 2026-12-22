@@ -109,7 +109,17 @@ const objectHandles = new WeakMap();
 // by value, so equal bigints share one handle and grow the store once per distinct value.
 const primitiveHandles = new Map();
 
+// The host's views of program objects (see __hostArg), each mapped to its object, which
+// is what the program gets back when the host hands a view in.
+const hostViewTargets = new WeakMap();
+let __madeHostView = false;
+// Each `__hostCallback` function mapped to its closure, which the program reads back
+// from a host object it stored the closure on.
+const hostCallbackClosures = new WeakMap();
+
 function allocHandle(obj) {
+  if (typeof obj === 'function') obj = hostCallbackClosures.get(obj) ?? obj;
+  else if (__madeHostView && obj !== null && typeof obj === 'object') obj = hostViewTargets.get(obj) ?? obj;
   const reference = __holdsProperties(obj);
   const primitive = typeof obj === 'symbol' || typeof obj === 'bigint';
   if (reference) {
@@ -3223,7 +3233,7 @@ const __memDispatch = {
   // Objects — args are plain JS values (obj is the object itself, key is a string, etc.)
   object_new: () => ({}),
   object_set: (obj, key, value) => {
-    if (obj && typeof obj === 'object') obj[__hostKey(key)] = value; return obj;
+    if (obj && typeof obj === 'object') obj[__hostKey(key)] = __hostStoredValue(obj, value); return obj;
   },
   object_get: (obj, key) => {
     if (!obj || typeof obj !== 'object') return undefined;
@@ -7588,7 +7598,7 @@ function __constructHostFunction(fn, args, newTarget = fn) {
       return m;
     }
     if (fn === __HostProxy) return __newProxy(args[0], args[1]);
-    const list = __perryClassCtors.has(fn) || __PerryProxy.is(fn) ? args : args.map(__hostCallback);
+    const list = __perryClassCtors.has(fn) || __PerryProxy.is(fn) ? args : args.map(__hostArgFor(fn));
     if (__isPerryClosure(newTarget)) {
       const proto = newTarget.prototype;
       const obj = Reflect.construct(fn, list);
@@ -7717,7 +7727,8 @@ const __intrinsicApply = Function.prototype.apply;
 // the first `callbacks` arguments are callbacks the host calls.
 function __hostArgs(fn, args, receiver, callbacks = args.length) {
   if (__programArgFns.has(fn) || (fn === __intrinsicCall && __programArgFns.has(receiver))) return args;
-  const hostArgs = args.map((a, i) => i < callbacks ? __hostCallback(a) : a);
+  const wrap = __hostArgFor(fn === __intrinsicCall || fn === __intrinsicApply ? receiver : fn);
+  const hostArgs = args.map((a, i) => i < callbacks ? wrap(a) : a);
   if (__hostKeyFns.has(fn)) hostArgs[0] = __hostKey(args[0]);
   else if (__hostKeyFns.has(receiver)) {
     if (fn === __intrinsicCall) hostArgs[1] = __hostKey(args[1]);
@@ -7730,15 +7741,108 @@ function __hostArgs(fn, args, receiver, callbacks = args.length) {
   return hostArgs;
 }
 
+// A program object or array handed to a library: the host calls a closure held in it,
+// at any depth (`gsap.to(el, { onComplete })`), as its `__hostCallback` function. Only an
+// object that holds a closure gets a view, so one the host clones (`postMessage`) or
+// keeps is passed as it is otherwise. The view is one per object; writes reach the object.
+const hostViews = new WeakMap();
+const HOST_VIEW_DEPTH = 8;
+function __hostArg(value) {
+  if (__isPerryClosure(value)) return __hostCallback(value);
+  if (!__isProgramObject(value)) return value;
+  const view = hostViews.get(value);
+  if (view !== undefined) return view;
+  if (!__holdsClosure(value, HOST_VIEW_DEPTH, new Set())) return value;
+  const made = new __HostProxy(value, __hostViewHandler);
+  hostViews.set(value, made);
+  hostViewTargets.set(made, value);
+  __madeHostView = true;
+  return made;
+}
+const __hostViewHandler = {
+  get(target, key) {
+    const value = Reflect.get(target, key);
+    const out = __hostArg(value);
+    if (out === value) return value;
+    // A frozen property must read as itself.
+    const desc = Reflect.getOwnPropertyDescriptor(target, key);
+    return desc && !desc.configurable && desc.writable === false ? value : out;
+  },
+};
+// An object a library or the platform made, which calls a closure stored on it
+// (`mesh.onBeforeRender = () => ...`) as a function. The global object is the
+// program's own: what it stores there stays the closure.
+function __isHostObject(obj) {
+  return obj !== null && typeof obj === 'object' && obj !== __hostGlobal && !__isProgramObject(obj)
+    && !__isPerryClosure(obj) && !__PerryProxy.is(obj) && !hostViewTargets.has(obj);
+}
+// What a store of `value` on `obj` writes: a host object gets a closure as `__hostArg`
+// gives it to a host call.
+function __hostStoredValue(obj, value) {
+  return __holdsProperties(value) && __isHostObject(obj) ? __hostArg(value) : value;
+}
+// A literal, an array or a class instance the program made, not a host object.
+function __isProgramObject(v) {
+  if (v === null || typeof v !== 'object' || __PerryProxy.is(v) || hostViewTargets.has(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  if (proto === Object.prototype || proto === null || proto === Array.prototype) return true;
+  return __classOf(v) !== undefined;
+}
+// Own data values only: a getter is not run to look.
+function __holdsClosure(v, depth, seen) {
+  if (__isPerryClosure(v)) return true;
+  if (depth === 0 || !__isProgramObject(v) || seen.has(v)) return false;
+  seen.add(v);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const d = Reflect.getOwnPropertyDescriptor(v, i);
+      if (d && __holdsClosure(d.value, depth - 1, seen)) return true;
+    }
+    return false;
+  }
+  for (const key of __reflectOwnKeys(v)) {
+    const d = Reflect.getOwnPropertyDescriptor(v, key);
+    if (d && d.enumerable && __holdsClosure(d.value, depth - 1, seen)) return true;
+  }
+  return false;
+}
+// The language's own functions take the program's objects as they are: `Object.assign`,
+// `map.set` and `JSON.stringify` see the closures, not host functions.
+const __intrinsicFns = new WeakSet();
+for (const name of ['Object', 'Function', 'Array', 'Number', 'Boolean', 'String', 'Symbol', 'BigInt',
+  'Math', 'JSON', 'Reflect', 'Atomics', 'Intl', 'Promise', 'Proxy', 'Map', 'Set', 'WeakMap', 'WeakSet',
+  'WeakRef', 'FinalizationRegistry', 'Date', 'RegExp', 'Error', 'ArrayBuffer', 'SharedArrayBuffer',
+  'DataView', 'Iterator', 'console', 'structuredClone', 'Uint8Array', 'Int8Array', 'Uint8ClampedArray',
+  'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'Float16Array', 'Float32Array',
+  'Float64Array', 'BigInt64Array', 'BigUint64Array']) {
+  const value = __hostGlobal[name];
+  if (value === undefined || value === null) continue;
+  // A typed array's methods are on %TypedArray%, its constructor's prototype.
+  const parent = Object.getPrototypeOf(value);
+  for (const holder of [value, value.prototype, parent, parent && parent.prototype]) {
+    if (!holder) continue;
+    if (typeof holder === 'function') __intrinsicFns.add(holder);
+    for (const key of __reflectOwnKeys(holder)) {
+      const d = Reflect.getOwnPropertyDescriptor(holder, key);
+      if (d && typeof d.value === 'function') __intrinsicFns.add(d.value);
+    }
+  }
+}
+function __hostArgFor(fn) {
+  return __intrinsicFns.has(fn) ? __hostCallback : __hostArg;
+}
+
 // Host APIs require a stable function identity for Perry closure objects.
 function __hostCallback(value) {
   if (!__isPerryClosure(value)) return value;
   if (!hostCallbacks.has(value)) {
     // Strict, so a host call without a receiver has an undefined `this`.
-    hostCallbacks.set(value, __withKindProto(function () {
+    const fn = __withKindProto(function () {
       'use strict';
       return __runWasmBoundary(() => __callClosureMethod(value, this, [...arguments]));
-    }, __PerryClosure.protoKindOf(value)));
+    }, __PerryClosure.protoKindOf(value));
+    hostCallbacks.set(value, fn);
+    hostCallbackClosures.set(fn, value);
   }
   return hostCallbacks.get(value);
 }
@@ -7922,6 +8026,7 @@ function __toPropertyKey(v) {
 function __setProp(obj, key, value, strict = 1, dynamic = false) {
   if (obj === null || obj === undefined) __throwNullReceiver(obj, key);
   const k = dynamic ? __toPropertyKey(key) : __String(key);
+  value = __hostStoredValue(obj, value);
   if (!__reflectSet(__Object(obj), k, value, obj) && strict) {
     throw new TypeError(`Cannot assign to read only property '${__String(k)}' of object`);
   }

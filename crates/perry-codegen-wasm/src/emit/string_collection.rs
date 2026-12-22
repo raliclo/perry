@@ -359,7 +359,11 @@ impl WasmModuleEmitter {
             Expr::Await(e, _) | Expr::TypeOf(e) | Expr::Void(e) => {
                 self.collect_strings_in_expr(e);
             }
-            Expr::New { args, .. } => {
+            // A name without a dedicated arm is read off the host global (`new Event`).
+            Expr::New {
+                class_name, args, ..
+            } => {
+                self.intern_string(class_name);
                 for a in args {
                     self.collect_strings_in_expr(a);
                 }

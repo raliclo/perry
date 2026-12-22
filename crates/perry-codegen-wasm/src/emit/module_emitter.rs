@@ -125,6 +125,9 @@ pub(super) struct WasmModuleEmitter {
     /// emitter needs it to tell a user class (built through `class_new`) from a host
     /// constructor such as `Map`.
     pub(super) user_classes: std::collections::BTreeSet<String>,
+    /// `(module index, local)` for every name a module imports: a `new` of one is the
+    /// imported class, never the host global of that name.
+    pub(super) imported_bindings: std::collections::BTreeSet<(usize, String)>,
     /// The classes `declares_no_constructor` holds for: `new` forwards their
     /// arguments to a built-in parent's constructor.
     pub(super) implicit_ctor_classes: std::collections::BTreeSet<String>,
@@ -261,6 +264,7 @@ impl WasmModuleEmitter {
             ffi_imports: Vec::new(),
             class_parent_map: BTreeMap::new(),
             user_classes: std::collections::BTreeSet::new(),
+            imported_bindings: std::collections::BTreeSet::new(),
             implicit_ctor_classes: std::collections::BTreeSet::new(),
             forwarding_ctor_classes: std::collections::BTreeSet::new(),
             new_target_ctor_classes: std::collections::BTreeSet::new(),
