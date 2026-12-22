@@ -1364,29 +1364,18 @@ fn an_index_read_from_an_element_is_read_once() {
     assert_eq!(loads, 1, "one read of a[i & 3]:\n{shared}");
 }
 
-/// The type words the owner admission of `operate`'s receivers compares the
-/// header against: the operand of every `icmp eq` in a `bytes.inline.guard`
-/// block (a proven-kind owner) or in a `bytes.header` block the region enters
-/// with `indexed.owner.slow` as the miss (an unproven cell).
+/// The type words the region's owner admission compares the header against:
+/// the operand of every `icmp eq` in the function's first header test, a
+/// `bytes.inline.guard` block (a proven-kind owner) or a `bytes.header` block
+/// (an unproven cell). The region admits its owner before any other access.
 fn owner_admission_types(ir: &str) -> std::collections::BTreeSet<String> {
-    let admitted: std::collections::BTreeSet<&str> = ir
-        .lines()
-        .filter(|l| l.contains("label %indexed.owner.slow."))
-        .filter_map(|l| l.split("label %").nth(1))
-        .filter_map(|l| l.split(',').next())
-        .filter(|l| l.starts_with("bytes.header."))
-        .collect();
-    let mut types = std::collections::BTreeSet::new();
-    let mut inside = false;
-    for line in ir.lines() {
-        if !line.starts_with(' ') && line.ends_with(':') {
-            let label = line.trim_end_matches(':');
-            inside = label.starts_with("bytes.inline.guard.") || admitted.contains(label);
-        } else if inside && line.contains("icmp eq i64") {
-            types.insert(line.rsplit(", ").next().unwrap().trim().to_owned());
-        }
-    }
-    types
+    ir.lines()
+        .skip_while(|l| !l.starts_with("bytes.inline.guard.") && !l.starts_with("bytes.header."))
+        .skip(1)
+        .take_while(|l| l.starts_with(' '))
+        .filter(|l| l.contains("icmp eq i64"))
+        .map(|l| l.rsplit(", ").next().unwrap().trim().to_owned())
+        .collect()
 }
 
 #[test]

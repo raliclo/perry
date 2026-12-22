@@ -595,10 +595,10 @@ fn call_blocks<'a>(f: &'a str, callee: &str) -> Vec<&'a str> {
 
 /// #12453: the store and the compare on a module binding initialized by
 /// `new Int32Array(n)` take the owner-brand element sequence: a typed store
-/// with no barrier and no width table, an ordered `fcmp`, and the runtime
+/// with no barrier and no width table, an inline compare, and the runtime
 /// only on the exits. The compare is checked by what it does, not by which
 /// lowering emits it (`typed_element`'s own, or R-OOB-NAN's number-form read
-/// ahead of it): an ordered `fcmp` on an arm that calls nothing, no generic
+/// ahead of it): an integer compare on an arm that calls nothing, no generic
 /// relational sequence, and `js_rel_lt` only off that arm.
 #[test]
 fn an_initialized_module_binding_stores_and_compares_inline() {
@@ -620,15 +620,19 @@ fn an_initialized_module_binding_stores_and_compares_inline() {
             "{declared:?}: js_dyn_index_set_strict outside the exit: {exits:?}"
         );
         let neg = body(&ir, "neg");
-        let ordered = line_blocks(neg, |l| l.contains(" = fcmp olt double "));
+        // An integer element compares as an integer after its load.
+        let ordered: Vec<_> = line_blocks(neg, |l| l.contains(" = icmp slt i64 "))
+            .into_iter()
+            .filter(|l| l.starts_with("ta.read.load"))
+            .collect();
         assert!(
             !ordered.is_empty() && !neg.contains("relnum."),
-            "{declared:?}: the element compare is not the ordered fcmp:\n{neg}"
+            "{declared:?}: the element compare is not inline:\n{neg}"
         );
         let calling = line_blocks(neg, |l| l.contains("call "));
         assert!(
             ordered.iter().all(|l| !calling.contains(l)),
-            "{declared:?}: the ordered fcmp's arm calls the runtime:\n{neg}"
+            "{declared:?}: the compare's arm calls the runtime:\n{neg}"
         );
         let helper = call_blocks(neg, "js_rel_lt");
         assert!(
