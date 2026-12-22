@@ -5,8 +5,10 @@
 //!
 //! Every read of a server object is a JavaScript `Get`, so none of these may
 //! run inside a connection borrow. A throwing accessor is an uncaught
-//! exception and reads as `undefined`, or as the previous receipt limit: it
-//! must not unwind the native frames of a completion or of `res.end()`.
+//! exception that must not unwind the native frames of a completion or of
+//! `res.end()`: a request limit then leaves its request unanswered, as in
+//! node, a receipt limit keeps its previous value, and any other reads as
+//! `undefined`.
 
 use super::{idle_close, idle_close_ms, object, object_handle, with_base_server, HttpServer};
 use std::time::Duration;
@@ -26,6 +28,15 @@ const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 fn read(owner: &TransientRootedNanbox, name: &str) -> JsValue {
     let key = super::constructor::key(name);
     JsValue::from_bits(unsafe { js_perry_event_get(owner.get(), key) }.to_bits())
+}
+
+/// [`read`], or `None` when the accessor threw.
+fn try_read(owner: &TransientRootedNanbox, name: &str) -> Option<JsValue> {
+    // `TAG_HOLE`, which no property read yields.
+    const THROWN: u64 = 0x7FFC_0000_0000_0010;
+    let key = super::constructor::key(name);
+    let value = unsafe { js_perry_event_get_or(owner.get(), key, f64::from_bits(THROWN)) };
+    (value.to_bits() != THROWN).then(|| JsValue::from_bits(value.to_bits()))
 }
 
 /// node's `NumberIsFinite(v) && v >= 0`.
@@ -48,21 +59,31 @@ fn advertised(value: JsValue) -> f64 {
     }
 }
 
+/// The number `max=` in the `Keep-Alive` header is made from. Unlike the limit
+/// itself, which only a number sets, it converts a string or a boolean.
+pub(crate) fn advertised_max(value: JsValue) -> f64 {
+    if value.is_any_string() || value.is_bool() {
+        unsafe { js_number_from_value(f64::from_bits(value.bits())) }
+    } else {
+        finite(value).unwrap_or(0.0)
+    }
+}
+
 /// `(keepAliveTimeout, maxRequestsPerSocket)` for a request that arrives now
 /// (node's `parserOnIncoming`). The second is the property's own value, which
-/// the response keeps.
-pub(crate) fn request_limits(server: i64) -> (f64, f64) {
+/// the response keeps. `None` when an accessor threw.
+pub(crate) fn request_limits(server: i64) -> Option<(f64, f64)> {
     if object::state(server).is_none() {
         return with_base_server(server, |s| {
             (s.keep_alive_timeout, s.max_requests_per_socket)
         })
-        .unwrap_or((0.0, 0.0));
+        .or(Some((0.0, 0.0)));
     }
     let scope = TransientRootScope::enter();
     let owner = scope.root_nanbox(object::value(server));
-    let timeout = advertised(read(&owner, "keepAliveTimeout"));
-    let max = read(&owner, "maxRequestsPerSocket");
-    (timeout, f64::from_bits(max.bits()))
+    let timeout = advertised(try_read(&owner, "keepAliveTimeout")?);
+    let max = try_read(&owner, "maxRequestsPerSocket")?;
+    Some((timeout, f64::from_bits(max.bits())))
 }
 
 /// The idle close of a connection whose response finishes now (node's

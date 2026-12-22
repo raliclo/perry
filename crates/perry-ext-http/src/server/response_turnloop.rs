@@ -188,6 +188,17 @@ fn birth_native(socket: f64, route: Option<ResponseRoute>, req: f64) -> f64 {
     crate::server::request::handle_to_pointer_f64(owner.get())
 }
 
+/// What node's `parserOnIncoming` does with a request once its response exists.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Admission {
+    /// `'request'` or `'checkContinue'`.
+    Serve,
+    /// Past `maxRequestsPerSocket`: `'dropRequest'`, then 503.
+    Drop,
+    /// A limit's accessor threw, so nothing answers it.
+    Abandon,
+}
+
 /// The response an exchange hands to its listeners: an instance of the
 /// server's `ServerResponse` option (node's `new server[kServerResponse](req,
 /// options)`), else the native birth. A `node:http` server object queues its
@@ -198,23 +209,30 @@ pub(crate) fn exchange_response(
     req: f64,
     response: f64,
     route: Option<ResponseRoute>,
-) -> f64 {
+) -> (f64, Admission) {
     let scope = perry_ffi::TransientRootScope::enter();
     let typed = crate::server::server::object::state(server_handle).is_some();
-    let response = scope.root_nanbox(if typed {
+    let (response, admission) = if typed {
         born_response(server_handle, req, response, route)
     } else {
-        taken_over_response(server_handle, req, response)
-    });
+        let response = taken_over_response(server_handle, req, response);
+        (response, Admission::Serve)
+    };
+    let response = scope.root_nanbox(response);
     let handle = (response.get().to_bits() & PTR_MASK) as i64;
     if crate::server::response_payload::is_response(handle) {
         crate::server::response_payload::listen_res_on_finish(handle);
     }
-    response.get()
+    (response.get(), admission)
 }
 
 /// The one response of an exchange on a `node:http` server object.
-fn born_response(server_handle: i64, req: f64, socket: f64, route: Option<ResponseRoute>) -> f64 {
+fn born_response(
+    server_handle: i64,
+    req: f64,
+    socket: f64,
+    route: Option<ResponseRoute>,
+) -> (f64, Admission) {
     use crate::server::server::{limits, object, object_handle};
     unsafe extern "C" {
         fn js_node_http_response_copy_request_limit(limit: f64, response: f64);
@@ -236,16 +254,22 @@ fn born_response(server_handle: i64, req: f64, socket: f64, route: Option<Respon
         }
         None => birth_on_route(socket.get(), route, req.get()),
     });
-    let (timeout, max) = limits::request_limits(object_handle(owner.get()));
+    let Some((timeout, max)) = limits::request_limits(object_handle(owner.get())) else {
+        return (response.get(), Admission::Abandon);
+    };
     let max = scope.root_nanbox(max);
-    if JsValue::from_bits(socket.get().to_bits()).is_pointer() {
-        crate::server::turnloop_serve::begin_exchange(
+    let past_limit = JsValue::from_bits(socket.get().to_bits()).is_pointer()
+        && crate::server::turnloop_serve::begin_exchange(
             &perry_ext_net::native_transport::RootedSocket::new(socket.get()),
             (timeout, max.get()),
         );
-    }
     unsafe { js_node_http_response_copy_request_limit(max.get(), response.get()) };
-    response.get()
+    let admission = if past_limit {
+        Admission::Drop
+    } else {
+        Admission::Serve
+    };
+    (response.get(), admission)
 }
 
 /// node's `new server[kServerResponse](req, { highWaterMark:

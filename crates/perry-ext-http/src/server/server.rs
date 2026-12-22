@@ -1418,6 +1418,13 @@ pub(crate) fn deliver_heap_body(req: f64) {
     }
 }
 
+/// Call a `'request'`-like listener of a registry server. What it throws is an
+/// uncaught exception: it must not unwind the pump, which has other requests.
+pub(crate) fn call_listener(closure: i64, this: f64, args: &[f64]) {
+    let callback = handle_to_pointer_f64(closure);
+    perry_ext_net::native_transport::call(callback, perry_ffi::JsThis::from_f64(this), args);
+}
+
 /// Dispatch one pending request — fire `'request'` listeners, then
 /// the main handler, then await any returned Promise. The handler is
 /// expected to call `res.end(...)` itself; the response oneshot
@@ -1464,30 +1471,43 @@ fn process_pending(mut pending: HttpPendingRequest) {
         }
     }
 
-    let res_root = exchange_roots.root_nanbox(crate::server::response::exchange_response(
+    let socket_root = exchange_roots.root_nanbox(res_root.get());
+    let (response, admission) = crate::server::response::exchange_response(
         object_handle(owner.get()),
         req_root.get(),
         res_root.get(),
         pending.route.take(),
-    ));
+    );
+    let res_root = exchange_roots.root_nanbox(response);
 
     if typed {
-        let event = if pending.is_check_continue
-            && crate::server::turnloop_serve::has_listener(
-                object_handle(owner.get()),
-                "checkContinue",
-            ) {
-            "checkContinue"
-        } else {
-            "request"
-        };
-        let event = constructor::key(event);
-        unsafe {
-            perry_ffi::runtime_call(
-                owner.get(),
-                b"emit",
-                &[event, req_root.get(), res_root.get()],
-            );
+        use crate::server::response::Admission;
+        use perry_ext_net::native_transport::emit_in_place;
+        match admission {
+            Admission::Abandon => {}
+            Admission::Drop => {
+                emit_in_place(
+                    owner.get(),
+                    "dropRequest",
+                    &[req_root.get(), socket_root.get()],
+                );
+                unsafe {
+                    perry_ffi::runtime_call(res_root.get(), b"writeHead", &[503.0]);
+                    perry_ffi::runtime_call(res_root.get(), b"end", &[]);
+                }
+            }
+            Admission::Serve => {
+                let event = if pending.is_check_continue
+                    && crate::server::turnloop_serve::has_listener(
+                        object_handle(owner.get()),
+                        "checkContinue",
+                    ) {
+                    "checkContinue"
+                } else {
+                    "request"
+                };
+                emit_in_place(owner.get(), event, &[req_root.get(), res_root.get()]);
+            }
         }
         deliver_heap_body(req_root.get());
         unsafe { js_promise_run_microtasks() };
@@ -1547,18 +1567,8 @@ fn process_pending(mut pending: HttpPendingRequest) {
             if addr == 0 {
                 continue;
             }
-            unsafe {
-                let raw = addr as *const RawClosureHeader;
-                let closure = JsClosure::from_raw(raw);
-                if !closure.is_null() {
-                    let _ = closure.call2(
-                        perry_ffi::JsThis::from_f64(server_this),
-                        req_root.get(),
-                        res_root.get(),
-                    );
-                }
-                js_promise_run_microtasks();
-            }
+            call_listener(addr, server_this, &[req_root.get(), res_root.get()]);
+            unsafe { js_promise_run_microtasks() };
         }
         deliver_heap_body(req_root.get());
         pending.response = res_root.get();
@@ -1578,23 +1588,17 @@ fn process_pending(mut pending: HttpPendingRequest) {
     // tick of the codegen-emitted main loop. The response remains parked until it is explicitly ended or its
     // transport is destroyed, even when that asynchronous work is long-lived.
     if handler_rooted.get() != 0 {
-        unsafe {
-            let raw = handler_rooted.get() as *const RawClosureHeader;
-            let closure = JsClosure::from_raw(raw);
-            if !closure.is_null() {
-                // `createServer(handler)` registers `handler` as a
-                // `'request'` listener — same `this` = server binding.
-                let _ = closure.call2(
-                    perry_ffi::JsThis::from_f64(server_this),
-                    req_root.get(),
-                    res_root.get(),
-                );
-            }
-            if request_rooted.is_empty() {
-                deliver_heap_body(req_root.get());
-            }
-            js_promise_run_microtasks();
+        // `createServer(handler)` registers `handler` as a `'request'` listener
+        // — same `this` = server binding.
+        call_listener(
+            handler_rooted.get(),
+            server_this,
+            &[req_root.get(), res_root.get()],
+        );
+        if request_rooted.is_empty() {
+            deliver_heap_body(req_root.get());
         }
+        unsafe { js_promise_run_microtasks() };
     }
     let last_listener = request_rooted.len();
     for (index, cb) in request_rooted.iter().enumerate() {
@@ -1602,21 +1606,11 @@ fn process_pending(mut pending: HttpPendingRequest) {
         if addr == 0 {
             continue;
         }
-        unsafe {
-            let raw = addr as *const RawClosureHeader;
-            let closure = JsClosure::from_raw(raw);
-            if !closure.is_null() {
-                let _ = closure.call2(
-                    perry_ffi::JsThis::from_f64(server_this),
-                    req_root.get(),
-                    res_root.get(),
-                );
-            }
-            if index + 1 == last_listener {
-                deliver_heap_body(req_root.get());
-            }
-            js_promise_run_microtasks();
+        call_listener(addr, server_this, &[req_root.get(), res_root.get()]);
+        if index + 1 == last_listener {
+            deliver_heap_body(req_root.get());
         }
+        unsafe { js_promise_run_microtasks() };
     }
     deliver_heap_body(req_root.get());
 

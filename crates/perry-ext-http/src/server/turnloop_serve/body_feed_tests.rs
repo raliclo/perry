@@ -21,6 +21,7 @@ fn conn() -> Conn {
         idle_close_ms: 0,
         keep_alive_timeout_ms: 5_000.0,
         max_requests: 0.0,
+        advertised_max: 0.0,
         paused: false,
         read_eof: false,
         eof_deferred: false,

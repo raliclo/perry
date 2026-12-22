@@ -63,17 +63,11 @@ pub(crate) fn process_pending_h2(mut pending: HttpPendingRequest) {
     let request_listeners = scope.root_addrs(&request_listeners);
     let handler = scope.root_addr(handler);
     if handler.get() != 0 {
-        unsafe {
-            let raw = handler.get() as *const RawClosureHeader;
-            let closure = JsClosure::from_raw(raw);
-            if !closure.is_null() {
-                let _ = closure.call2(
-                    perry_ffi::JsThis::from_f64(server_this),
-                    req_root.get(),
-                    res_root.get(),
-                );
-            }
-        }
+        crate::server::server::call_listener(
+            handler.get(),
+            server_this,
+            &[req_root.get(), res_root.get()],
+        );
     }
     // Node emits `'request'` to the handler and every listener synchronously,
     // and the parser pushes the body before any tick or microtask runs: one
@@ -83,17 +77,11 @@ pub(crate) fn process_pending_h2(mut pending: HttpPendingRequest) {
         if callback == 0 {
             continue;
         }
-        unsafe {
-            let raw = callback as *const RawClosureHeader;
-            let closure = JsClosure::from_raw(raw);
-            if !closure.is_null() {
-                let _ = closure.call2(
-                    perry_ffi::JsThis::from_f64(server_this),
-                    req_root.get(),
-                    res_root.get(),
-                );
-            }
-        }
+        crate::server::server::call_listener(
+            callback,
+            server_this,
+            &[req_root.get(), res_root.get()],
+        );
     }
     // An HTTP/1.1 (`allowHTTP1`) request's body reaches its stream after the
     // `'request'` callbacks run, as on the HTTP path (`server::process_pending`).

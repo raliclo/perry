@@ -178,8 +178,11 @@ pub(crate) struct Conn {
     /// `server.keepAliveTimeout` as the current request arrived, which its
     /// `Keep-Alive` response header advertises.
     keep_alive_timeout_ms: f64,
-    /// `server.maxRequestsPerSocket` as the current request arrived.
+    /// `server.maxRequestsPerSocket` as the current request arrived; zero is
+    /// no limit.
     max_requests: f64,
+    /// The number the `Keep-Alive` header's `max=` is made from.
+    advertised_max: f64,
     /// Bytes still to decode are held while a response is in flight, so a
     /// pipelined request is not dispatched before the current one finishes.
     paused: bool,
@@ -454,6 +457,7 @@ fn initialize_connection(owner: f64, server: ServerOwner, announce: bool) {
                 idle_close_ms: 0,
                 keep_alive_timeout_ms: 0.0,
                 max_requests: 0.0,
+                advertised_max: 0.0,
                 paused: false,
                 read_eof: false,
                 eof_deferred: false,
@@ -843,7 +847,7 @@ fn decode_after(id: &RootedSocket, mut initial: Option<Turn>) {
                         id.value()
                     }
                     ServerOwner::Legacy(server) => {
-                        let limits = limits::request_limits(server);
+                        let limits = limits::request_limits(server).unwrap_or_default();
                         begin_exchange(id, limits);
                         let (_, max) = limits;
                         alloc_http1_server_response_for_turnloop(id.value(), seq, req.get(), max)
@@ -1042,23 +1046,35 @@ fn prepare_headers(c: &mut Conn, shape: &mut ResponseShape) -> bool {
             with_base_server(id, |server| !server.listening).unwrap_or(false)
         }
     };
-    let over_quota = c.max_requests > 0.0 && c.requests as f64 >= c.max_requests;
-    let default_connection = if server_closing || over_quota {
+    let last_request = c.max_requests > 0.0 && c.requests as f64 >= c.max_requests;
+    // At the limit a `node:http` server only says `Connection: close`: the
+    // socket stays, and answers each further request with 503. A registry
+    // server has no such answer, so it closes.
+    let stays_open = last_request && matches!(c.server, ServerOwner::Http(_));
+    let default_connection = if server_closing || last_request && !stays_open {
         Some("close".to_string())
     } else {
         connection
     };
+    let is_connection = |name: &str| name.eq_ignore_ascii_case("connection");
+    let handler_decides = shape.headers.iter().any(|(k, _)| is_connection(k));
     shape.apply_default_connection_headers_for(
         version,
         default_connection.as_deref(),
         c.keep_alive_timeout_ms,
-        c.max_requests,
+        c.advertised_max,
     );
     let keep_alive = shape
         .headers
         .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("connection"))
+        .find(|(k, _)| is_connection(k))
         .is_some_and(|(_, v)| v.eq_ignore_ascii_case("keep-alive"));
+    if stays_open && keep_alive && !handler_decides {
+        shape
+            .headers
+            .retain(|(k, _)| !is_connection(k) && !k.eq_ignore_ascii_case("keep-alive"));
+        shape.headers.push(("Connection".into(), "close".into()));
+    }
     if let Some(active) = c.active.as_mut() {
         active.keep_alive = keep_alive;
     }
@@ -1175,7 +1191,7 @@ pub(crate) fn send_response_notified(
 pub(crate) fn commit_sized_head(conn_id: &RootedSocket, seq: u64, len: u64) -> Option<f64> {
     with_conn(conn_id, |c| {
         let listening = matches!(c.server, ServerOwner::Http(link) if net::is_listening(link));
-        if !listening || c.max_requests > 0.0 || !owns(c, seq) {
+        if !listening || c.max_requests > 0.0 || c.advertised_max != 0.0 || !owns(c, seq) {
             return None;
         }
         let timeout = c.keep_alive_timeout_ms;
@@ -1433,17 +1449,23 @@ fn complete_response(conn_id: &RootedSocket, seq: u64, framing: Framing) {
 }
 
 /// Give the request being answered its [`limits::request_limits`], and count
-/// it against `maxRequestsPerSocket`.
-pub(crate) fn begin_exchange(id: &RootedSocket, (keep_alive_timeout, max): (f64, f64)) {
-    let max_requests = limits::finite(JsValue::from_bits(max.to_bits())).unwrap_or(0.0);
+/// it against `maxRequestsPerSocket`. Returns whether it is past the limit.
+pub(crate) fn begin_exchange(id: &RootedSocket, (keep_alive_timeout, max): (f64, f64)) -> bool {
+    let max = JsValue::from_bits(max.to_bits());
+    let max_requests = limits::finite(max).unwrap_or(0.0);
+    let advertised_max = limits::advertised_max(max);
     with_conn(id, |c| {
         c.keep_alive_timeout_ms = keep_alive_timeout;
         c.max_requests = max_requests;
+        c.advertised_max = advertised_max;
         // node counts only HTTP/1.1 requests, and only under a limit.
-        if max_requests > 0.0 && c.active.as_ref().is_some_and(|a| a.version == 1) {
+        let counted = max_requests > 0.0 && c.active.as_ref().is_some_and(|a| a.version == 1);
+        if counted {
             c.requests += 1;
         }
-    });
+        counted && c.requests as f64 > max_requests
+    })
+    .unwrap_or(false)
 }
 
 /// Close a connection that became idle after the interval its server has now.

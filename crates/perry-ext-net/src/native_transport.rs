@@ -458,6 +458,11 @@ pub fn set_route(owner: f64, route: u8) -> Result<(), tl::NetError> {
 pub fn emit(owner: f64, event: &str, args: &[f64]) -> f64 {
     crate::payload_events::emit(owner, event, args)
 }
+/// `owner.emit(event, ...args)` from a pump that already runs inside the
+/// event's async provider. What a listener throws is an uncaught exception.
+pub fn emit_in_place(owner: f64, event: &str, args: &[f64]) -> f64 {
+    crate::payload_events::emit_in(p::undefined(), owner, event, args)
+}
 pub fn set_ref(owner: f64, referenced: bool) {
     socket::set_ref(owner, referenced);
 }
