@@ -947,7 +947,14 @@ fn admit_views() -> bool {
 /// misses.
 fn admit_cell(ctx: &mut FnCtx<'_>, boxed: &str, kind: u8, slow: &str) -> Storage {
     let brand = crate::expr::byte_cell::brand_for_kind(kind);
-    let access = crate::expr::byte_cell::resolve(ctx, boxed, &[brand], slow);
+    // #10515: a Node `Buffer` is a Uint8Array owner with another prototype,
+    // and an integer index never reaches the prototype.
+    let brands: &[u8] = if brand == crate::runtime_abi::GC_TYPE_BUFFER_UINT8ARRAY {
+        &[brand, crate::runtime_abi::GC_TYPE_BUFFER]
+    } else {
+        &[brand]
+    };
+    let access = crate::expr::byte_cell::resolve(ctx, boxed, brands, slow);
     let disallowed = ctx.block().and(
         I64,
         &access.word,
