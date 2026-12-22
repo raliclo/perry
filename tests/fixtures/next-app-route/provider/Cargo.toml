@@ -24,6 +24,7 @@ perry-stdlib = { path = "../../../../crates/perry-stdlib", default-features = fa
   "http-client",
   "http-server",
   "ids",
+  "streams-compression",
 ] }
 perry-ext-http = { path = "../../../../crates/perry-ext-http" }
 
