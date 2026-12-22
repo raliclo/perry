@@ -56,14 +56,15 @@ use wasm_encoder::{
 // `use super::*;` see these names at module scope.
 use closures::{
     closure_this, collect_closures_from_expr, collect_closures_from_stmts,
-    generator_record_captures, ClosureThis, CollectedClosure,
+    generator_record_captures, new_target_capture, reads_new_target, ClosureThis, CollectedClosure,
+    NEW_TARGET_LOCAL,
 };
 use constants::{
     f64_const, EnumResolvedValue, INT32_TAG, SPECIAL_TAG, STRING_TAG, TAG_FALSE, TAG_NULL,
     TAG_TRUE, TAG_UNDEFINED, WEB_PLATFORM_ID,
 };
 use func_emit_ctx::{FinallyTarget, FuncEmitCtx};
-use function::{constructor_of, declares_no_constructor};
+use function::{constructor_of, ctor_takes_new_target, declares_no_constructor};
 use inline_ops::InlineOps;
 use locals::{
     collect_exported_names, collect_expr_locals, collect_locals, collect_module_let_ids,
