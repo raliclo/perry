@@ -83,11 +83,24 @@ fn silent_value(expr: &Expr) -> bool {
 }
 
 /// The parent body cannot create an `Error`: it stores only literals and
-/// locals into `this`, and its own `super()` reaches no code.
+/// locals into `this`, and its own `super()` reaches no code. Source
+/// `this.x = v` is a `PutValueSet`; `PropertySet` is the synthesized spelling.
 pub(crate) fn parent_body_frame_silent(ctx: &FnCtx<'_>, parent: &Class, body: &[Stmt]) -> bool {
     body.iter().all(|stmt| match stmt {
         Stmt::Expr(Expr::PropertySet { object, value, .. }) => {
             matches!(**object, Expr::This) && silent_value(value)
+        }
+        Stmt::Expr(Expr::PutValueSet {
+            target,
+            key,
+            value,
+            receiver,
+            ..
+        }) => {
+            matches!(**target, Expr::This)
+                && matches!(**receiver, Expr::This)
+                && matches!(**key, Expr::String(_))
+                && silent_value(value)
         }
         Stmt::Expr(Expr::SuperCall(args, _)) => args.is_empty() && empty_chain(ctx, parent),
         _ => false,
