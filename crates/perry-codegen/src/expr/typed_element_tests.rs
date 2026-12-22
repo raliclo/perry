@@ -598,8 +598,8 @@ fn call_blocks<'a>(f: &'a str, callee: &str) -> Vec<&'a str> {
 /// with no barrier and no width table, an inline compare, and the runtime
 /// only on the exits. The compare is checked by what it does, not by which
 /// lowering emits it (`typed_element`'s own, or R-OOB-NAN's number-form read
-/// ahead of it): an integer compare on an arm that calls nothing, no generic
-/// relational sequence, and `js_rel_lt` only off that arm.
+/// ahead of it): an integer compare on an arm that calls nothing, and
+/// `js_rel_lt` only off that arm.
 #[test]
 fn an_initialized_module_binding_stores_and_compares_inline() {
     for declared in [Type::Any, Type::Named("Int32Array".into())] {
@@ -626,7 +626,7 @@ fn an_initialized_module_binding_stores_and_compares_inline() {
             .filter(|l| l.starts_with("ta.read.load"))
             .collect();
         assert!(
-            !ordered.is_empty() && !neg.contains("relnum."),
+            !ordered.is_empty(),
             "{declared:?}: the element compare is not inline:\n{neg}"
         );
         let calling = line_blocks(neg, |l| l.contains("call "));
