@@ -56,6 +56,16 @@ function perry_ui_app_create(titleOrOpts, _width, _height) {
   // the viewport instead of drawing a fixed-size box inside it.
   const root = uiGetRoot();
   root.style.width = "100%"; root.style.height = "100%";
+  // A prerendered page ships its rendered DOM inside the root for crawlers and for readers
+  // before the WASM boots; the live UI replaces it and takes over what the reader did to it.
+  // (uiReadSnapshot lives in wasm_runtime.js; the web-runtime loader has no prerendered pages.)
+  if (typeof uiReadSnapshot === "function" && root.hasAttribute("data-perry-prerendered")) {
+    const reader = uiReadSnapshot(root);
+    root.replaceChildren(); root.removeAttribute("data-perry-prerendered");
+    // After the entry point returns: the tree is complete, and the events below cannot run
+    // a callback that reads a binding declared after `App(...)`.
+    queueMicrotask(() => uiRestoreReader(root, reader));
+  }
   const h = uiAlloc(root);
   if (bodyH !== undefined) { const bodyEl = uiGet(bodyH); if (bodyEl) root.appendChild(bodyEl); }
   return h;
