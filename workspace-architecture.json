@@ -285,6 +285,10 @@
       "category": "runtime-core",
       "decision": "keep"
     },
+    "perry-math": {
+      "category": "runtime-core",
+      "decision": "keep"
+    },
     "perry-native-registration": {
       "category": "runtime-core",
       "decision": "keep"
