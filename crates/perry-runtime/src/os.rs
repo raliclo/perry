@@ -651,8 +651,12 @@ pub(crate) fn allocate_process_argv(capacity: u32) -> *mut ArrayHeader {
 /// Node's argv shape: `[execPath, entry, ...user args]`. `args` is the host
 /// command line (`args[0]` the launch name). Both leading entries are present
 /// even when the host passed nothing, as for the Android and HarmonyOS shared
-/// library entries, which are called without argc/argv (#17133).
+/// library entries, which are called without argc/argv (#17133). A WASI host
+/// that grants no arguments gets none: a component must not see any.
 fn node_argv(args: &[String], exec_path: String, entry: Option<&str>) -> Vec<String> {
+    if args.is_empty() && cfg!(target_family = "wasm") {
+        return Vec::new();
+    }
     let entry = entry
         .or(args.first().map(String::as_str))
         .unwrap_or(&exec_path)
