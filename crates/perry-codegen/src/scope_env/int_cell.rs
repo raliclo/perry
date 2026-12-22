@@ -39,6 +39,8 @@
 //!   closure nested in one declares, names or captures: those bodies reach
 //!   cells through resumable state (`resume_locals`) that does not know the
 //!   word. The set is computed over the whole module up front;
+//! - a defaulted parameter (`ScopeMap::is_defaulted_param`): the cell is seeded
+//!   with the argument, not with the value after the default;
 //! - a compiler-private async control cell (its own i32/i1 cell kind).
 //!
 //! **Collector.** The word is in the 0x7FFE band: never traced, rewritten or
@@ -98,6 +100,7 @@ pub(crate) fn admit(
         .copied()
         .filter(|id| {
             map.slot(*id).is_some_and(|s| !s.tdz)
+                && !map.is_defaulted_param(*id)
                 && !facts.const_numbers.contains_key(id)
                 && !private_controls(*id)
         })

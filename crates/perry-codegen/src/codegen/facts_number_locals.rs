@@ -306,6 +306,9 @@ pub(crate) fn cells_enabled() -> bool {
 /// ever a heap pointer. A cell that may hold `undefined` steps through the
 /// exact ToNumeric of its two kinds (`undefined` gives NaN) and is not a Number
 /// at a read (`cell_is_number`). Module globals keep their own storage and path.
+///
+/// Defaulted parameters are left out (`ScopeMap::is_defaulted_param`), those of
+/// every body: a constructor inlined here binds its own.
 pub(crate) fn facts_number_cells(
     facts: &super::ElisionFacts,
     cells: impl IntoIterator<Item = u32>,
@@ -320,6 +323,7 @@ pub(crate) fn facts_number_cells(
         .into_iter()
         .filter(|id| {
             facts.undef_number_inputs.contains(id)
+                && !scope_map.is_defaulted_param(*id)
                 && !module_globals.contains_key(id)
                 && !scope_map.slot(*id).is_some_and(|s| s.int32)
         })

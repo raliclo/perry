@@ -342,3 +342,22 @@ fn written_parameter_set_admits_by_shape() {
     pattern.name = format!("{}0", perry_hir::OBJECT_PATTERN_PARAM_PREFIX);
     assert!(written_set(&[pattern, param(2)], &body, &[], false).is_empty());
 }
+
+/// A defaulted parameter's cell first holds the argument, so it is no Number
+/// cell even where the binding is proven Number after the default.
+#[test]
+fn a_defaulted_parameter_is_no_number_cell() {
+    let mut facts = crate::codegen::ElisionFacts::default();
+    facts.undef_number_inputs.extend([1, 2]);
+    let mut m = module();
+    m.functions[0].params[0].default = Some(Expr::Integer(0));
+    let scope_map =
+        crate::scope_env::ScopeMap::build(&m, &[1, 2].into_iter().collect(), &Default::default());
+    let cells = crate::codegen::facts_number_locals::facts_number_cells(
+        &facts,
+        [1, 2],
+        &Default::default(),
+        &scope_map,
+    );
+    assert!(cells.into_iter().eq([2]));
+}

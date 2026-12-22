@@ -146,6 +146,7 @@ pub(crate) fn seed_params(
 pub struct ScopeMap {
     slots: HashMap<u32, ScopeSlot>,
     members: HashMap<u32, Vec<u32>>,
+    defaulted_params: HashSet<u32>,
     /// R-INT-CELL: the int cells' source names (check-mode messages).
     int_cell_names: HashMap<u32, String>,
 }
@@ -165,6 +166,14 @@ impl ScopeMap {
     /// representative, or `id` itself.
     pub fn capture_key(&self, id: u32) -> u32 {
         self.slots.get(&id).map_or(id, |slot| slot.rep)
+    }
+
+    /// `id` is a captured parameter with a default. The facts describe its
+    /// value after the default, but its cell first holds the argument, whose
+    /// `undefined` the lowered `if (p === undefined) p = default` must see: no
+    /// proof about the binding describes the cell.
+    pub(crate) fn is_defaulted_param(&self, id: u32) -> bool {
+        self.defaulted_params.contains(&id)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -229,6 +238,12 @@ impl ScopeMap {
         }
         let counts = analysis::prealloc_counts(hir);
         for_each_body(hir, &mut |params: &[Param], stmts: &[Stmt]| {
+            map.defaulted_params.extend(
+                params
+                    .iter()
+                    .filter(|p| p.default.is_some() && module_boxed_vars.contains(&p.id))
+                    .map(|p| p.id),
+            );
             let mut interest = HashSet::new();
             analysis::collect_shallow_prealloc_ids(stmts, &mut interest);
             interest.retain(|id| {

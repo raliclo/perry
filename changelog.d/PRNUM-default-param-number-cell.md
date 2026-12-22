@@ -1,0 +1,1 @@
+- A defaulted parameter that a closure captures takes its default again when the argument is missing or `undefined`. Codegen treated the parameter's cell as always a Number, so the default test was folded away and the closure read `undefined` (or 0).
