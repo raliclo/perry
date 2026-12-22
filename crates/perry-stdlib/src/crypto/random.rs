@@ -423,7 +423,6 @@ pub unsafe extern "C" fn js_crypto_native_dispatch(
         "createDecipheriv" | "Decipheriv" => {
             js_crypto_create_decipheriv(arg(0), arg(1), arg(2), arg(3))
         }
-        "createECDH" => js_crypto_create_ecdh(str_ptr(0)),
         "createDiffieHellman" | "DiffieHellman" => {
             js_crypto_create_diffie_hellman(arg(0), arg(1), arg(2))
         }
