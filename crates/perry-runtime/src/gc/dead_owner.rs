@@ -552,6 +552,16 @@ pub(super) const DEAD_KEY_PRUNES: &[DeadKeyPrune] = &[
         full_only: false,
         young_prune: None,
     },
+    // The web-runtime page objects by id, held weakly for the host: a dead one
+    // is marked so its id is released to the host before it is reused.
+    #[cfg(any(test, all(target_os = "wasi", target_env = "p1")))]
+    DeadKeyPrune {
+        table: "web_ffi PAGES (page objects by id)",
+        owner: DeadKeyOwner::Any,
+        prune: crate::web_ffi::prune_dead_pages,
+        full_only: false,
+        young_prune: None,
+    },
 ];
 
 fn fan_out(is_dead_owner: &dyn Fn(usize) -> bool, young_only: bool, mut diag: Option<&mut String>) {

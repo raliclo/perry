@@ -236,11 +236,15 @@ pub mod page {
     }
 }
 
+/// How many page objects the release tests make before they collect.
+const MIN_SWEEP: usize = 64;
+
 #[test]
 fn a_page_object_is_released_once_the_program_drops_it() {
     let _nursery = gc::CopyingNurseryTestGuard::new(0);
     let _triggers = gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
     gc::register_runtime_handle_root_scanner_for_tests();
+    gc::gc_register_mutable_root_scanner(crate::object::scan_object_cache_roots_mut);
 
     let scope = RuntimeHandleScope::new();
     let promise = scope.root_nanbox_f64(f64::from_bits(perry_web_ffi_page_new()));
@@ -250,14 +254,14 @@ fn a_page_object_is_released_once_the_program_drops_it() {
     }
     gc::js_gc_collect();
 
-    // The next object makes the table due for a sweep.
+    // The next object tells the host of the ids the collection found dead.
     let last = scope.root_nanbox_f64(f64::from_bits(perry_web_ffi_page_new()));
     let mut released = page::RELEASED.with(|released| released.borrow().clone());
     released.sort_unstable();
     assert_eq!(released, (3..=MIN_SWEEP as u32).collect::<Vec<_>>());
     assert_eq!(perry_web_ffi_page_object(3), value::TAG_UNDEFINED);
     assert_eq!(perry_web_ffi_page_object(2), kept.get_nanbox_u64());
-    // The sweep freed 3..=MIN_SWEEP, and the next object takes the last id freed.
+    // That freed 3..=MIN_SWEEP, and the next object takes the last id freed.
     assert_eq!(
         perry_web_ffi_page_id(last.get_nanbox_u64()),
         MIN_SWEEP as u32
@@ -552,6 +556,7 @@ fn page_objects_keep_their_ids_and_one_shape_across_a_moving_collection() {
     let _triggers = gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
     let _evacuation = gc::knob_overrides::ForcedEvacuationTestGuard::on();
     gc::register_runtime_handle_root_scanner_for_tests();
+    gc::gc_register_mutable_root_scanner(crate::object::scan_object_cache_roots_mut);
 
     let scope = RuntimeHandleScope::new();
     let objects: Vec<_> = (0..4)
@@ -586,6 +591,7 @@ fn every_dropped_page_object_is_released_and_no_kept_one() {
     let _nursery = gc::CopyingNurseryTestGuard::new(0);
     let _triggers = gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
     gc::register_runtime_handle_root_scanner_for_tests();
+    gc::gc_register_mutable_root_scanner(crate::object::scan_object_cache_roots_mut);
 
     let scope = RuntimeHandleScope::new();
     let kept = scope.root_nanbox_f64(f64::from_bits(perry_web_ffi_page_new()));
