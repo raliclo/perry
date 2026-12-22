@@ -1,0 +1,1 @@
+The certificate object of `tlsSocket.getPeerCertificate()` and of a `checkServerIdentity` callback has `fingerprint`, `fingerprint256`, `fingerprint512`, `serialNumber`, `valid_from`, `valid_to` and `ca`, so a callback can pin a certificate, and `issuerCertificate` links to the issuer instead of to the certificate itself.

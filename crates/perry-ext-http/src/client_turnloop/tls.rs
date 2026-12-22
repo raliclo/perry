@@ -27,7 +27,6 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rustls::client::danger::ServerCertVerifier;
 use rustls::pki_types::ServerName;
 
 use crate::tls_client::TlsOptions;
@@ -51,11 +50,11 @@ impl TlsPlan {
     }
 }
 
-/// A config and, when it accepts any chain, the verifier that decides
-/// `socket.authorized`. Both depend on the same options.
+/// A config and the verifier of [`TlsOptions::audit`]. Both depend on the same
+/// options.
 type Config = (
     Arc<rustls::ClientConfig>,
-    Option<Arc<dyn ServerCertVerifier>>,
+    Option<Arc<perry_ext_net::NodeVerifier>>,
 );
 
 fn configs() -> &'static Mutex<HashMap<u64, Config>> {
@@ -108,7 +107,7 @@ pub(crate) fn plan(options: &TlsOptions, url_host: &str) -> Result<TlsPlan, Stri
             if options.servername.as_deref() == Some("") {
                 built.enable_sni = false;
             }
-            let built = (Arc::new(built), options.audit());
+            let built = (Arc::new(built), Some(options.audit()));
             configs()
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

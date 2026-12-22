@@ -688,9 +688,9 @@ pub fn install_server_tls(
 pub struct ClientTlsMetadata {
     pub servername: String,
     pub verify: bool,
-    /// When `verify` is off, the verifier a rejecting request would run: it
-    /// decides `socket.authorized`. `None` trusts no peer.
-    pub audit: Option<std::sync::Arc<dyn rustls::client::danger::ServerCertVerifier>>,
+    /// The verifier a rejecting request runs. When `verify` is off it decides
+    /// `socket.authorized`, and `None` trusts no peer.
+    pub audit: Option<std::sync::Arc<crate::NodeVerifier>>,
     pub certificate_pem: Vec<u8>,
 }
 

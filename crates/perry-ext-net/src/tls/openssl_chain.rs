@@ -60,6 +60,7 @@ pub(super) type RawCertificate =
 #[derive(Debug, PartialEq)]
 pub(super) struct Certificate {
     parsed: RawCertificate,
+    der: Vec<u8>,
     /// The encoded TBSCertificate, which is what the issuer signed; encoding
     /// `parsed` again need not give the same bytes.
     signed: Vec<u8>,
@@ -83,6 +84,7 @@ impl Certificate {
             && is_readable::<CrlDistributionPoints>(&parsed);
         Some(Self {
             parsed,
+            der: der.to_vec(),
             signed,
             readable,
         })
@@ -132,6 +134,32 @@ pub(super) struct Trusted {
     pub(super) certificates: Vec<Certificate>,
     /// The built-in roots, of which only the name and key are kept.
     pub(super) anchors: std::sync::Arc<rustls::RootCertStore>,
+}
+
+/// The issuers of `leaf` up to the root, as consecutive DER: the ones the peer
+/// sent first, then the trusted ones, as in Node's detailed
+/// `getPeerCertificate()`. A built-in root has no certificate to give.
+pub(super) fn issuers(leaf: &[u8], sent: &[Vec<u8>], trusted: &Trusted) -> Vec<u8> {
+    let mut found = Vec::new();
+    let Some(leaf) = Certificate::from_der(leaf) else {
+        return found;
+    };
+    let sent: Vec<Certificate> = sent
+        .iter()
+        .filter_map(|der| Certificate::from_der(der))
+        .collect();
+    let mut chain = vec![&leaf];
+    loop {
+        let top = chain[chain.len() - 1];
+        let issues =
+            |issuer: &&Certificate| names_as_issuer(top, issuer) && !chain.contains(issuer);
+        let issuer = sent.iter().chain(&trusted.certificates).find(issues);
+        let Some(issuer) = issuer.filter(|_| !names_as_issuer(top, top)) else {
+            return found;
+        };
+        found.extend(&issuer.der);
+        chain.push(issuer);
+    }
 }
 
 pub(super) struct Verdict {

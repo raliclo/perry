@@ -207,11 +207,10 @@ impl TlsOptions {
         )
     }
 
-    /// For a request that accepts any chain, the verifier that decides
-    /// `socket.authorized`.
-    pub(crate) fn audit(&self) -> Option<std::sync::Arc<dyn ServerCertVerifier>> {
-        self.accept_invalid_certs()
-            .then(|| std::sync::Arc::new(self.node_verifier()) as _)
+    /// The verifier that decides `socket.authorized` for a request that accepts
+    /// any chain, and completes the peer's chain for every request.
+    pub(crate) fn audit(&self) -> std::sync::Arc<NodeVerifier> {
+        std::sync::Arc::new(self.node_verifier())
     }
 }
 

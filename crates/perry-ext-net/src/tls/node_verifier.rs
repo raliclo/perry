@@ -50,6 +50,14 @@ impl NodeVerifier {
         }
     }
 
+    /// The issuers of `chain`'s leaf, as consecutive DER.
+    pub(super) fn issuers_of(&self, chain: &[Vec<u8>]) -> Vec<u8> {
+        let Some((leaf, sent)) = chain.split_first() else {
+            return Vec::new();
+        };
+        chain::issuers(leaf, sent, &self.trusted)
+    }
+
     fn verify_chain(
         &self,
         leaf: &CertificateDer<'_>,

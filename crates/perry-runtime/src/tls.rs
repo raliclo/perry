@@ -12,6 +12,9 @@ use crate::value::{JSValue, TAG_UNDEFINED};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
+mod certificate_object;
+pub use certificate_object::tls_legacy_certificate_object;
+
 pub const CLASS_ID_TLS_SECURE_CONTEXT: u32 = 0xFFFF_00B5;
 
 static TLS_PROTOTYPE_INITIALIZED: AtomicBool = AtomicBool::new(false);
@@ -84,6 +87,8 @@ pub struct TlsClientMetadata {
     pub protocol: Option<String>,
     pub alpn_protocol: Option<String>,
     pub peer_certificate: Vec<u8>,
+    /// The peer certificate's issuers up to the root, as consecutive DER.
+    pub peer_issuers: Vec<u8>,
     pub own_certificate: Vec<u8>,
     pub connected: bool,
     pub session_supplied: bool,
@@ -131,6 +136,7 @@ pub fn tls_client_metadata(handle: i64) -> Option<TlsClientMetadata> {
         protocol: connected.then(|| string("protocol")).flatten(),
         alpn_protocol: string("alpnProtocol"),
         peer_certificate: bytes("peerCertificateDer"),
+        peer_issuers: bytes("peerIssuersDer"),
         own_certificate: bytes("ownCertificateDer"),
         connected,
         session_supplied: JSValue::from_bits(
@@ -659,82 +665,6 @@ pub extern "C" fn js_tls_client_check_identity(
     })
 }
 
-fn certificate_attr_value(atv: &x509_cert::attr::AttributeTypeAndValue) -> String {
-    use x509_cert::der::Encode;
-    atv.value
-        .decode_as::<x509_cert::der::asn1::Utf8StringRef>()
-        .map(|value| value.as_str().to_string())
-        .or_else(|_| {
-            atv.value
-                .decode_as::<x509_cert::der::asn1::PrintableStringRef>()
-                .map(|value| value.as_str().to_string())
-        })
-        .or_else(|_| {
-            atv.value
-                .decode_as::<x509_cert::der::asn1::Ia5StringRef>()
-                .map(|value| value.as_str().to_string())
-        })
-        .unwrap_or_else(|_| {
-            let bytes = atv.value.to_der().unwrap_or_default();
-            String::from_utf8_lossy(bytes.get(2..).unwrap_or(&bytes)).into_owned()
-        })
-}
-
-unsafe fn certificate_name_object(name: &x509_cert::name::Name) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let obj = scope.root_raw_mut_ptr(crate::object::js_object_alloc(0, 0));
-    for rdn in name.iter_rdn() {
-        for atv in rdn.iter() {
-            let field = match atv.oid.to_string().as_str() {
-                "2.5.4.3" => "CN".to_string(),
-                "2.5.4.6" => "C".to_string(),
-                "2.5.4.10" => "O".to_string(),
-                "2.5.4.11" => "OU".to_string(),
-                other => other.to_string(),
-            };
-            set_rooted_object_field(&obj, &field, string_value(&certificate_attr_value(atv)));
-        }
-    }
-    obj.with_mut_ptr(|obj: *mut ObjectHeader| ptr_value(obj))
-}
-
-fn certificate_subject_alt_name(cert: &x509_cert::Certificate) -> Option<String> {
-    use x509_cert::der::Decode;
-    use x509_cert::ext::pkix::name::GeneralName;
-    let extension = cert
-        .tbs_certificate()
-        .extensions()?
-        .iter()
-        .find(|extension| extension.extn_id.to_string() == "2.5.29.17")?;
-    let san =
-        x509_cert::ext::pkix::SubjectAltName::from_der(extension.extn_value.as_bytes()).ok()?;
-    let values = san
-        .0
-        .iter()
-        .filter_map(|name| match name {
-            GeneralName::DnsName(value) => Some(format!("DNS:{}", value.as_str())),
-            GeneralName::IpAddress(value) if value.as_bytes().len() == 4 => {
-                let bytes = value.as_bytes();
-                Some(format!(
-                    "IP Address:{}.{}.{}.{}",
-                    bytes[0], bytes[1], bytes[2], bytes[3]
-                ))
-            }
-            GeneralName::IpAddress(value) if value.as_bytes().len() == 16 => {
-                let mut bytes = [0u8; 16];
-                bytes.copy_from_slice(value.as_bytes());
-                Some(format!("IP Address:{}", std::net::Ipv6Addr::from(bytes)))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    (!values.is_empty()).then(|| values.join(", "))
-}
-
-/// Build the legacy certificate shape used by `TLSSocket` and by a custom
-/// `checkServerIdentity` callback. This lives in the runtime (rather than the
-/// TLS stdlib) because the external net archive must also work in optimized
-/// programs whose direct `TLSSocket` use does not enable the stdlib TLS gate.
 /// Decode a Socket-owned DER snapshot without retaining a GC address.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_tls_client_certificate(owner: i64, own: i32, detailed: f64) -> f64 {
@@ -743,16 +673,17 @@ pub unsafe extern "C" fn js_tls_client_certificate(owner: i64, own: i32, detaile
     let metadata = tls_client_metadata(crate::value::js_nanbox_get_pointer(
         owner_root.get_nanbox_f64(),
     ));
-    let bytes = metadata
+    let (bytes, issuers) = metadata
         .map(|metadata| {
             if own != 0 {
-                metadata.own_certificate
+                (metadata.own_certificate, Vec::new())
             } else {
-                metadata.peer_certificate
+                (metadata.peer_certificate, metadata.peer_issuers)
             }
         })
         .unwrap_or_default();
-    tls_legacy_certificate_object(&bytes, JSValue::from_bits(detailed.to_bits()).to_bool())
+    let detailed = JSValue::from_bits(detailed.to_bits()).to_bool();
+    tls_legacy_certificate_object(&bytes, detailed.then_some(&issuers[..]))
 }
 
 /// TLS client transports use the Socket payload, with Node's ordinary
@@ -780,40 +711,6 @@ pub extern "C" fn js_tls_client_attach_socket_prototype(owner: i64) {
     crate::object::js_object_set_prototype_of(owner.get_nanbox_f64(), prototype.get_nanbox_f64());
 }
 
-pub unsafe fn tls_legacy_certificate_object(der: &[u8], detailed: bool) -> f64 {
-    use x509_cert::der::Decode;
-    let Ok(cert) = x509_cert::Certificate::from_der(der) else {
-        return ptr_value(crate::object::js_object_alloc(0, 0));
-    };
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let obj = scope.root_raw_mut_ptr(crate::object::js_object_alloc(0, 0));
-    let tbs = cert.tbs_certificate();
-    set_rooted_object_field(&obj, "subject", certificate_name_object(tbs.subject()));
-    set_rooted_object_field(&obj, "issuer", certificate_name_object(tbs.issuer()));
-    if let Some(san) = certificate_subject_alt_name(&cert) {
-        set_rooted_object_field(&obj, "subjectaltname", string_value(&san));
-    }
-    let raw = crate::buffer::bytes::from_slice(crate::buffer::bytes::Brand::Buffer, &der);
-    #[cfg(test)]
-    if crate::buffer::bytes::sabotage("tls_output") {
-        let ptr = JSValue::from_bits(raw.to_bits())
-            .as_pointer::<crate::buffer::BufferHeader>()
-            .cast_mut();
-        crate::buffer::bytes::no_gc(|scope| {
-            crate::buffer::bytes::bytes_mut(crate::value::js_nanbox_pointer(ptr as i64), scope)
-                .unwrap()[0] ^= 1
-        });
-    }
-    set_rooted_object_field(&obj, "raw", raw);
-    set_rooted_object_field(&obj, "valid_from", string_value(""));
-    set_rooted_object_field(&obj, "valid_to", string_value(""));
-    let value = obj.with_mut_ptr(|obj: *mut ObjectHeader| ptr_value(obj));
-    if detailed {
-        set_rooted_object_field(&obj, "issuerCertificate", value);
-    }
-    obj.with_mut_ptr(|obj: *mut ObjectHeader| ptr_value(obj))
-}
-
 /// Run the custom identity callback using the certificate captured by the
 /// native client handshake, without requiring any symbol from perry-stdlib.
 ///
@@ -832,7 +729,7 @@ pub unsafe extern "C" fn js_tls_client_check_identity_from_metadata(
     let owner = scope.root_nanbox_f64(crate::object::handle_receiver_value(handle));
     let certificate = scope.root_nanbox_f64(tls_legacy_certificate_object(
         &metadata.peer_certificate,
-        true,
+        Some(&metadata.peer_issuers),
     ));
     js_tls_client_check_identity(
         crate::value::js_nanbox_get_pointer(owner.get_nanbox_f64()),

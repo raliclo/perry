@@ -21,14 +21,15 @@ pub(crate) struct TlsClientConfigData {
     custom_identity: bool,
     /// The host an empty `servername` leaves to verify; no SNI is sent.
     pub(crate) host_without_sni: Option<String>,
-    /// With `rejectUnauthorized: false`, the verifier a rejecting client would
-    /// run. It decides `socket.authorized` once the handshake is done.
-    audit: Option<Arc<dyn ServerCertVerifier>>,
+    /// The verifier of a rejecting client with these options. With
+    /// `rejectUnauthorized: false` it decides `socket.authorized` once the
+    /// handshake is done; what it trusts completes the peer's chain.
+    audit: Option<Arc<NodeVerifier>>,
 }
 
 impl TlsClientConfigData {
     pub(crate) fn for_cached_config(
-        audit: Option<Arc<dyn ServerCertVerifier>>,
+        audit: Option<Arc<NodeVerifier>>,
         certificate_pem: Vec<u8>,
     ) -> Self {
         Self {
@@ -300,7 +301,11 @@ pub(crate) fn build_client_config(
     if !verify {
         return client_config_with(Arc::new(AcceptAnyChain), data);
     }
-    client_config_with(Arc::new(node_verifier(data)), data)
+    let verifier = data.and_then(|data| data.audit.clone());
+    client_config_with(
+        verifier.unwrap_or_else(|| Arc::new(node_verifier(data))),
+        data,
+    )
 }
 
 impl TlsClientConfigData {
@@ -308,8 +313,8 @@ impl TlsClientConfigData {
         self.audit = None;
     }
 
-    /// Keep the rejecting client's verifier for a session that will not reject,
-    /// until the handshake has read it: it can hold a root store of its own.
+    /// Keep the rejecting client's verifier until the handshake has read it: it
+    /// can hold a root store of its own.
     pub(crate) fn with_audit(mut self) -> Self {
         self.audit = Some(Arc::new(node_verifier(Some(&self))));
         self
@@ -400,6 +405,8 @@ pub(crate) struct HandshakeFacts {
     pub(crate) cipher: Option<(String, String)>,
     pub(crate) alpn: Vec<u8>,
     pub(crate) peer: Vec<u8>,
+    /// The peer certificate's issuers up to the root, as consecutive DER.
+    pub(crate) issuers: Vec<u8>,
     pub(crate) own_certificate: Vec<u8>,
     pub(crate) authorized: bool,
     /// `socket.authorizationError` when `authorized` is false.
@@ -425,7 +432,8 @@ impl HandshakeFacts {
         // `verify` is always set.
         let verdict = match session.server_name().filter(|_| !verify) {
             Some(name) => permissive::verdict(
-                data.and_then(|data| data.audit.as_deref()),
+                data.and_then(|data| data.audit.as_deref())
+                    .map(|verifier| verifier as &dyn ServerCertVerifier),
                 &chain,
                 name,
                 rustls::pki_types::UnixTime::now(),
@@ -439,6 +447,10 @@ impl HandshakeFacts {
             authorized: verdict.is_ok(),
             authorization_error: verdict.err().unwrap_or_default(),
             peer,
+            issuers: data
+                .and_then(|data| data.audit.as_ref())
+                .map(|verifier| verifier.issuers_of(&chain))
+                .unwrap_or_default(),
             own_certificate: own_certificate(data),
             servername: servername.to_string(),
             resumed: session.resumed(),
