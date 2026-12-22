@@ -173,6 +173,9 @@ pub(super) struct MutableRootScannerList {
     table: &'static [MutableRootScannerEntry],
     runtime_len: usize,
     dynamic: Vec<(usize, MutableRootScannerEntry)>,
+    /// The pairs `gc_register_mutable_root_scanner_named_once` has found present: the
+    /// list only grows, so a repeat call answers from here instead of searching it.
+    once: Vec<(MutableRootScanner, &'static str)>,
 }
 
 impl MutableRootScannerList {
@@ -181,6 +184,7 @@ impl MutableRootScannerList {
             table: &[],
             runtime_len: 0,
             dynamic: Vec::new(),
+            once: Vec::new(),
         }
     }
 
@@ -281,6 +285,7 @@ impl MutableRootScannerList {
         if len >= self.len() {
             return;
         }
+        self.once.clear();
         let kept_dynamic = self
             .dynamic
             .iter()
@@ -575,15 +580,20 @@ pub(crate) fn gc_register_mutable_root_scanner_named_once(
     name: &'static str,
     scanner: MutableRootScanner,
 ) {
+    let same = |f: MutableRootScanner, n: &str| std::ptr::fn_addr_eq(f, scanner) && n == name;
+    if MUTABLE_ROOT_SCANNERS.with(|s| s.borrow().once.iter().any(|&(f, n)| same(f, n))) {
+        return;
+    }
     let exists = MUTABLE_ROOT_SCANNERS.with(|scanners| {
         scanners
             .borrow()
             .entries_unordered()
-            .any(|entry| std::ptr::fn_addr_eq(entry.scanner, scanner) && entry.name == name)
+            .any(|entry| same(entry.scanner, entry.name))
     });
     if !exists {
         gc_register_named_mutable_root_scanner(name, scanner);
     }
+    MUTABLE_ROOT_SCANNERS.with(|scanners| scanners.borrow_mut().once.push((scanner, name)));
 }
 
 pub(super) fn gc_register_mutable_root_scanner_with_source(
