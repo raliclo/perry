@@ -46,11 +46,11 @@
     "region::map",
     "region::unmap"
    ],
-   "why": "Non-Linux mapping extents, not object identities. region::register records each native map; region::unmap removes its start key before apple::unmap or allocator dealloc. arena/block.rs routes pool overflow, pool drain, allocation failure and TLS teardown through that release path. Pooled mappings remain live and listed across agent reuse. The source pins bind the registry and all production region allocation/release callers to this audit. WRT3a re-audit: current Linux reservation branch never uses REGIONS; non-Linux map/register and all block.rs release paths still remove the extent before physical unmap/dealloc. Reuse keeps live pooled maps registered. Release re-audit 2026-10-28: all four production block release paths still call region::unmap; non-Linux removes REGIONS before apple::unmap/dealloc, while pooling and test-only retained mappings stay registered. Warning cleanup re-audit: ALIGN and mapped_len are now compiled only on Linux, matching their existing Linux-only callers. Registry insertion, removal-before-unmap, pooled mapping custody, and thread-exit release paths are unchanged. Re-audited #13405: block.rs delegates the bump bound to inline::allocation_limit, which closes the fast path during black allocation. Region allocation, registration, pooling, removal-before-unmap and TLS teardown are unchanged. Re-audited 2026-10-30 after #13463/#13479. `unmap` still removes the start key from `REGIONS` before any physical release (`.remove(&(data as usize)).expect(...)`, then `debug_assert_eq!` on the extent length, then `reservation::unmap` / `apple::unmap` / `dealloc`), so removal still precedes release on every target. #13463 changed the map's value from a bare end offset to `BackingExtent { end, alignment }` \u2014 extent bookkeeping only; the removal still comes first. The new pinned source is a boundary caller the same two commits created: `arena/young_large.rs` now allocates large-object backings through `region::map`, and its release path (`release_arena_block` -> `region::unmap`) keeps removal ahead of release too. It is pinned so the next change to it forces this re-audit. Re-audited 2026-11-02 (RELPREP) against d70032de4..ab8fc9070: region.rs and young_large.rs changed formatting only (rustfmt of map's alignment selection, register's insert, unmap's remove/dealloc, a test call, and young_large's for_each_young_small_header/copying_capacity_bytes). unmap still removes the REGIONS key before any physical release; registration, pooling and the release paths are unchanged. Re-audited 2026-11-04 (budgeted-full purge): block.rs drain_block_pool_if_requested now returns None when no drain was requested instead of empty stats; a requested drain still runs drain_block_pool, the same release path. Registration, pooling, removal-before-unmap and TLS teardown are unchanged. Re-audited 2026-11-15 against f648648270/777244c494..64257c3159 (905560e600, b1845c6367, 00fb540ce7): Windows now maps one VirtualAlloc reservation per block and registers it in REGIONS like Apple; `unmap` still removes the start key from REGIONS before any physical release (`.remove(...).expect`, then reservation::unmap / apple::unmap / windows::unmap / dealloc). Windows `release` decommits a pooled block's pages but keeps the extent registered with `released = true`, and `contains` stops admitting it before the pages fault; `reuse` recommits it. block.rs discard_empty_block_pages is a no-op on Windows (only pooled blocks are released), and the bump allocator gained the instr-only snap_census::birth note. `map` now asserts page alignment through map_extent. Registration, pooling, removal-before-unmap and the TLS-teardown release paths are unchanged. In-band metadata (fd38774512): every extent starts on ALIGN and its first META bytes hold the block's mark bitmap; REGIONS is keyed by the usable start (base + META) and its end covers the whole extent, and unmap still removes that key before reservation::unmap / apple::unmap(base) / windows::unmap(base) / dealloc(base). block.rs keeps every release path (pool overflow, pool drain, allocation failure, TLS teardown) on region::unmap, and young_large.rs changed only block bookkeeping (bump_end, BlockMeta) and its copying-capacity basis. Registration, pooling, removal-before-unmap and the TLS-teardown release paths are unchanged. block.rs retire_extent leaves a tombstone with no discard state, so prepare_reuse never advises a null extent (#16236); it touches no mapping and no REGIONS entry, and every release path (pool overflow, pool drain, allocation failure, TLS teardown) goes through region::unmap, which removes the key before physical release.",
+   "why": "Non-Linux mapping extents, not object identities. region::register records each native map; region::unmap removes its start key before apple::unmap or allocator dealloc. arena/block.rs routes pool overflow, pool drain, allocation failure and TLS teardown through that release path. Pooled mappings remain live and listed across agent reuse. The source pins bind the registry and all production region allocation/release callers to this audit. WRT3a re-audit: current Linux reservation branch never uses REGIONS; non-Linux map/register and all block.rs release paths still remove the extent before physical unmap/dealloc. Reuse keeps live pooled maps registered. Release re-audit 2026-10-28: all four production block release paths still call region::unmap; non-Linux removes REGIONS before apple::unmap/dealloc, while pooling and test-only retained mappings stay registered. Warning cleanup re-audit: ALIGN and mapped_len are now compiled only on Linux, matching their existing Linux-only callers. Registry insertion, removal-before-unmap, pooled mapping custody, and thread-exit release paths are unchanged. Re-audited #13405: block.rs delegates the bump bound to inline::allocation_limit, which closes the fast path during black allocation. Region allocation, registration, pooling, removal-before-unmap and TLS teardown are unchanged. Re-audited 2026-10-30 after #13463/#13479. `unmap` still removes the start key from `REGIONS` before any physical release (`.remove(&(data as usize)).expect(...)`, then `debug_assert_eq!` on the extent length, then `reservation::unmap` / `apple::unmap` / `dealloc`), so removal still precedes release on every target. #13463 changed the map's value from a bare end offset to `BackingExtent { end, alignment }` \u2014 extent bookkeeping only; the removal still comes first. The new pinned source is a boundary caller the same two commits created: `arena/young_large.rs` now allocates large-object backings through `region::map`, and its release path (`release_arena_block` -> `region::unmap`) keeps removal ahead of release too. It is pinned so the next change to it forces this re-audit. Re-audited 2026-11-02 (RELPREP) against d70032de4..ab8fc9070: region.rs and young_large.rs changed formatting only (rustfmt of map's alignment selection, register's insert, unmap's remove/dealloc, a test call, and young_large's for_each_young_small_header/copying_capacity_bytes). unmap still removes the REGIONS key before any physical release; registration, pooling and the release paths are unchanged. Re-audited 2026-11-04 (budgeted-full purge): block.rs drain_block_pool_if_requested now returns None when no drain was requested instead of empty stats; a requested drain still runs drain_block_pool, the same release path. Registration, pooling, removal-before-unmap and TLS teardown are unchanged. Re-audited 2026-11-15 against f648648270/777244c494..64257c3159 (905560e600, b1845c6367, 00fb540ce7): Windows now maps one VirtualAlloc reservation per block and registers it in REGIONS like Apple; `unmap` still removes the start key from REGIONS before any physical release (`.remove(...).expect`, then reservation::unmap / apple::unmap / windows::unmap / dealloc). Windows `release` decommits a pooled block's pages but keeps the extent registered with `released = true`, and `contains` stops admitting it before the pages fault; `reuse` recommits it. block.rs discard_empty_block_pages is a no-op on Windows (only pooled blocks are released), and the bump allocator gained the instr-only snap_census::birth note. `map` now asserts page alignment through map_extent. Registration, pooling, removal-before-unmap and the TLS-teardown release paths are unchanged. In-band metadata (fd38774512): every extent starts on ALIGN and its first META bytes hold the block's mark bitmap; REGIONS is keyed by the usable start (base + META) and its end covers the whole extent, and unmap still removes that key before reservation::unmap / apple::unmap(base) / windows::unmap(base) / dealloc(base). block.rs keeps every release path (pool overflow, pool drain, allocation failure, TLS teardown) on region::unmap, and young_large.rs changed only block bookkeeping (bump_end, BlockMeta) and its copying-capacity basis. Registration, pooling, removal-before-unmap and the TLS-teardown release paths are unchanged. block.rs retire_extent leaves a tombstone with no discard state, so prepare_reuse never advises a null extent (#16236); it touches no mapping and no REGIONS entry, and every release path (pool overflow, pool drain, allocation failure, TLS teardown) goes through region::unmap, which removes the key before physical release. The allocator fallback of map_extent clears the in-band metadata before register; block.rs installs a dedicated large extent without making it the bump target, and reactivates a discarded block before noting its cycle entry; young_large.rs births no longer finish an open full first. None of these touches REGIONS: registration, pooling, removal-before-unmap and the TLS-teardown release paths go through region::map and region::unmap as before.",
    "source_pins": {
-    "crates/perry-runtime/src/arena/region.rs": "0576e74527c7eb7c849fbdf73117e94a2a926fff8f7a57a28fec021fa03b0bb4",
-    "crates/perry-runtime/src/arena/block.rs": "b02899cbf63bee267f22412393d0dbf483de6ca3511d2c956b1b1bbd3b5b12ed",
-    "crates/perry-runtime/src/arena/young_large.rs": "c09398c1b14ce828a4ccc27f66ecfc04a44191b5d4e29b149eac749d26867062"
+    "crates/perry-runtime/src/arena/region.rs": "94d73a4388de807fee6c15f68bfdb2cb47656daebe9c3ef03710b2320d9c8251",
+    "crates/perry-runtime/src/arena/block.rs": "658bfb3256d6915cde5ff360cdcc4b4013b8aca3ce9deee54044c1ff2e932d35",
+    "crates/perry-runtime/src/arena/young_large.rs": "90b8e41a450037c27f29b30bb266dfcd929c796ef1094f43d714f06abddcf445"
    }
   },
   {
@@ -583,24 +583,6 @@
    ],
    "verdict": "no_heap_address",
    "why": "Handle id -> TlsSocketState, whose fields are Rust-owned (bools, Strings, Vec<u8> certs, SocketAddr) plus server_handle, an id from the process-global NEXT_TLS_HANDLE_ID; no heap addresses."
-  },
-  {
-   "file": "crates/perry-stdlib/src/tls.rs",
-   "names": [
-    "TLS_LISTENERS"
-   ],
-   "verdict": "thread_exit_invalidated",
-   "why": "Per-handle, per-event lists of raw listener closure addresses from whichever thread called .on()/.once(); freed addresses are removed at thread exit.",
-   "hook": "release_tls_tables_in_freed_ranges"
-  },
-  {
-   "file": "crates/perry-stdlib/src/tls.rs",
-   "names": [
-    "TLS_ONCE_FLAGS"
-   ],
-   "verdict": "thread_exit_invalidated",
-   "why": "Sets of raw once-listener closure addresses matched by address; freed addresses are removed and empty maps pruned at thread exit.",
-   "hook": "release_tls_tables_in_freed_ranges"
   },
   {
    "file": "crates/perry-stdlib/src/tls.rs",
@@ -2273,14 +2255,6 @@
    ],
    "verdict": "no_heap_address",
    "why": "Holds an extern \"C\" fn pointer to a perry-stdlib fetch helper, stored only by its register fn (global_fetch.rs:464) and transmuted back to a fn type at call sites; code address."
-  },
-  {
-   "file": "crates/perry-runtime/src/object/global_fetch.rs",
-   "names": [
-    "GLOBAL_HEADERS_OBJECT_JSON"
-   ],
-   "verdict": "no_heap_address",
-   "why": "Holds an extern \"C\" fn pointer to a perry-stdlib fetch helper, stored only by its register fn (global_fetch.rs:480) and transmuted back to a fn type at call sites; code address."
   },
   {
    "file": "crates/perry-runtime/src/object/global_fetch.rs",
@@ -4159,6 +4133,164 @@
    ],
    "verdict": "no_heap_address",
    "why": "The C runtime's argc and argv as the generated main received them (js_set_process_args). argv points into the process's initial argument block, set up before main and alive until exit; it is never a GC heap or arena address, and no thread owns it."
+  },
+  {
+   "file": "crates/perry-stdlib/src/tls/listeners.rs",
+   "names": [
+    "TLS_LISTENERS"
+   ],
+   "verdict": "thread_exit_invalidated",
+   "why": "Per-handle listener closure addresses and symbol event names from whichever thread called .on()/.once(); release_listeners, called by the hook, drops the freed ones at thread exit.",
+   "hook": "release_tls_tables_in_freed_ranges",
+   "hook_file": "crates/perry-stdlib/src/tls.rs"
+  },
+  {
+   "file": "crates/perry-runtime/src/box.rs",
+   "names": [
+    "BOX_GET_NULL_COUNT",
+    "BOX_SET_NULL_COUNT",
+    "I32_BOX_GET_NULL_COUNT",
+    "I32_BOX_SET_NULL_COUNT",
+    "BOOL_BOX_GET_NULL_COUNT",
+    "BOOL_BOX_SET_NULL_COUNT"
+   ],
+   "verdict": "no_heap_address",
+   "why": "PERRY_DEBUG warning counters, borrowed only by warn_invalid_box, which fetch_adds 1 to cap the reports; no address is stored."
+  },
+  {
+   "file": "crates/perry-runtime/src/cteval.rs",
+   "names": [
+    "VERIFY"
+   ],
+   "verdict": "no_heap_address",
+   "why": "PERRY_CTEVAL_VERIFY only: root indexes and the words the attached image holds, which name image cells in the executable, taken once by the cut on the thread that saved them. No arena address."
+  },
+  {
+   "file": "crates/perry-runtime/src/cteval_gate.rs",
+   "names": [
+    "DECLARED"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Addresses of static JsFunctionInfo records from the capture runner's constant table; image data, never a heap object."
+  },
+  {
+   "file": "crates/perry-runtime/src/error_debug_lines.rs",
+   "names": [
+    "RESOLVER"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Holds the bits of the plain fn resolve, stored only by js_debug_lines_install; code address, 0 when not installed."
+  },
+  {
+   "file": "crates/perry-runtime/src/error_debug_lines.rs",
+   "names": [
+    "TABLE"
+   ],
+   "verdict": "no_heap_address",
+   "why": "The image slide and Rust-owned rows of link-time code addresses, line numbers and file names, built once from the executable's debug section."
+  },
+  {
+   "file": "crates/perry-runtime/src/error_inline_frames.rs",
+   "names": [
+    "INDEX"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Code addresses and addresses inside the linked inline-chain sections, built once from the image; no heap address."
+  },
+  {
+   "file": "crates/perry-runtime/src/object/canonical_keys.rs",
+   "names": [
+    "CANON_LIVE",
+    "CANON_MINTED",
+    "CANON_WORDS",
+    "CANON_PUBLISHED"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Diagnostic totals: changed only by fetch_add/fetch_sub of counts and list lengths, and by adopted_band_differs storing back the totals it loaded from them; no address is stored."
+  },
+  {
+   "file": "crates/perry-runtime/src/object/class_handles.rs",
+   "names": [
+    "NATIVE_EXPORT_BIRTH_PTR"
+   ],
+   "verdict": "no_heap_address",
+   "why": "AtomicPtr holding a single extern \"C\" birth function pointer, written only by js_register_native_export_birth_dispatch and transmuted back on load; code address."
+  },
+  {
+   "file": "crates/perry-runtime/src/object/native_module/global_hooks.rs",
+   "names": [
+    "DISPATCH",
+    "PROPERTY",
+    "NAMESPACE",
+    "HAS_KEY",
+    "KEYS",
+    "EXPORT_VALUE",
+    "BUFFER_CONSTRUCTOR",
+    "IS_CONSTRUCTOR_EXPORT"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Slot is a newtype over feature_hooks::Hook: an atomic word holding the bits of a plain fn, set once by install(); code address, 0 when not installed."
+  },
+  {
+   "file": "crates/perry-runtime/src/object/native_module/static_exports.rs",
+   "names": [
+    "EXPORT_BEGIN"
+   ],
+   "verdict": "no_heap_address",
+   "why": "A global_hooks::Slot (a feature_hooks::Hook) set once to the plain fn installed_export_begin; code address, 0 when not installed."
+  },
+  {
+   "file": "crates/perry-runtime/src/object/ui_state_handle.rs",
+   "names": [
+    "OPS"
+   ],
+   "verdict": "no_heap_address",
+   "why": "The two extern \"C\" functions a state owner installs once; code addresses."
+  },
+  {
+   "file": "crates/perry-runtime/src/ui_text_registry.rs",
+   "names": [
+    "FOREACH_KEYED_REGISTRY"
+   ],
+   "verdict": "thread_exit_invalidated",
+   "why": "Keyed ForEach key and render closures registered without a thread check; bindings with a freed closure are dropped at thread exit.",
+   "hook": "release_ui_text_registry_in_freed_ranges"
+  },
+  {
+   "file": "crates/perry-runtime/src/ui_text_registry.rs",
+   "names": [
+    "FOREACH_KEYED_HANDLER"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Code address of the platform UI keyed ForEach handler, stored by the js_register_foreach_* registrars."
+  },
+  {
+   "file": "crates/perry-runtime/src/value/addr_class/program_image.rs",
+   "names": [
+    "PROGRAM_SECTION_SENTINEL",
+    "PROGRAM_START",
+    "PROGRAM_END"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Linker-owned zero-word section sentinel and COFF section bounds of the program image, like realm.rs; image data for the process lifetime."
+  },
+  {
+   "file": "crates/perry-runtime/src/wpfacts_check/native_promise.rs",
+   "names": [
+    "SETTLE",
+    "ENFORCE"
+   ],
+   "verdict": "no_heap_address",
+   "why": "The bits of the plain fns settles and enforces, stored by the first check that marks a promise; code addresses, 0 until then."
+  },
+  {
+   "file": "crates/perry-runtime/src/wpfacts_check/native_promise.rs",
+   "names": [
+    "WATCHED",
+    "ENFORCED"
+   ],
+   "verdict": "conservative_filter",
+   "why": "Keyed by a pending promise's address. Only the settlement of a promise whose own vf_payload is set looks an entry up (native_promise_settles), and whoever sets vf_payload overwrites the entry at that address first; a promise at a reused address is born with vf_payload 0, so a leftover entry is never read for it."
   }
  ]
 }

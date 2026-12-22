@@ -287,6 +287,42 @@
       "why": "Keyed by compiler-synthesized NavStack state id, registered per declared route during UI init"
     },
     {
+      "file": "crates/perry-runtime/src/web_ui/canvas.rs",
+      "name": "IMAGES",
+      "verdict": "open_leak",
+      "why": "loadImage's cache, keyed by URL: one detached <img> node and its size per distinct URL the program loads, kept so a later draw finds the node; nothing evicts it"
+    },
+    {
+      "file": "crates/perry-runtime/src/web_ui/chrome.rs",
+      "name": "TOOLBAR_ITEMS",
+      "verdict": "open_leak",
+      "why": "One (toolbar node, identifier) pair per item added, to refuse a repeated identifier; a toolbar that is replaced or removed keeps its pairs"
+    },
+    {
+      "file": "crates/perry-runtime/src/web_ui/chrome.rs",
+      "name": "WINDOWS",
+      "verdict": "open_leak",
+      "why": "Window node -> content node, one per window created; perry_ui_window_close only hides the window, so the entry and its nodes stay"
+    },
+    {
+      "file": "crates/perry-runtime/src/web_ui/mod.rs",
+      "name": "OFFSETS",
+      "verdict": "open_leak",
+      "why": "The offset animatePosition moved each widget by, one entry per animated widget node; removing the widget does not drop it"
+    },
+    {
+      "file": "crates/perry-runtime/src/web_ui/mod.rs",
+      "name": "TEXT_IDS",
+      "verdict": "open_leak",
+      "why": "Text(content, id) widgets by id for setText; a widget created again under the same id is appended and a removed one stays"
+    },
+    {
+      "file": "crates/perry-runtime/src/web_ui/webview.rs",
+      "name": "VIEWS",
+      "verdict": "open_leak",
+      "why": "One View (its callbacks and pending evaluations) per web view node; removing the widget does not drop it"
+    },
+    {
       "file": "crates/perry-stdlib/src/container/types.rs",
       "name": "CONTAINER_HANDLES",
       "verdict": "open_leak",
@@ -322,6 +358,13 @@
       "fn": "original_servernames",
       "verdict": "open_leak",
       "why": "Keyed by runtime TLS server handle; take_original_servername only pop_fronts the deque, the key stays after close"
+    },
+    {
+      "file": "crates/perry-stdlib/src/turnloop_client/web.rs",
+      "name": "NAMES",
+      "fn": "intern",
+      "verdict": "bounded_by_constant",
+      "why": "System error codes and syscall names that the host's fetch failure reports (page-host.js: cause.code, cause.syscall), a fixed set in Node and absent in a browser; each spelling is leaked once"
     },
     {
       "file": "crates/perry-stdlib/src/worker_threads/entry_table.rs",

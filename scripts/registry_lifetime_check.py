@@ -140,6 +140,7 @@ SWAP_CALL = re.compile(r"\.\s*(?:take|replace)\s*\(|\bmem::(?:take|replace|swap)
 # `#[cfg(test)]` and `#[cfg(all(test, ...))]` gate an item out of the shipped
 # binary. `#[cfg(any(test, ...))]` does NOT: the item also builds under the
 # other arm, so it stays in.
+FIELD = re.compile(r"\s*(?:pub(?:\([^)]*\))?\s+)?(?:r#)?[A-Za-z_]\w*\s*:[^:{;][^{;]*,\s*")
 CFG_TEST = re.compile(r"^\s*#\[cfg\(\s*(?:test\s*|all\(\s*test\b[^\]]*)\)\]")
 
 # A function whose return type is a borrow or guard, or that hands the table
@@ -225,6 +226,14 @@ def strip_cfg_test(text: str) -> str:
             # consume its enum's closing brace and the next TLS macro while
             # searching for a semicolon (ContextGuardAction::TestNoop).
             if not opened and re.fullmatch(r"\s*(?:r#)?[A-Za-z_]\w*\s*,\s*", line):
+                break
+            # So is a struct field, when it is the item's first line: inside a
+            # signature the same text is a parameter.
+            if (
+                not opened
+                and FIELD.fullmatch(line)
+                and all(not text.strip() or text.lstrip().startswith("#[") for text in lines[start : index - 1])
+            ):
                 break
         for blank in range(start, index):
             out[blank] = ""
