@@ -1,7 +1,7 @@
 {
  "test262_pinned": "4249661388e5d3f92a85186213da140a6481490f",
  "node_runtime": "v26.12.1",
- "min_pass": 48814,
+ "min_pass": 48815,
  "judged": 53293,
  "pass_pct": 91.6,
  "known_failures": [
@@ -1686,7 +1686,6 @@
   "built-ins/TypedArray/prototype/join/detached-buffer-during-fromIndex-returns-single-comma.js",
   "built-ins/TypedArray/prototype/join/detached-buffer.js",
   "built-ins/TypedArray/prototype/join/resizable-buffer.js",
-  "built-ins/TypedArray/prototype/join/return-abrupt-from-separator-symbol.js",
   "built-ins/TypedArray/prototype/join/return-abrupt-from-this-out-of-bounds.js",
   "built-ins/TypedArray/prototype/join/separator-tostring-once-after-resized.js",
   "built-ins/TypedArray/prototype/keys/BigInt/detached-buffer.js",
