@@ -687,7 +687,7 @@ pub(in crate::gc) mod budgeted_test {
         pub(in crate::gc) static AT_THRESHOLD_SYNC_SABOTAGED: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
         /// Sabotage: a runtime poll opens a budgeted full for an arm at its
-        /// threshold and drains it at once (before R-POLL-AT-THRESHOLD-DEFERS).
+        /// threshold (before R-POLL-AT-THRESHOLD-DEFERS).
         pub(in crate::gc) static POLL_DEFERS_SABOTAGED: std::cell::Cell<bool> =
             const { std::cell::Cell::new(false) };
         /// Sabotage: the ask before a minor reads `R` alone (`P` = 0), as
@@ -1833,8 +1833,9 @@ fn gc_budgeted_start_or_step(
 /// reclaim already owed) runs the synchronous full, and only a precise
 /// safepoint can: a runtime poll (a regex quantum, the pump, the event loop)
 /// that sees it first leaves it owed to the next one, as an allocation point
-/// does. Opening here ran the same blocking work as a budgeted full drained at
-/// once, without the dead-block reclaim. False past the deferral slack (no
+/// does. A budgeted full opened here is at its limit, so the next precise
+/// safepoint drains it whole: as blocking as the synchronous full, without its
+/// dead-block reclaim. False past the deferral slack (no
 /// precise safepoint came), or when only the budgeted cycle may reclaim: the
 /// poll then opens, as before.
 fn poll_defers_owed_full() -> bool {

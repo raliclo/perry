@@ -47,7 +47,7 @@ fn burst_pacing_arena_polls_leave_young_garbage_to_equal_minors() {
 }
 
 #[test]
-fn burst_pacing_old_growth_still_starts_full_cycle() {
+fn burst_pacing_old_growth_seen_by_a_poll_runs_the_full_at_the_precise_safepoint() {
     let _placement = policy::ByteStorePolicyTestGuard::new(usize::MAX);
     let _isolation = CopyingNurseryTestGuard::new(1);
     let _moving = policy::force_moving_gc_pacing();
@@ -63,13 +63,19 @@ fn burst_pacing_old_growth_still_starts_full_cycle() {
     for _ in 0..(band / (1024 * 1024) + 2) {
         let _ = crate::buffer::js_buffer_alloc(1024 * 1024, 1);
     }
+    let grown = policy::old_gen_reclaimable_pressure_bytes();
     let result = gc_runtime_safepoint();
-    assert_eq!(result.status, JS_GC_STEP_STATUS_ACTIVE);
-    assert_eq!(result.collection_kind, GcCollectionKind::Full.ffi_code());
-    assert_eq!(result.trigger_kind, GcTriggerKind::OldGenBytes.ffi_code());
-    assert_eq!(
-        complete_budgeted_gc_cycle().status,
-        JS_GC_STEP_STATUS_COMPLETED
+    assert_eq!(result.status, JS_GC_STEP_STATUS_IDLE);
+    assert!(
+        policy::GC_OLD_RECLAIM_PENDING.with(|p| p.get()),
+        "the poll leaves the full owed"
+    );
+    let before = gc_collection_count();
+    assert!(policy::gc_safepoint_moving_minor());
+    assert_eq!(gc_collection_count(), before + 1);
+    assert!(
+        policy::old_gen_reclaimable_pressure_bytes() + band <= grown,
+        "the full reclaimed the growth"
     );
 }
 

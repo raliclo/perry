@@ -1570,7 +1570,7 @@ fn sabotaged_goal_from_the_band_puts_the_full_far_past_its_threshold() {
 
 #[derive(Debug)]
 struct AtThreshold {
-    /// The safepoint handled the old reclaim (false: a poll before it did).
+    /// The safepoint handled the old reclaim.
     handled: bool,
     /// A budgeted cycle was open after the safepoint.
     active: bool,
@@ -1613,18 +1613,16 @@ fn at_threshold_seen_by(poll_first: bool, sabotaged: bool, poll_opens: bool) -> 
         let drains = limit_drains();
         let dead_before = crate::gc::oldgen::dead_blocks::dead_blocks_reclaimed();
         let freed_before = GC_STATS.with(|stats| stats.borrow().total_freed_bytes);
-        let mut polled = true;
-        if poll_first {
+        let handled = if poll_first {
             let _moving = policy::force_moving_gc_pacing();
             sw::POLL_DEFERS_SABOTAGED.with(|s| s.set(poll_opens));
             gc_runtime_safepoint_poll();
             sw::POLL_DEFERS_SABOTAGED.with(|s| s.set(false));
-            polled = policy::GC_OLD_RECLAIM_PENDING.with(|pending| pending.get());
-        }
-        let handled = polled
-            && policy::test_safepoint_moving_minor_with(Some(
-                policy::BudgetedGcTrigger::OldReclaim,
-            ));
+            // The trigger ladder itself: what the poll left owed, or its open full.
+            policy::gc_safepoint_moving_minor()
+        } else {
+            policy::test_safepoint_moving_minor_with(Some(policy::BudgetedGcTrigger::OldReclaim))
+        };
         let active = gc_budgeted_cycle_active();
         let out = AtThreshold {
             handled,
@@ -1697,11 +1695,11 @@ fn a_full_a_runtime_poll_sees_first_is_the_one_the_precise_safepoint_runs() {
 }
 
 #[test]
-fn sabotaged_runtime_poll_drains_a_budgeted_full_at_the_threshold() {
+fn sabotaged_runtime_poll_leaves_the_precise_safepoint_a_budgeted_full_to_drain() {
     let a = at_threshold_seen_by(true, false, true);
     assert!(
-        !a.handled && a.limit_drains == 1 && a.dead_blocks == 0,
-        "the poll opened and drained the full: the fixture must bite: {a:?}"
+        a.limit_drains == 1 && a.dead_blocks == 0,
+        "the poll opened the full: the fixture must bite: {a:?}"
     );
 }
 
