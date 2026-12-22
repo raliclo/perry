@@ -1443,3 +1443,30 @@ fn in_place_reverse_and_sort_mutate_a_node_buffer() {
     );
     assert_eq!(bytes(buf), vec![10, 9, 2, 1]);
 }
+
+/// `join(separator)` runs `ToString(separator)`: a Symbol separator is a
+/// TypeError on the buffer-backed Uint8Array path too, also for an empty
+/// array, rather than the text "Symbol()" (#15046).
+#[test]
+fn js_array_join_value_rejects_a_symbol_separator_on_a_uint8array() {
+    for values in [&[1.0, 2.0][..], &[][..]] {
+        let u8a = uint8_buffer(values);
+        let symbol = unsafe { crate::symbol::js_symbol_new_empty() };
+        let thrown = crate::exception::catch_thrown(|| js_array_join_value(u8a, symbol));
+        let Err(caught) = thrown else {
+            panic!(
+                "join(Symbol()) on a Uint8Array of {} returned",
+                values.len()
+            );
+        };
+        let name = unsafe { crate::iterator_helpers::get(caught.value(), b"name") };
+        let name = crate::string::with_string_value_bytes(name, |b| b.to_vec());
+        assert_eq!(name.as_deref(), Some(&b"TypeError"[..]));
+    }
+    let dash = crate::string::js_string_from_bytes(b"-".as_ptr(), 1);
+    let joined = js_array_join_value(
+        uint8_buffer(&[1.0, 2.0]),
+        f64::from_bits(crate::value::STRING_TAG | dash as u64),
+    );
+    assert_eq!(crate::string::string_as_bytes(joined), b"1-2");
+}
