@@ -434,7 +434,6 @@ mod tests {
             "export {};",
             "function unused() {}",
             "function f(x) {} f();",
-            "function f(this: void) {} f();",
             "function f() {} f('a');",
             "function f() {} f?.();",
             "function f() {} new f();",

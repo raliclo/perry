@@ -8,6 +8,10 @@
 ; ignores write errors.
 %perry.tiny.output = type { i32, ptr, i64, ptr, i64 }
 
+; No worker can exist, so the loops need no interrupt poll, which would call the runtime.
+!perry.no_workers = !{!0}
+!0 = !{}
+
 declare ptr @GetStdHandle(i32)
 declare i32 @GetConsoleMode(ptr, ptr)
 declare i32 @WriteFile(ptr, ptr, i32, ptr, ptr)
@@ -110,4 +114,3 @@ advance:
   %following = add i64 %index, 1
   br label %next
 }
-

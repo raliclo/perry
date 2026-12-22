@@ -110,6 +110,10 @@ mod tests {
         assert!(ir.contains(r#"[7 x i8] c"\C3\A9\F0\9F\A6\80\0A""#));
         assert!(ir.contains("[4 x i16] [i16 233, i16 55358, i16 56704, i16 10]"));
         assert!(ir.contains("@perry_tiny_count = private constant i64 1"));
+        assert!(
+            ir.contains("!perry.no_workers = !{!0}"),
+            "no runtime interrupt poll"
+        );
         let empty = windows_llvm_ir(&analyze("", "app.ts").unwrap());
         assert!(empty.contains("[0 x %perry.tiny.output] []"));
     }
