@@ -62,7 +62,7 @@ pub(crate) mod worker_url;
 
 use binding_faithfulness::audit_native_binding_choice;
 pub(super) use discovery::is_nextjs_runtime_module;
-use discovery::{aot_promotion_is_authorized, collect_js_files_recursive};
+use discovery::{aot_promotion_is_authorized, collect_js_files_recursive, nextjs_server_dirs};
 use dynamic_glob::{expand_dynamic_import_glob, unparsable_candidate_stub};
 use eval_worker::materialize_eval_worker_source;
 pub(super) use import_helpers::known_node_submodule_key;
