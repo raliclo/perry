@@ -30,8 +30,8 @@ use host_runtime::with_host_runtime;
 #[allow(unused_imports)] // consumed by the non-test entry-point table
 use wasi::*;
 
-/// Numeric WebAssembly value used by the public Rust call API. JavaScript
-/// import callbacks additionally marshal `externref`, while `funcref` values
+/// WebAssembly value used by the public Rust call API. An `externref` is the
+/// embedder's opaque payload, `None` for `ref.null extern`; `funcref` values
 /// cross the C boundary as opaque external handles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WasmVal {
@@ -39,6 +39,7 @@ pub enum WasmVal {
     I64(i64),
     F32(f32),
     F64(f64),
+    ExternRef(Option<u64>),
 }
 
 impl WasmVal {
@@ -597,6 +598,7 @@ fn coerce_numeric_value(value: WasmVal, expected: ValType) -> Option<Val> {
         WasmVal::I64(value) => value as f64,
         WasmVal::F32(value) => value as f64,
         WasmVal::F64(value) => value,
+        WasmVal::ExternRef(_) => return None,
     };
     match expected {
         ValType::I32 => Some(Val::I32(to_int32(number))),
@@ -665,7 +667,13 @@ fn call_resolved_export(
         }
         entry.args.clear();
         for (value, expected) in args.iter().copied().zip(entry.params.iter().copied()) {
-            let coerced = coerce_numeric_value(value, expected).ok_or_else(|| {
+            let coerced = match (value, expected) {
+                (WasmVal::ExternRef(payload), ValType::ExternRef) => {
+                    with_host_runtime(|runtime| externref_val(&mut runtime.store, payload))
+                }
+                (value, expected) => coerce_numeric_value(value, expected),
+            };
+            let coerced = coerced.ok_or_else(|| {
                 WasmHostError::UnsupportedSignature(format!(
                     "{}: unsupported parameter type {expected:?}",
                     entry.name
@@ -723,7 +731,18 @@ fn resolved_export_results(
         .outs
         .iter()
         .map(|value| {
-            WasmVal::from_wasmi(value).ok_or_else(|| {
+            let decoded = match value {
+                Val::ExternRef(Ref::Null) => Some(WasmVal::ExternRef(None)),
+                Val::ExternRef(Ref::Val(externref)) => with_host_runtime(|runtime| {
+                    externref
+                        .data(&runtime.store)
+                        .downcast_ref::<u64>()
+                        .map(|payload| WasmVal::ExternRef(Some(*payload)))
+                })
+                .flatten(),
+                value => WasmVal::from_wasmi(value),
+            };
+            decoded.ok_or_else(|| {
                 WasmHostError::UnsupportedSignature(format!(
                     "{}: unsupported result type {:?}",
                     entry.name,
@@ -895,6 +914,54 @@ fn val_kind_bits(value: &Val) -> Option<(u8, u64)> {
         Val::F64(value) => Some((WASM_VAL_KIND_F64, value.to_bits())),
         _ => None,
     }
+}
+
+/// The wasm value of an `externref` payload; `None` is `ref.null extern`.
+fn externref_val(store: impl AsContextMut, payload: Option<u64>) -> Val {
+    match payload {
+        None => Val::ExternRef(Ref::Null),
+        Some(payload) => Val::from(ExternRef::new(store, payload)),
+    }
+}
+
+fn val_kind(ty: ValType) -> u8 {
+    match ty {
+        ValType::I32 => WASM_VAL_KIND_I32,
+        ValType::I64 => WASM_VAL_KIND_I64,
+        ValType::F32 => WASM_VAL_KIND_F32,
+        ValType::F64 => WASM_VAL_KIND_F64,
+        ValType::ExternRef => WASM_VAL_KIND_EXTERNREF,
+        ValType::V128 | ValType::FuncRef => WASM_VAL_KIND_NONE,
+    }
+}
+
+/// Write the declared parameter kinds of an export resolved by
+/// [`perry_wasm_host_instance_export_handle`] into `out_kinds`, at most
+/// `capacity` of them, and return the parameter count; `usize::MAX` for an
+/// unknown handle. The embedder encodes each argument by its parameter's
+/// kind: an `externref` takes the JavaScript value itself, not ToNumber of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_wasm_host_instance_export_param_kinds(
+    inst: *mut WasmInstanceHandle,
+    handle: usize,
+    out_kinds: *mut u8,
+    capacity: usize,
+) -> usize {
+    let Some(inst) = (unsafe { inst.as_ref() }) else {
+        return usize::MAX;
+    };
+    let Some(entry) = handle
+        .checked_sub(1)
+        .and_then(|index| inst.inner.exports.get(index))
+    else {
+        return usize::MAX;
+    };
+    if !out_kinds.is_null() {
+        for (offset, ty) in entry.params.iter().take(capacity).enumerate() {
+            unsafe { *out_kinds.add(offset) = val_kind(*ty) };
+        }
+    }
+    entry.params.len()
 }
 
 fn val_from_kind_bits(kind: u8, bits: u64) -> Val {
@@ -1153,6 +1220,9 @@ fn call_export_c_abi(
             WASM_VAL_KIND_I64 => WasmVal::I64(bits[i] as i64),
             WASM_VAL_KIND_F32 => WasmVal::F32(f32::from_bits(bits[i] as u32)),
             WASM_VAL_KIND_F64 => WasmVal::F64(f64::from_bits(bits[i])),
+            WASM_VAL_KIND_EXTERNREF => {
+                WasmVal::ExternRef((bits[i] != JS_NULL_BITS).then_some(bits[i]))
+            }
             other => {
                 capture_err(
                     out_err,
@@ -1191,6 +1261,9 @@ fn call_export_c_abi(
             WasmVal::I64(value) => (WASM_VAL_KIND_I64, value as u64),
             WasmVal::F32(value) => (WASM_VAL_KIND_F32, value.to_bits() as u64),
             WasmVal::F64(value) => (WASM_VAL_KIND_F64, value.to_bits()),
+            WasmVal::ExternRef(payload) => {
+                (WASM_VAL_KIND_EXTERNREF, payload.unwrap_or(JS_NULL_BITS))
+            }
         };
         unsafe {
             *out_kinds.add(offset) = kind;
@@ -2021,3 +2094,6 @@ mod shared_import_tests;
 
 #[cfg(test)]
 mod wasi_exit_tests;
+
+#[cfg(test)]
+mod externref_export_tests;

@@ -48,6 +48,9 @@ use memory::*;
 #[path = "webassembly_table.rs"]
 mod table;
 use table::*;
+#[path = "webassembly_externref.rs"]
+mod externref;
+use externref::{from_externref, scan_externref_roots, to_externref};
 
 const TAG_FALSE: u64 = 0x7FFC_0000_0000_0003;
 const TAG_TRUE: u64 = 0x7FFC_0000_0000_0004;
@@ -701,6 +704,7 @@ pub(crate) fn scan_active_wasm_call_roots_mut(visitor: &mut crate::gc::RuntimeRo
             }
         }
     });
+    scan_externref_roots(visitor);
 }
 
 fn wasm_import_value(
@@ -877,7 +881,6 @@ unsafe extern "C" fn call_wasm_import(
         .iter()
         .zip(bits.iter())
         .map(|(kind, bits)| match *kind {
-            WASM_VAL_KIND_EXTERNREF => f64::from_bits(*bits),
             kind => decode_wasm_value(kind, *bits),
         })
         .collect();
@@ -914,7 +917,7 @@ unsafe extern "C" fn call_wasm_import(
     };
     for (kind, bits) in result_kinds.iter().zip(result_bits.iter_mut()) {
         *bits = match *kind {
-            WASM_VAL_KIND_EXTERNREF => result.to_bits(),
+            WASM_VAL_KIND_EXTERNREF => to_externref(result),
             kind => js_to_wasm_numeric_bits(kind, result).unwrap_or(0),
         };
     }
