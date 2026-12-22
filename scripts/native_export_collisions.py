@@ -302,7 +302,7 @@ def parse_matcher(ts):
             nodes.append(("rep", inner, sep, ts[k]))
             i = k + 1
         elif ts[i] == "$" and i + 3 < len(ts) and ts[i + 2] == ":":
-            if ts[i + 3] not in ("ident", "literal", "tt"):
+            if ts[i + 3] not in ("ident", "literal", "tt", "ty", "block"):
                 raise ValueError(f"unsupported macro fragment {ts[i + 3]}")
             nodes.append(("frag", ts[i + 1], ts[i + 3]))
             i += 4
@@ -314,6 +314,32 @@ def parse_matcher(ts):
             nodes.append(("lit", ts[i]))
             i += 1
     return nodes
+
+
+def type_end(ts, i, end):
+    """Index after the type starting at ts[i], or None when there is none.
+
+    A type runs to the first token outside its brackets that Rust lets follow
+    a `ty` fragment.
+    """
+    start, angles = i, 0
+    while i < end:
+        token = ts[i]
+        if token == ":" and ts[i + 1:i + 2] == [":"]:
+            i += 2
+        elif token == "-" and ts[i + 1:i + 2] == [">"]:
+            i += 2
+        elif token == "<":
+            angles, i = angles + 1, i + 1
+        elif token == ">" and angles:
+            angles, i = angles - 1, i + 1
+        elif not angles and token in (",", ";", ":", "=", "|", ">", "{", "[") and (i > start or token != "["):
+            break
+        elif token in (")", "]", "}"):
+            break
+        else:
+            i = closing(ts, i) + 1 if token in ("(", "[", "{") else i + 1
+    return i if start < i <= end and not angles else None
 
 
 def match_nodes(nodes, ts, i, end, binds):
@@ -344,6 +370,14 @@ def match_nodes(nodes, ts, i, end, binds):
                     return None
                 binds.setdefault(node[1], []).append("".join(ts[i:k + 1]))
                 i = k + 1
+            elif node[2] == "ty":
+                i = type_end(ts, i, end)
+                if i is None:
+                    return None
+            elif node[2] == "block":
+                if ts[i] != "{":
+                    return None
+                i = closing(ts, i) + 1
             else:
                 k = closing(ts, i) + 1 if ts[i] in ("(", "[", "{") else i + 1
                 if ts[i] in (")", "]", "}") or k > end:
@@ -394,6 +428,80 @@ def callback_list(definition):
         return None
     end = closing(body, 3)
     return body[4:end] if end == len(body) - 1 or body[end + 1:] == [";"] else None
+
+
+def wrapper_arm(definition):
+    """(matcher nodes, repeated names, body) of a one-arm macro, or None.
+
+    Every fragment binds one token (`ident`, `literal`), at the top level or
+    inside one unnested repetition; any other wrapper needs scanner support.
+    """
+    if not definition or definition[0] not in ("(", "[", "{"):
+        return None
+    m_end = closing(definition, 0)
+    if definition[m_end + 1:m_end + 3] != ["=", ">"]:
+        return None
+    b_end = closing(definition, m_end + 3)
+    if definition[b_end + 1:] not in ([], [";"]):
+        return None
+    nodes, repeated = parse_matcher(definition[1:m_end]), set()
+    stack = [(node, False) for node in nodes]
+    while stack:
+        node, inside = stack.pop()
+        if node[0] == "frag":
+            if node[2] not in ("ident", "literal"):
+                return None
+            if inside:
+                repeated.add(node[1])
+        elif node[0] == "group":
+            stack.extend((child, inside) for child in node[2])
+        elif node[0] == "rep":
+            if inside:
+                return None
+            stack.extend((child, True) for child in node[1])
+    return nodes, repeated, definition[m_end + 4:b_end]
+
+
+def transcribe(body, binds, repeated, turn=None):
+    """`body` with its fragments substituted; `turn` indexes a repetition."""
+    out, k = [], 0
+    while k < len(body):
+        if body[k:k + 2] == ["$", "("]:
+            end = closing(body, k + 1)
+            inner, after, sep = body[k + 2:end], end + 1, []
+            if body[after] not in ("*", "+", "?"):
+                sep, after = [body[after]], after + 1
+            names = [inner[i + 1] for i in range(len(inner) - 1) if inner[i] == "$" and inner[i + 1] in repeated]
+            if turn is not None or not names or body[after] not in ("*", "+", "?"):
+                raise ValueError("unsupported repetition in a wrapper macro body")
+            for n in range(len(binds.get(names[0], []))):
+                out.extend((sep if n else []) + transcribe(inner, binds, repeated, n))
+            k = after + 1
+        elif body[k] == "$" and body[k + 1] in binds:
+            out.append(binds[body[k + 1]][turn if body[k + 1] in repeated else 0])
+            k += 2
+        else:
+            out.append(body[k])
+            k += 1
+    return out
+
+
+def expand_wrappers(ts, wrappers):
+    """`ts` with every invocation of a wrapper macro replaced by its body."""
+    out, i = [], 0
+    while i < len(ts):
+        if ts[i] in wrappers and ts[i + 1:i + 2] == ["!"] and ts[i + 2:i + 3] in (["("], ["{"], ["["]):
+            nodes, repeated, body = wrappers[ts[i]]
+            end, binds = closing(ts, i + 2), {}
+            args = ts[i + 3:end]
+            if match_nodes(nodes, args, 0, len(args), binds) != len(args):
+                raise ValueError(f"unsupported invocation of wrapper macro {ts[i]}")
+            out.extend(transcribe(body, binds, repeated))
+            i = end + 1
+        else:
+            out.append(ts[i])
+            i += 1
+    return out
 
 
 def split_top_level(args, sep=","):
@@ -479,10 +587,18 @@ def source_exports(sources):
                 raise ValueError(f"{path}: conflicting export macro {name}")
             all_defs[name] = signature
     for path, definitions in all_macros.items():
+        wrappers = {}
         for name, definition in definitions.items():
             if name not in all_defs and any(definition[i] in all_defs and definition[i + 1] == "!"
                                             for i in range(len(definition) - 1)):
-                raise ValueError(f"{path}: wrapper macro {name} invokes an export macro; add expansion support")
+                wrappers[name] = wrapper_arm(definition)
+                if wrappers[name] is None:
+                    raise ValueError(f"{path}: wrapper macro {name} invokes an export macro; add expansion support")
+                if any(ts[i:i + 2] == [name, "!"] for other, ts in bodies.items()
+                       if other != path and name in ts and name not in all_macros[other] for i in range(len(ts))):
+                    raise ValueError(f"{path}: wrapper macro {name} is invoked from another file; add expansion support")
+        if wrappers:
+            bodies[path] = expand_wrappers(bodies[path], wrappers)
     callbacks = {}
     for path, definitions in all_macros.items():
         for name, definition in definitions.items():
@@ -628,8 +744,16 @@ def self_test():
         pass
     else:
         raise AssertionError("unsupported export macro went unnoticed")
+    wrapped = macro + 'macro_rules! outer { ($name:ident / $o:ident) => { entry!($name); }; } outer!(js_wrapped / other);'
+    assert set(source_exports({"x": wrapped})) == {"js_collision", "js_wrapped"}
+    typed = ('macro_rules! gate { ($abi:literal fn $e:ident / $w:ident ($($a:ident: $t:ty),*) -> $r:ty, $b:block) => '
+             '{ #[no_mangle] pub unsafe extern $abi fn $w($($a: $t),*) -> $r $b }; } '
+             'gate!("C" fn a / js_gate (p: *const std::ffi::c_char, q: Map<u8, fn(u8) -> [u8; 2]>) -> f64, { 0.0 });')
+    assert set(source_exports({"x": typed})) == {"js_gate"}
+    repeated = macro + 'macro_rules! outer { ($($name:ident),*) => { $(entry!($name);)* }; } outer!(js_one, js_two);'
+    assert set(source_exports({"x": repeated})) == {"js_collision", "js_one", "js_two"}
     try:
-        source_exports({"x": macro + 'macro_rules! outer { ($name:ident) => { entry!($name); }; } outer!(js_collision);'})
+        source_exports({"x": macro + 'macro_rules! outer { ($name:path) => { entry!($name); }; } outer!(js_collision);'})
     except ValueError:
         pass
     else:

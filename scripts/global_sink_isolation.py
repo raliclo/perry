@@ -222,7 +222,8 @@ def is_runtime_realm_atomic(sources: dict, path: Path, declared: str) -> bool:
     match = re.fullmatch(
         r"(?:(crate|self|super(?:::\s*super)*)::\s*)?"
         r"((?:[a-z_][a-z0-9_]*::\s*)*)"
-        r"(RealmAtomic(?:I64|U64))",
+        r"(RealmAtomic(?:I64|U64))"
+        r"(?:\s*<\s*[A-Z][A-Z0-9_]*\s*,?\s*>)?",
         declared,
     )
     if not match:
@@ -475,7 +476,9 @@ pub(crate) fn test_clear_cross_body() {
 """
 
 _FAKE_CHILD_SRC = """
-static QUALIFIED_REALM_CACHE: super::RealmAtomicU64 =
+static QUALIFIED_REALM_CACHE: super::RealmAtomicU64<
+    QUALIFIED_REALM_CACHE_SLOT,
+> =
     super::RealmAtomicU64::new(&QUALIFIED_REALM_CACHE_SLOT);
 pub(crate) fn test_clear_qualified_realm_atomic() {
     QUALIFIED_REALM_CACHE.with_slot(|slot| slot.store(0));

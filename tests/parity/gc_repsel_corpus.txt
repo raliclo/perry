@@ -1050,3 +1050,28 @@ test_gap_gc_inspect_hook_containers
 test_gap_gc_table_user_code
 test_gap_gc_collections_user_code
 test_gap_gc_walk_user_code
+
+# child_process options, arguments, signals and outputs read or built across a
+# collecting getter, callback or allocation.
+test_gap_gc_abort_signal_after_collection
+test_gap_gc_child_process_spawn_validation
+test_gap_gc_exec_callback_output_error
+test_gap_gc_exec_file_option_getters
+test_gap_gc_exec_sync_options_getters
+test_gap_gc_fork_option_getters
+test_gap_gc_spawn_options_getter
+test_gap_gc_spawn_streams_option_getters
+test_gap_gc_sync_args_getters
+test_gap_gc_sync_error_fields
+
+# A class getter read at a method-call site collects while the prototype chain
+# walk holds the receiver and the key.
+test_gap_gc_class_getter_method_site
+
+# A late key added to a laid out literal stores a fresh object into an object
+# that may already be old.
+test_gap_gc_late_key_fresh_object
+
+# A builtin function born without a props bag keeps its name and length across
+# full collections, and through the birth of the bag.
+test_gap_gc_native_name_bagless_twin
