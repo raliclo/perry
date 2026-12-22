@@ -9,7 +9,7 @@ const shape = (key: any) =>
     : Object.entries(key).map(([name, value]) =>
         name === "kty" || name === "crv" ? `${name}=${value}` : `${name}:${(value as string).length}`);
 
-for (const namedCurve of ["prime256v1", "P-384", "secp521r1"]) {
+for (const namedCurve of ["prime256v1", "P-384", "secp521r1", "secp256k1"]) {
   for (const [publicFormat, privateFormat] of [["jwk", "jwk"], ["jwk", "pem"], ["pem", "jwk"]]) {
     const pair: any = crypto.generateKeyPairSync("ec", {
       namedCurve,

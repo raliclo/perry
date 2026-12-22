@@ -24,8 +24,9 @@ fn refusal(key_type: &str, format: &str) -> Option<String> {
         scope.root_nanbox_f64(nanbox_str(ptr))
     };
     let (format, cipher, passphrase) = (text(format), text("aes-256-cbc"), text("secret phrase"));
-    let curve = text("prime256v1");
+    let (curve, pkcs8) = (text("prime256v1"), text("pkcs8"));
     let encoding = object(&[
+        (b"type", pkcs8.get_nanbox_f64()),
         (b"format", format.get_nanbox_f64()),
         (b"cipher", cipher.get_nanbox_f64()),
         (b"passphrase", passphrase.get_nanbox_f64()),

@@ -10,7 +10,7 @@ The cases in this directory are curated from the upstream Node.js `test/parallel
 - Hash and HMAC algorithms, encodings, streaming-style handles, digest reuse behavior, `crypto.hash()`, XOF output lengths, and legacy callable constructors.
 - PBKDF2, HKDF, scrypt, random bytes/fill/int/UUID, prime generation/checking, and timing-safe equality.
 - Symmetric ciphers: AES-CBC/ECB/GCM/KW, ChaCha20-Poly1305, auto-padding behavior, AAD options, auth tags, SecretKey input, and `getCipherInfo()`.
-- Asymmetric crypto: RSA/RSA-PSS sign/verify/encrypt/decrypt, EC P-256 signing, DH/ECDH/X25519, X25519 and ML-KEM encapsulate/decapsulate, ML-DSA sign/verify, key generation, KeyObject/JWK import/export surrogates, and async callback APIs.
+- Asymmetric crypto: RSA/RSA-PSS sign/verify/encrypt/decrypt, EC signing (P-256/P-384/P-521/secp256k1), DH/ECDH/X25519, X25519 and ML-KEM encapsulate/decapsulate, ML-DSA sign/verify, key generation, KeyObject/JWK import/export surrogates, and async callback APIs.
 - WebCrypto: digest, HMAC, AES-CBC/CTR/GCM/KW, ECDSA/ECDH P-256/P-384/P-521, Ed25519, X25519, RSA-OAEP/RSA-PSS/RSASSA, ML-DSA-44/65/87 sign/verify, ML-KEM and ML-DSA key formats (SPKI, PKCS#8, raw-public, raw-seed, JWK), JWK import/export, deriveBits/deriveKey, and wrap/unwrap.
 
 The ML-KEM fixtures check that `SubtleCrypto.supports` reports both bit and key

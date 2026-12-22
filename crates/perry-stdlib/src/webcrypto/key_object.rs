@@ -177,7 +177,8 @@ pub(super) unsafe fn js_webcrypto_key_object_to_crypto_key(
 /// when `options` has a `passphrase`, because a JWK cannot be encrypted.
 pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64, options: f64) -> f64 {
     use crate::crypto::ec_sign::{
-        parse_ec_public_key_pem, parse_ec_signing_key_pem, ASYM_EC_P256, ASYM_EC_P384, ASYM_EC_P521,
+        parse_ec_public_key_pem, parse_ec_signing_key_pem, ASYM_EC_K256, ASYM_EC_P256,
+        ASYM_EC_P384, ASYM_EC_P521,
     };
     use crate::crypto::util::{
         ec_private_jwk_object, ec_public_jwk_object, rsa_private_jwk_object, rsa_public_jwk_object,
@@ -194,10 +195,10 @@ pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64, options: 
             parse_rsa_private_key_pem(&key_string).and_then(|key| rsa_private_jwk_object(&key))
         }
         (1, 1) => parse_rsa_public_key_pem(&key_string).and_then(|key| rsa_public_jwk_object(&key)),
-        (ASYM_EC_P256 | ASYM_EC_P384 | ASYM_EC_P521, 2) => {
+        (ASYM_EC_P256 | ASYM_EC_P384 | ASYM_EC_P521 | ASYM_EC_K256, 2) => {
             parse_ec_signing_key_pem(&key_string).and_then(|key| ec_private_jwk_object(&key))
         }
-        (ASYM_EC_P256 | ASYM_EC_P384 | ASYM_EC_P521, 1) => {
+        (ASYM_EC_P256 | ASYM_EC_P384 | ASYM_EC_P521 | ASYM_EC_K256, 1) => {
             parse_ec_public_key_pem(&key_string).and_then(|key| ec_public_jwk_object(&key))
         }
         (3, _) => parse_ed25519_public_surrogate(&key_string).and_then(|public| {

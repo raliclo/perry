@@ -60,38 +60,23 @@ pub(crate) fn arm_crypto_diffie_hellman_ctor(
         unreachable!()
     };
     let (arg_values, arg_group) =
-        crate::lower_call::lower_call_args_rooted(ctx, &args[..args.len().min(3)])?;
-    if property == "getDiffieHellman"
-        || property == "createDiffieHellmanGroup"
-        || property == "DiffieHellmanGroup"
-    {
-        let group = arg_values
-            .first()
-            .cloned()
-            .unwrap_or_else(|| double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
-        let blk = ctx.block();
-        let result = blk.call(DOUBLE, "js_crypto_get_diffie_hellman", &[(DOUBLE, &group)]);
-        arg_group.release(ctx);
-        return Ok(result);
-    }
-    let first = arg_values
-        .first()
-        .cloned()
-        .unwrap_or_else(|| double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
-    let second = arg_values
-        .get(1)
-        .cloned()
-        .unwrap_or_else(|| double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
-    let third = arg_values
-        .get(2)
-        .cloned()
-        .unwrap_or_else(|| double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)));
-    let blk = ctx.block();
-    let result = blk.call(
-        DOUBLE,
-        "js_crypto_create_diffie_hellman",
-        &[(DOUBLE, &first), (DOUBLE, &second), (DOUBLE, &third)],
+        crate::lower_call::lower_call_args_rooted(ctx, &args[..args.len().min(4)])?;
+    let undefined = double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
+    let arg = |n: usize| (DOUBLE, arg_values.get(n).unwrap_or(&undefined).as_str());
+    let is_group = matches!(
+        property,
+        "getDiffieHellman" | "createDiffieHellmanGroup" | "DiffieHellmanGroup"
     );
+    let result = if is_group {
+        ctx.block()
+            .call(DOUBLE, "js_crypto_get_diffie_hellman", &[arg(0)])
+    } else {
+        ctx.block().call(
+            DOUBLE,
+            "js_crypto_create_diffie_hellman",
+            &[arg(0), arg(1), arg(2), arg(3)],
+        )
+    };
     arg_group.release(ctx);
     Ok(result)
 }
