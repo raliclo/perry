@@ -62,19 +62,24 @@ pub(crate) fn arm_crypto_diffie_hellman_ctor(
     let (arg_values, arg_group) =
         crate::lower_call::lower_call_args_rooted(ctx, &args[..args.len().min(4)])?;
     let undefined = double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
-    let arg = |n: usize| (DOUBLE, arg_values.get(n).unwrap_or(&undefined).as_str());
+    let arg = |n: usize| arg_values.get(n).unwrap_or(&undefined).as_str();
     let is_group = matches!(
         property,
         "getDiffieHellman" | "createDiffieHellmanGroup" | "DiffieHellmanGroup"
     );
     let result = if is_group {
         ctx.block()
-            .call(DOUBLE, "js_crypto_get_diffie_hellman", &[arg(0)])
+            .call(DOUBLE, "js_crypto_get_diffie_hellman", &[(DOUBLE, arg(0))])
     } else {
         ctx.block().call(
             DOUBLE,
             "js_crypto_create_diffie_hellman",
-            &[arg(0), arg(1), arg(2), arg(3)],
+            &[
+                (DOUBLE, arg(0)),
+                (DOUBLE, arg(1)),
+                (DOUBLE, arg(2)),
+                (DOUBLE, arg(3)),
+            ],
         )
     };
     arg_group.release(ctx);
