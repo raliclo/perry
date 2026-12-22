@@ -1,0 +1,1 @@
+- test(ext-net): a unit test pins that every perry-ext-net socket or descriptor-count test holds the crate's serial lock and that the 124k-socket n3 churn stays ignored in debug builds, so the n4/n6 parallel failures of #12304 cannot return unnoticed (#12304)
