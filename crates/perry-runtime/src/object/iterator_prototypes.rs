@@ -622,6 +622,29 @@ pub(crate) fn iterator_prototype_for_class_id(class_id: u32) -> Option<f64> {
     }
 }
 
+/// The birth @@toStringTag of the built-in iterator prototype at `address`,
+/// `None` for every other object. Reads no property.
+pub(crate) fn iterator_prototype_tag(address: usize) -> Option<&'static str> {
+    [
+        (ARRAY_ITERATOR_PROTOTYPE_PTR.erase(), "Array Iterator"),
+        (MAP_ITERATOR_PROTOTYPE_PTR.erase(), "Map Iterator"),
+        (SET_ITERATOR_PROTOTYPE_PTR.erase(), "Set Iterator"),
+        (STRING_ITERATOR_PROTOTYPE_PTR.erase(), "String Iterator"),
+        (
+            REGEXP_STRING_ITERATOR_PROTOTYPE_PTR.erase(),
+            "RegExp String Iterator",
+        ),
+        (ITERATOR_HELPER_PROTOTYPE_PTR.erase(), "Iterator Helper"),
+        (
+            URL_SEARCH_PARAMS_ITERATOR_PROTOTYPE_PTR.erase(),
+            "URLSearchParams Iterator",
+        ),
+    ]
+    .into_iter()
+    .find(|(slot, _)| address != 0 && slot.load(Ordering::Acquire) as usize == address)
+    .map(|(_, tag)| tag)
+}
+
 /// Set a freshly-allocated iterator instance's `[[Prototype]]` to the matching
 /// family singleton. Called from each iterator allocator so `it.next` reads and
 /// `getPrototypeOf(it)` resolve through the shared prototype. No-op for unknown

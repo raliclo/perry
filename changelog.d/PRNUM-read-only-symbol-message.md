@@ -1,0 +1,1 @@
+- A refused strict write to a read-only Symbol-keyed property names the Symbol (`Cannot assign to read only property 'Symbol(Symbol.toStringTag)' of object '[object Array Iterator]'`), as Node does.

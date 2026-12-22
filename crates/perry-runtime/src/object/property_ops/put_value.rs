@@ -369,6 +369,9 @@ pub extern "C" fn js_put_value_set(
         // `ordinary_set_with_receiver` above may have evaluated a deferred
         // namespace and moved the heap; read the key back through its handle
         // rather than the pre-set local.
+        if unsafe { crate::symbol::js_is_symbol(property_key_handle.get_nanbox_f64()) } != 0 {
+            throw_symbol_write(&receiver_handle, &property_key_handle);
+        }
         let key_name = key_to_rust_string(property_key_handle.get_nanbox_f64())
             .unwrap_or_else(|| "property".to_string());
         let receiver = receiver_handle.get_nanbox_f64();
@@ -386,6 +389,34 @@ pub extern "C" fn js_put_value_set(
         crate::error::throw_immutable_write(0, &key_name);
     }
     value_handle.get_nanbox_f64()
+}
+
+/// Node's error for a refused strict write under a Symbol key.
+#[cold]
+fn throw_symbol_write(
+    receiver: &crate::gc::RuntimeHandle<'_>,
+    key: &crate::gc::RuntimeHandle<'_>,
+) -> ! {
+    // SAFETY: the caller checked that the key is a Symbol.
+    let description = unsafe { crate::symbol::js_symbol_to_string(key.get_nanbox_f64()) };
+    let key_name =
+        key_to_rust_string(crate::value::js_nanbox_string(description)).unwrap_or_default();
+    // Read by identity: a @@toStringTag of the program may be an accessor or a
+    // Proxy trap, whose code (and exception) must not run here.
+    let receiver = receiver.get_nanbox_f64();
+    let address = (receiver.to_bits() & POINTER_MASK) as usize;
+    let tag = crate::JSValue::from_bits(receiver.to_bits())
+        .is_pointer()
+        .then(|| crate::object::iterator_prototypes::iterator_prototype_tag(address))
+        .flatten();
+    let object = match (tag, class_instance_display_name(receiver)) {
+        (Some(tag), _) => format!("[object {tag}]"),
+        (None, Some(class_name)) => format!("#<{class_name}>"),
+        (None, None) => "#<Object>".to_string(),
+    };
+    crate::collection_iter::throw_type_error(&format!(
+        "Cannot assign to read only property '{key_name}' of object '{object}'"
+    ))
 }
 
 /// The class name of a compiled class instance, for error texts; `None` for
