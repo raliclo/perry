@@ -138,7 +138,6 @@ mod dead_region;
 mod declared_effects;
 mod declared_getter_results;
 mod decls;
-mod default_param_entry;
 mod default_params;
 mod define_through_unknown;
 mod defkey_proto;

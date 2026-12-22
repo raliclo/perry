@@ -484,10 +484,6 @@ pub struct BindingFacts {
     pub prims: u16,
     /// It can hold ⊤ or any non-class object (literal, builtin, function).
     pub other: bool,
-    /// A defaulted parameter a call may give no value: its storage holds
-    /// `undefined` from the entry until the default's assignment, which the
-    /// other facts (the value after it, `params_inner`) leave out.
-    pub entry_undef: bool,
     /// It holds only these compiled bodies (`bodies_of`); empty otherwise.
     pub bodies: Vec<BodyRef>,
     /// It holds exactly one class object and nothing else: that class's id
@@ -1646,17 +1642,6 @@ fn class_object_of(m: &Model, nodes: &[NodeId]) -> Option<u32> {
     one
 }
 
-/// Some value of `nodes` may be `undefined` (⊤ and a caller's marker stand
-/// for any value).
-fn may_be_undefined(m: &Model, nodes: &[NodeId]) -> bool {
-    nodes
-        .iter()
-        .any(|&n| m.nodes[n as usize].prim & crate::model::prim::UNDEF != 0)
-        || tokens_of(m, nodes)
-            .into_iter()
-            .any(|t| t == TOP || !m.beside_values(t) && m.bare_marker(t))
-}
-
 pub(crate) fn collect(g: &Gen, verify: bool) -> Vec<ModuleBindings> {
     let mut out: Vec<ModuleBindings> = (0..g.mods.len()).map(|_| Default::default()).collect();
     let nodes = BindingNodes::new(&g.m);
@@ -1664,14 +1649,7 @@ pub(crate) fn collect(g: &Gen, verify: bool) -> Vec<ModuleBindings> {
         let mut v: Vec<(u32, BindingFacts)> = info
             .locals
             .iter()
-            .map(|(&id, &n)| {
-                let mut b = facts_of_binding(g, &nodes, n);
-                b.entry_undef = g
-                    .default_args
-                    .get(&(mi as u32, id))
-                    .is_some_and(|&arg| may_be_undefined(&g.m, &nodes.of(arg)));
-                (id, b)
-            })
+            .map(|(&id, &n)| (id, facts_of_binding(g, &nodes, n)))
             .collect();
         v.sort_by_key(|(id, _)| *id);
         if verify {
