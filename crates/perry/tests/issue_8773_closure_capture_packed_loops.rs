@@ -5,6 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+#[path = "support/gc_verify.rs"]
+mod gc_verify;
+
 fn perry_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_perry"))
 }
@@ -41,7 +44,8 @@ fn compile(dir: &Path, source: &str, retain_artifacts: bool) -> (PathBuf, String
         .arg(&output)
         .arg("--no-cache")
         .arg("--no-auto-optimize")
-        .env("PERRY_RUNTIME_DIR", runtime_dir());
+        .env("PERRY_RUNTIME_DIR", runtime_dir())
+        .envs(gc_verify::COMPILE_ENV);
     if retain_artifacts {
         command
             .env("PERRY_LLVM_KEEP_IR", "1")
@@ -65,9 +69,7 @@ fn run(binary: &Path, dir: &Path, moving_gc: bool) -> Output {
     let mut command = Command::new(binary);
     command.current_dir(dir);
     if moving_gc {
-        command
-            .env("PERRY_GC_FORCE_EVACUATE", "1")
-            .env("PERRY_GC_VERIFY_EVACUATION", "1");
+        command.envs(gc_verify::Verify::Forced.run_env());
     }
     command.output().expect("run compiled fixture")
 }
@@ -80,6 +82,9 @@ fn assert_output(output: &Output, expected: &str, moving_gc: bool) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    if moving_gc {
+        gc_verify::assert_output_verified_if_collected(output, "moving gc");
+    }
 }
 
 fn named_blocks(ir: &str, prefixes: &[&str]) -> String {
