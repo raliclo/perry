@@ -134,7 +134,7 @@ The NaN-boxing scheme matches the native `perry-runtime` — f64 values with STR
 - **Threading**: `perry/thread` `parallelMap`/`parallelFilter`/`spawn` via Web Worker pool with one WASM instance per worker (see [Threading](../threading/overview.md))
 - **DOM-based UI**: the `perry/ui` widgets (`VStack`, `HStack`, `ZStack`, `Text`, `Button`, `TextField`, `Toggle`, `Slider`, `ScrollView`, `Picker`, `Image`, `Canvas`, `Form`, `Section`, `NavigationStack`, `Table`, `LazyVStack`, `TextArea`, etc.) maps to a DOM element with flexbox layout. State bindings (`bindText`/`bindSlider`/`bindToggle`/`bindForEach`/...) work via reactive subscribers.
 - **System APIs**: `localStorage`-backed preferences/keychain, dark mode detection (`prefers-color-scheme`), Web Notifications, clipboard, file open/save dialogs, File System Access API, Web Audio capture
-- **FFI**: `declare function` declarations become WASM imports under the `ffi` namespace
+- **FFI**: `declare function` declarations become WASM imports under the `ffi` namespace; one the host does not provide calls the page global of that name
 - **Compile-time i18n**: `perry/i18n` `t()` calls work the same as native targets
 
 Array `splice(start, deleteCount, ...items)` evaluates its arguments left to right
@@ -334,7 +334,7 @@ await bootPerryWasm(wasmBase64, { bloom_init_window: ..., bloom_draw_rect: ... }
 With `--web-layout split` the generated app script makes the boot call, so set
 `globalThis.__ffiImports` in a script that runs before it.
 
-**Auto-stub for missing imports.** The `ffi` namespace is wrapped in a `Proxy` so any FFI function the host doesn't provide is auto-stubbed with a no-op that returns `TAG_UNDEFINED`. This means apps that use native libraries (e.g. Hone Editor's 56 `hone_editor_*` functions) can still instantiate and run in the browser even without the native bindings — the relevant features are simply no-ops.
+**Page globals, then auto-stub, for missing imports.** A `declare function` the host doesn't provide in `__ffiImports` calls the page global of that name when one exists: each call reads `globalThis[name]` and calls it with an undefined `this`, so a script the page loads (or code that assigns the global before the call) supplies it. While `globalThis[name]` is not a function, the call is a no-op that returns `undefined`. This means apps that use native libraries (e.g. Hone Editor's 56 `hone_editor_*` functions) can still instantiate and run in the browser even without the native bindings — the relevant features are simply no-ops.
 
 ### `declare function` on `--target web`
 
