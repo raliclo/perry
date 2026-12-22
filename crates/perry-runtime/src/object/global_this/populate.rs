@@ -2204,15 +2204,17 @@ fn alias_number_static_to_global_function(singleton_at_entry: *mut ObjectHeader,
         return;
     }
     let ctor_handle = scope.root_raw_mut_ptr(ctor_ptr);
-    let static_key = super::global_name_key(name);
-    let ctor_ptr = ctor_handle.get_raw_mut_ptr::<ObjectHeader>();
-    js_object_set_field_by_name(
-        ctor_ptr,
-        static_key,
-        f64::from_bits(global_fn_handle.get_nanbox_u64()),
-    );
+    let (static_key, ctor_ptr) =
+        ctor_handle.across_mut::<ObjectHeader, _>(|| super::global_name_key(name));
+    let ((), ctor_ptr) = ctor_handle.across_mut::<ObjectHeader, _>(|| {
+        js_object_set_field_by_name(
+            ctor_ptr,
+            static_key,
+            f64::from_bits(global_fn_handle.get_nanbox_u64()),
+        )
+    });
     super::super::set_builtin_property_attrs(
-        ctor_handle.get_raw_mut_ptr::<ObjectHeader>() as usize,
+        ctor_ptr as usize,
         name.to_string(),
         super::super::PropertyAttrs::new(true, false, true),
     );

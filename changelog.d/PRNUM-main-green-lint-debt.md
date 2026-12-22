@@ -1,0 +1,1 @@
+A `@tool` registered by a worker thread is dropped from the tool table when that thread exits, so the collector no longer visits its freed class value. An inspected getter whose value is a native handle (`Headers`, `Blob`, a stream) prints the value after the `[Getter]` label, as Node does for any object.

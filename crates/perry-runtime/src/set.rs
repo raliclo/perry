@@ -2050,10 +2050,11 @@ fn js_set_foreach_impl(
             let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
         }
     }
-    let set = set_handle.get_raw_const_ptr::<SetHeader>();
-    if set_foreach_leave(set) {
-        unsafe { compact_if_holey_set(set as *mut SetHeader) };
-    }
+    set_handle.with_mut_ptr(|set: *mut SetHeader| {
+        if set_foreach_leave(set) {
+            unsafe { compact_if_holey_set(set) };
+        }
+    });
 }
 
 mod composition;

@@ -348,7 +348,7 @@ pub unsafe fn object_prototype_to_string(value: f64) -> f64 {
     // their own to fall back on. The brand arms below answer only when the
     // Get yields no String.
     if jsv.is_pointer()
-        && raw_addr >= 0x1000
+        && crate::value::addr_class::is_above_handle_band(raw_addr)
         && builtin_instance_without_object_tail(raw_addr, value)
     {
         if let Some(tag) = builtin_instance_to_string_tag(receiver.get_nanbox_f64()) {

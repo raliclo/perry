@@ -1210,7 +1210,7 @@ pub unsafe extern "C-unwind" fn js_native_call_method_nullsafe(
             let addr = if v.is_pointer() {
                 v.as_pointer::<u8>() as usize
             } else if bits >> 48 == 0
-                && bits >= 0x10000
+                && crate::value::addr_class::is_above_handle_band(bits as usize)
                 && crate::buffer::header_is_owned(bits as usize)
             {
                 bits as usize

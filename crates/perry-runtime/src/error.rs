@@ -1154,9 +1154,9 @@ fn has_error_data(value: f64) -> bool {
         {
             return true;
         }
-        let header = ptr.sub(crate::gc::GC_HEADER_SIZE) as *const crate::gc::GcHeader;
-        if crate::gc_type_is_not_object!((*header).obj_type) {
-            return false;
+        match crate::value::addr_class::try_read_gc_header(ptr as usize) {
+            Some(header) if crate::gc_type_is_object!(header.obj_type) => {}
+            _ => return false,
         }
         let class_id = (*ptr.cast::<crate::object::ObjectHeader>()).class_id;
         class_id != 0 && crate::object::extends_builtin_error(class_id)

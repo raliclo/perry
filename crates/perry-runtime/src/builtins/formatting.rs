@@ -1790,9 +1790,8 @@ fn format_accessor_property(
             let value = unsafe { crate::object::invoke_accessor_getter(acc.get, receiver) };
             drop(own_settings);
             // Node prints an object result after the label, a primitive inside it.
-            let is_object = value.is_pointer()
-                && !value.is_any_string()
-                && !crate::closure::is_closure_ptr(value.as_pointer::<u8>() as usize);
+            let is_object =
+                value.is_reference() && !crate::closure::is_closure_ptr(value.reference_payload());
             let rendered = format_jsvalue_for_json(f64::from_bits(value.bits()), depth + 1);
             return if is_object {
                 format!("[{label}] {rendered}")

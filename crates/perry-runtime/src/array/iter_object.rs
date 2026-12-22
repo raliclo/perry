@@ -118,7 +118,7 @@ fn view_step(backing: f64, idx: u32) -> Option<f64> {
         return None;
     }
     let addr = v.as_pointer::<u8>() as usize;
-    if addr < 0x10000 {
+    if !crate::value::addr_class::is_above_handle_band(addr) {
         return None;
     }
     let cell = crate::buffer::header::ByteCell::admit(addr)?;

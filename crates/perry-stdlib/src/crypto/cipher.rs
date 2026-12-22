@@ -1068,7 +1068,8 @@ unsafe fn cipheriv_arg_ptrs(alg: f64, key: f64, iv: f64) -> (i64, i64, i64) {
     if !iv_value.is_null()
         && !iv_value.is_any_string()
         && !perry_runtime::validators::is_buffer_like(iv)
-        && !(iv_addr >= 0x1000 && perry_runtime::buffer::is_any_array_buffer(iv_addr))
+        && !(perry_runtime::value::addr_class::is_above_handle_band(iv_addr)
+            && perry_runtime::buffer::is_any_array_buffer(iv_addr))
     {
         perry_runtime::validators::throw_invalid_arg_type(
             "iv",

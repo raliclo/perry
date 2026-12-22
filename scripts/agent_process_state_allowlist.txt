@@ -34,3 +34,6 @@ crates/perry-runtime/src/child_process/windows_fork.rs|for (key, value) in std::
 crates/perry-runtime/src/wpfacts_check/life_measure.rs|std::env::var(name)|PERRY_* measurement knobs (names passed in)
 crates/perry-runtime/src/wpfacts_check/life_regions.rs|std::env::var(name)|PERRY_* measurement knobs (names passed in)
 crates/perry-runtime/src/intl/full_data_cases.rs|std::env::var(|#[cfg(test)] module (declared in intl.rs)
+crates/perry-runtime/src/startup_knobs.rs|std::env::vars_os().filter_map(|PERRY_* startup knobs: one pass over the process environment that keeps only the PERRY_ prefix
+crates/perry-runtime/src/tools_mcp.rs|std::io::stdout()|--mcp-server is a mode of the executable: its protocol runs on the process stdio
+crates/perry-runtime/src/tools_mcp.rs|std::io::stdin()|--mcp-server is a mode of the executable: its protocol runs on the process stdio

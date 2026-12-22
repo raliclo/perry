@@ -192,3 +192,16 @@ fn the_mcp_server_calls_tools_through_the_table() {
         None
     );
 }
+
+#[test]
+fn an_exiting_thread_drops_the_tools_whose_class_it_owned() {
+    register_calc();
+    let class = crate::gc::lock_gc_root_registry(&TOOLS)[0].class;
+    let addr = (class.to_bits() & crate::value::POINTER_MASK) as usize;
+    let elsewhere = crate::arena::thread_exit::FreedRanges::new(&[(addr + 8, addr + 16)]);
+    release_tools_in_freed_ranges(&elsewhere);
+    assert_eq!(dispatch("Calc.add", r#"{"a":2,"b":3}"#), r#"{"result":5}"#);
+    let freed = crate::arena::thread_exit::FreedRanges::new(&[(addr, addr + 8)]);
+    release_tools_in_freed_ranges(&freed);
+    assert!(crate::gc::lock_gc_root_registry(&TOOLS).is_empty());
+}

@@ -2883,6 +2883,15 @@
    "why": "Code address of the platform UI set-hidden handler, stored by js_register_widget_hidden_handler."
   },
   {
+   "file": "crates/perry-runtime/src/tools.rs",
+   "names": [
+    "TOOLS"
+   ],
+   "verdict": "thread_exit_invalidated",
+   "why": "Class values of @tool classes, registered by whichever thread initializes the module; tools whose class was freed are dropped at thread exit.",
+   "hook": "release_tools_in_freed_ranges"
+  },
+  {
    "file": "crates/perry-runtime/src/ui_text_registry.rs",
    "names": [
     "FOREACH_REGISTRY"

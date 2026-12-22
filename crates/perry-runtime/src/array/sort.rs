@@ -533,7 +533,7 @@ unsafe fn sort_spec_set(
     let scope = crate::gc::RuntimeHandleScope::new();
     let value_handle = scope.root_nanbox_f64(value);
     if objproto_keys.contains(&index)
-        && !crate::array::array_has_own_index(arr_handle.get_raw_mut_ptr::<ArrayHeader>(), index)
+        && !arr_handle.with_const_ptr(|a| crate::array::array_has_own_index(a, index))
     {
         if let Some(proto) = object_prototype_value() {
             let addr = (proto.to_bits() & crate::value::POINTER_MASK) as usize;

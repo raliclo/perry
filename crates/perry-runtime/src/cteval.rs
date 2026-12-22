@@ -258,10 +258,11 @@ impl Verify {
     }
 
     fn cell(&mut self, path: &str, ai: usize, af: usize) {
-        use crate::gc::{GcHeader, GC_HEADER_SIZE};
+        use crate::gc::GC_HEADER_SIZE;
+        use crate::value::addr_class::honest_header;
         let (hi, hf) = (ai - GC_HEADER_SIZE, af - GC_HEADER_SIZE);
         // SAFETY: both are cell user addresses (see `word`).
-        let (gi, gf) = unsafe { (&*(hi as *const GcHeader), &*(hf as *const GcHeader)) };
+        let (gi, gf) = unsafe { (honest_header(ai), honest_header(af)) };
         // The runtime's own recognizers must read the attached image cell as
         // they read the fresh one: an image cell lives outside the heap, and a
         // recognizer that proves a cell by its allocator would not see it.

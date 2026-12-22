@@ -3,6 +3,14 @@
   "entries": [
     {
       "path": "crates/perry-codegen/src/codegen/arguments.rs",
+      "function": "local_length_is_argument_count",
+      "access": "local_type_hint",
+      "count": 1,
+      "classification": "runtime-validated",
+      "reason": "The hint only recognizes the compiler-private synthetic arguments-length marker type, which count_params puts on a counting body's trailing slot; the caller stores the actual-argument count there."
+    },
+    {
+      "path": "crates/perry-codegen/src/codegen/arguments.rs",
       "function": "lower_arguments_length",
       "access": "local_type_hint",
       "count": 1,
@@ -280,6 +288,30 @@
       "count": 1,
       "classification": "runtime-validated",
       "reason": "The annotation selects a checked element emitter. B4 admission validates the live receiver and the generic boxed property fallback handles every miss."
+    },
+    {
+      "path": "crates/perry-codegen/src/expr/ta_hold.rs",
+      "function": "builtin_receiver",
+      "access": "local_type_hint",
+      "count": 1,
+      "classification": "metadata-only",
+      "reason": "Cost admission only: decides whether a method call counts as a call on a held loop's main path. A wrong hint changes whether holding pays; the held slots are refreshed after every emitted call that may run code, whatever this answers."
+    },
+    {
+      "path": "crates/perry-codegen/src/expr/ta_hold.rs",
+      "function": "generic_receiver",
+      "access": "local_type_hint",
+      "count": 1,
+      "classification": "metadata-only",
+      "reason": "Cost admission only: decides whether an element access counts as a generic [[Get]]/[[Set]] helper call on a held loop's main path. The held slots are refreshed after every emitted call that may run code, whatever this answers."
+    },
+    {
+      "path": "crates/perry-codegen/src/expr/u8_arith.rs",
+      "function": "carrier_id_free",
+      "access": "local_type_hint",
+      "count": 1,
+      "classification": "metadata-only",
+      "reason": "Reads only whether the id has an entry, to pick an id no binding of the function uses; the type itself is not consulted."
     },
     {
       "path": "crates/perry-codegen/src/lower_call/atomics_inline.rs",

@@ -31,6 +31,15 @@ pub fn scan_tool_roots_mut(visitor: &mut crate::gc::RuntimeRootVisitor<'_>) {
     }
 }
 
+/// Thread-exit hook: the class value of a tool registered by an exiting thread
+/// lies in that thread's arena, which is about to be freed.
+fn release_tools_in_freed_ranges(freed: &crate::arena::thread_exit::FreedRanges) {
+    TOOLS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|tool| !freed.holds_value(tool.class));
+}
+
 fn text(value: f64) -> String {
     crate::object::property_ops::common::value_display_string(value)
 }
@@ -57,6 +66,10 @@ pub extern "C" fn js_perry_tool_register(
     is_static: f64,
     mcp: f64,
 ) -> f64 {
+    static RELEASE_AT_THREAD_EXIT: std::sync::Once = std::sync::Once::new();
+    RELEASE_AT_THREAD_EXIT.call_once(|| {
+        crate::arena::thread_exit::register_thread_exit_range_hook(release_tools_in_freed_ranges);
+    });
     let params = text(params);
     let tool = Tool {
         id: text(id),

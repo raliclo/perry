@@ -3428,10 +3428,11 @@ fn js_map_foreach_impl(
             let _ = crate::closure::native_call_value_this(cb, this_v, args.as_ptr(), args.len());
         }
     }
-    let map = map_handle.get_raw_const_ptr::<MapHeader>();
-    if map_foreach_leave(map) {
-        unsafe { compact_if_holey(map as *mut MapHeader) };
-    }
+    map_handle.with_mut_ptr(|map: *mut MapHeader| {
+        if map_foreach_leave(map) {
+            unsafe { compact_if_holey(map) };
+        }
+    });
 }
 
 #[cfg(test)]

@@ -416,8 +416,9 @@ pub extern "C" fn js_object_literal_store_accessor(
         let obj_handle = scope.root_raw_mut_ptr(obj);
         let getter = scope.root_nanbox_f64(getter);
         let setter = scope.root_nanbox_f64(setter);
+        let this =
+            || obj_handle.with_mut_ptr(|o: *mut u8| crate::value::js_nanbox_pointer(o as i64));
         let existing = {
-            let obj = obj_handle.get_raw_mut_ptr::<ObjectHeader>();
             let (keys, live) = object_keys_and_live_slot_count(obj);
             let slot = super::key_attrs::key_storage_slot(keys.arr(), pos);
             super::accessor_pair::pair_of_value(
@@ -430,27 +431,22 @@ pub extern "C" fn js_object_literal_store_accessor(
         let get_bits = if getter.get_nanbox_u64() == undef {
             existing_get.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(
-                getter.get_nanbox_u64(),
-                crate::value::js_nanbox_pointer(obj_handle.get_raw_mut_ptr::<ObjectHeader>() as i64),
-            )
+            crate::closure::clone_closure_rebind_this(getter.get_nanbox_u64(), this())
         };
         let get_bits = scope.root_nanbox_u64(get_bits);
         let set_bits = if setter.get_nanbox_u64() == undef {
             existing_set.get_nanbox_u64()
         } else {
-            crate::closure::clone_closure_rebind_this(
-                setter.get_nanbox_u64(),
-                crate::value::js_nanbox_pointer(obj_handle.get_raw_mut_ptr::<ObjectHeader>() as i64),
-            )
+            crate::closure::clone_closure_rebind_this(setter.get_nanbox_u64(), this())
         };
         let set_bits = scope.root_nanbox_u64(set_bits);
-        let pair = super::accessor_pair::pair_new(super::accessor_pair::Accessor {
-            get: get_bits.get_nanbox_u64(),
-            set: set_bits.get_nanbox_u64(),
-            ..Default::default()
+        let (pair, obj) = obj_handle.across_mut::<ObjectHeader, _>(|| {
+            super::accessor_pair::pair_new(super::accessor_pair::Accessor {
+                get: get_bits.get_nanbox_u64(),
+                set: set_bits.get_nanbox_u64(),
+                ..Default::default()
+            })
         });
-        let obj = obj_handle.get_raw_mut_ptr::<ObjectHeader>();
         let (keys, _) = object_keys_and_live_slot_count(obj);
         let slot = super::key_attrs::key_storage_slot(keys.arr(), pos);
         let slot_addr =
