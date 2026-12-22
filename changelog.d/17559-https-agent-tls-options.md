@@ -1,0 +1,1 @@
+The TLS options an `https.Agent` was constructed with (`rejectUnauthorized`, `ca`, `checkServerIdentity`, `servername`, `pfx`) win over the ones of a request, as in Node. The request's won, so `rejectUnauthorized: false` on a request turned off verification that its Agent requires.

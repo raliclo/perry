@@ -755,35 +755,36 @@ unsafe fn live_pfx_entries(options: f64) -> Option<Vec<(Vec<u8>, String)>> {
     }
 }
 
-/// Merge Agent-constructor TLS defaults into request-local options. Fields
-/// explicitly present on the request win, matching Node's option layering.
-pub(crate) fn merge_defaults(defaults: &TlsOptions, request: &mut TlsOptions) {
-    if request.reject_unauthorized.is_none() {
-        request.reject_unauthorized = defaults.reject_unauthorized;
+/// Layer an Agent's constructor options over the request's, as Node's
+/// `Agent.prototype.createSocket` does: a field the Agent was given wins.
+pub(crate) fn merge_defaults(agent: &TlsOptions, request: &mut TlsOptions) {
+    if agent.reject_unauthorized.is_some() {
+        request.reject_unauthorized = agent.reject_unauthorized;
     }
-    if request.ca_pems.is_empty() {
-        request.ca_pems = defaults.ca_pems.clone();
+    if !agent.ca_pems.is_empty() {
+        request.ca_pems = agent.ca_pems.clone();
     }
-    if request.client_pfx.is_empty() {
-        request.client_pfx = defaults.client_pfx.clone();
-        request.peer_certificate_cn = defaults.peer_certificate_cn.clone();
+    if !agent.client_pfx.is_empty() {
+        request.client_pfx = agent.client_pfx.clone();
+        request.peer_certificate_cn = agent.peer_certificate_cn.clone();
     }
-    if request.check_server_identity_callback == 0 {
-        request.check_server_identity_callback = defaults.check_server_identity_callback;
-        request.check_server_identity_from_agent = defaults.check_server_identity_callback != 0;
+    if agent.check_server_identity_callback != 0 {
+        request.check_server_identity_callback = agent.check_server_identity_callback;
+        request.check_server_identity_from_agent = true;
     }
-    if request.servername.is_none() {
-        request.servername = defaults.servername.clone();
+    if agent.servername.is_some() {
+        request.servername = agent.servername.clone();
     }
-    for (field, value) in &defaults.session_identity {
-        if !request
+    for (field, value) in &agent.session_identity {
+        match request
             .session_identity
-            .iter()
-            .any(|(request_field, _)| request_field == field)
+            .iter_mut()
+            .find(|(request_field, _)| request_field == field)
         {
-            request
+            Some((_, request_value)) => request_value.clone_from(value),
+            None => request
                 .session_identity
-                .push((field.clone(), value.clone()));
+                .push((field.clone(), value.clone())),
         }
     }
 }
@@ -1110,6 +1111,41 @@ mod tests {
         t.servername = Some("agent1".to_string());
         assert!(t.needs_custom_client());
         assert!(!t.accept_invalid_certs());
+    }
+
+    #[test]
+    fn an_agent_option_wins_over_the_request() {
+        let agent = TlsOptions {
+            reject_unauthorized: Some(true),
+            ca_pems: vec![b"agent".to_vec()],
+            check_server_identity_callback: 1,
+            servername: Some("agent".to_string()),
+            session_identity: vec![("ciphers".to_string(), "agent".to_string())],
+            ..TlsOptions::default()
+        };
+        let request = TlsOptions {
+            reject_unauthorized: Some(false),
+            ca_pems: vec![b"request".to_vec()],
+            check_server_identity_callback: 2,
+            servername: Some("request".to_string()),
+            session_identity: vec![
+                ("ciphers".to_string(), "request".to_string()),
+                ("sigalgs".to_string(), "request".to_string()),
+            ],
+            ..TlsOptions::default()
+        };
+        let mut merged = request.clone();
+        merge_defaults(&agent, &mut merged);
+        let mut expected = agent.clone();
+        expected.check_server_identity_from_agent = true;
+        expected
+            .session_identity
+            .push(("sigalgs".to_string(), "request".to_string()));
+        assert_eq!(merged, expected);
+        // An Agent without TLS options leaves the request's alone.
+        let mut merged = request.clone();
+        merge_defaults(&TlsOptions::default(), &mut merged);
+        assert_eq!(merged, request);
     }
 
     #[test]
