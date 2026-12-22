@@ -1,0 +1,1 @@
+A module that imports itself as a namespace (`import * as self from "./self"`) and declares a class compiles again; it panicked with "more than one keys global names it". The namespace member now names the module's own class instead of a second stub of it.
