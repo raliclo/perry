@@ -73,11 +73,9 @@ pub(super) fn try_lower_private_method_call(
     let static_id =
         crate::codegen::static_private_class::class_static_private_final(ctx, class_name)
             .map(|(id, _)| id);
-    let family = crate::expr::private_family::element(
-        ctx,
-        class_id,
-        &perry_hir::private_names::private_brand_key(class_id),
-    );
+    let brand = perry_hir::private_names::private_brand_key(class_id);
+    let family = crate::expr::private_family::element(ctx, class_id, &brand)
+        .map(|element| element.on_receiver(ctx, receiver, &brand));
     // #11791: inside the proven-`this` clone of the declaring class, `this` is
     // exactly that class (the clone's call-site guard matched its class id
     // and a shape it accepts), so `this.#m()` calls `#m`'s own clone when one

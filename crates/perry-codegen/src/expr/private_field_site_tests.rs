@@ -148,7 +148,7 @@ fn a_family_method_guard_tests_the_brand_slot() {
     assert!(test.contains(crate::nanbox::TAG_HOLE_I64), "{test}");
     let last = test.lines().last().unwrap();
     assert!(
-        last.contains("label %pfamily.join.") && last.contains("label %pfamily.miss."),
+        last.starts_with("  br i1 ") && last.contains(", label %pfamily.hit."),
         "{test}"
     );
     assert!(body.contains("call double @js_private_method_guard("));

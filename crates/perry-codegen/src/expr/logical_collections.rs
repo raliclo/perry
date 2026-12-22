@@ -1042,6 +1042,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                         perry_hir::private_names::private_brand_key(class_id)
                     };
                     super::private_family::element(ctx, class_id, &spelling)
+                        .map(|element| element.on_receiver(ctx, object, &spelling))
                 })
                 .flatten();
             let check = |ctx: &mut FnCtx<'_>| {

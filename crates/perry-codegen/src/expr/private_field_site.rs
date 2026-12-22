@@ -136,6 +136,7 @@ pub(crate) fn private_field_site<'e>(
         None
     } else {
         super::private_family::element(ctx, class_id, property)
+            .map(|element| element.on_receiver(ctx, receiver, property))
     };
     let static_final = if is_static || family.is_some() {
         None
@@ -179,12 +180,24 @@ fn emit_site_probe(
     site: &str,
     access: &PrivateFieldSite<'_>,
 ) -> Probe {
-    let shape_idx = ctx.new_block("pfield.shape");
     let miss_idx = ctx.new_cold_block("pfield.miss");
-    let shape_l = ctx.block_label(shape_idx);
     let miss_l = ctx.block_label(miss_idx);
     let blk = ctx.block();
     let bits = blk.bitcast_double_to_i64(obj);
+    if let Some(family) = access.family.as_ref().filter(|el| el.proven) {
+        let payload = blk.and(I64, &bits, POINTER_MASK_I64);
+        let hit_idx = ctx.new_block("pfield.hit_family");
+        let hit_l = ctx.block_label(hit_idx);
+        ctx.block().br(&hit_l);
+        return Probe {
+            payload,
+            hits: vec![(hit_idx, SiteHit::Family(family.clone()))],
+            miss_idx,
+        };
+    }
+    let shape_idx = ctx.new_block("pfield.shape");
+    let shape_l = ctx.block_label(shape_idx);
+    let blk = ctx.block();
     let biased = blk.sub(I64, &bits, POINTER_BAND_BIAS);
     let in_range = blk.icmp_ult(I64, &biased, POINTER_BAND_SPAN);
     // The family arm needs no evaluation test (`private_family::emit_branch`):

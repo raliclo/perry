@@ -69,7 +69,8 @@ pub(crate) fn site<'e>(
         kind: *kind,
         receiver_is_brand_owner: *receiver_is_brand_owner,
         body: body.clone(),
-        family: super::private_family::element(ctx, *class_id, &brand)?,
+        family: super::private_family::element(ctx, *class_id, &brand)?
+            .on_receiver(ctx, receiver, &brand),
     })
 }
 

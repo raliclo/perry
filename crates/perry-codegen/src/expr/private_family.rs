@@ -11,6 +11,8 @@
 //! parent constructor returned) takes the runtime path, the only source of a
 //! verdict or a throw.
 
+use perry_hir::Expr;
+
 use crate::layout_families::FamilyKey;
 use crate::types::{DOUBLE, I1, I32, I64, I8};
 
@@ -34,6 +36,10 @@ enum Word {
 pub(crate) struct FamilyElement {
     pub(super) slot: u32,
     words: Vec<Word>,
+    /// The program facts prove the receiver an instance of family classes
+    /// that all hold the element at `slot` ([`FamilyElement::on_receiver`]):
+    /// no test of the receiver or its word.
+    pub(super) proven: bool,
 }
 
 /// The private element stored under `spelling` of the class whose runtime id
@@ -76,7 +82,11 @@ pub(crate) fn element(ctx: &FnCtx<'_>, class_id: u32, spelling: &str) -> Option<
         );
         for (variant, keys) in layouts {
             if words.len() == MAX_WORDS {
-                return Some(FamilyElement { slot, words });
+                return Some(FamilyElement {
+                    slot,
+                    words,
+                    proven: false,
+                });
             }
             if at(keys) != Some(slot) {
                 continue;
@@ -90,7 +100,34 @@ pub(crate) fn element(ctx: &FnCtx<'_>, class_id: u32, spelling: &str) -> Option<
             );
         }
     }
-    Some(FamilyElement { slot, words })
+    Some(FamilyElement {
+        slot,
+        words,
+        proven: false,
+    })
+}
+
+impl FamilyElement {
+    /// This element at a site whose receiver expression is `receiver`: proven
+    /// when every class the facts give the receiver is a family that keeps
+    /// the element at this slot. Such an object keeps every layout key at its
+    /// slot for life, so only the hole test is left, as for a public field
+    /// (`wpfacts_access::prove`). The facts do not say that the element is
+    /// present, and check mode, which witnesses each fact at its use, keeps
+    /// the word test.
+    pub(crate) fn on_receiver(mut self, ctx: &FnCtx<'_>, receiver: &Expr, spelling: &str) -> Self {
+        self.proven = !crate::verify_facts::enabled()
+            && super::wpfacts_access::proven_receiver_classes(ctx, receiver).is_some_and(
+                |(classes, nullable)| {
+                    !nullable
+                        && classes.iter().all(|&cid| {
+                            super::wpfacts_access::family_private_slot(ctx, cid, spelling)
+                                == Some(self.slot)
+                        })
+                },
+            );
+        self
+    }
 }
 
 /// `i1`: the receiver's layout word `word` (an `i32`) is one of `el`'s.
@@ -157,12 +194,17 @@ pub(crate) fn emit_branch(
     hit_l: &str,
     miss_l: &str,
 ) {
+    let bits = ctx.block().bitcast_double_to_i64(obj);
+    let recv = super::receiver_range::emit_fused_receiver_test(ctx.block(), &bits);
+    if el.proven {
+        let present = emit_present(ctx, el, &recv.biased);
+        ctx.block().cond_br(&present, hit_l, miss_l);
+        return;
+    }
     let word_idx = ctx.new_block("pfamily.word");
     let slot_idx = ctx.new_block("pfamily.slot");
     let word_l = ctx.block_label(word_idx);
     let slot_l = ctx.block_label(slot_idx);
-    let bits = ctx.block().bitcast_double_to_i64(obj);
-    let recv = super::receiver_range::emit_fused_receiver_test(ctx.block(), &bits);
     ctx.block()
         .cond_br(&recv.is_object_pointer, &word_l, miss_l);
 

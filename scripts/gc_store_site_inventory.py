@@ -1680,6 +1680,12 @@ def run_self_tests() -> int:
                 "    emit_static_store_ic_bookkeeping(ctx, a, b, c, d, \"l2i\");\n"
                 "}\n"
             ),
+            "crates/perry-codegen/src/expr/private_family.rs": (
+                "// GC_STORE_AUDIT(BARRIERED): planted claim\n"
+                "fn emit_claim(ctx: &mut FnCtx) {\n"
+                "    emit_static_store_ic_bookkeeping(ctx, a, b, c, d, \"pclaim\");\n"
+                "}\n"
+            ),
             # Step 4b's bare pointer store (one marker, the same put.pic
             # bookkeeping), so V-P1 tracks the real binding table.
             "crates/perry-codegen/src/stmt/region_loop/bare.rs": (
@@ -1703,6 +1709,7 @@ def run_self_tests() -> int:
                 + "    (\"append\", StemKind::ValueAndGenerationTested),\n"
                 + "    (\"l2s\", StemKind::PointerTestedStore),\n"
                 + "    (\"l2i\", StemKind::PointerTestedStore),\n"
+                + "    (\"pclaim\", StemKind::PointerTestedStore),\n"
                 + "];\n"
             ),
             STEM_TEST_MOD_HOST: "#[cfg(test)]\nmod barrier_stem_census_tests;\n",
@@ -1860,10 +1867,11 @@ def run_self_tests() -> int:
         '    emit_write_barrier_slot_generation_tested(ctx, a, b, c, d, "apush");\n'
         "}\n"
     )
-    # Remove the extra private-frame witness too, keeping this fixture below
+    # Remove the single-marker witnesses too, keeping this fixture below
     # the existing floor rather than weakening scanner-rot detection.
     del t["crates/perry-codegen/src/expr/private_resume_frame.rs"]
     del t["crates/perry-codegen/src/expr/literals_vars.rs"]
+    del t["crates/perry-codegen/src/expr/private_family.rs"]
     expect_verify("V-P13 census below floor", t, None, "scanner rot")
 
     t = dict(base)
