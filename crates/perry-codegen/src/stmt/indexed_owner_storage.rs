@@ -182,7 +182,16 @@ pub(super) fn admit_cell(
         .flatten();
     let access = match &proof {
         Some(proof) => crate::expr::byte_cell::proven_access(ctx, proof, boxed, slow),
-        None => crate::expr::byte_cell::resolve(ctx, boxed, &[brand], Owners::MaybeShared, slow),
+        None => {
+            // #10515: a Node `Buffer` is a Uint8Array owner with another
+            // prototype, and an integer index never reaches the prototype.
+            let brands: &[u8] = if brand == crate::runtime_abi::GC_TYPE_BUFFER_UINT8ARRAY {
+                &[brand, crate::runtime_abi::GC_TYPE_BUFFER]
+            } else {
+                &[brand]
+            };
+            crate::expr::byte_cell::resolve(ctx, boxed, brands, Owners::MaybeShared, slow)
+        }
     };
     let disallowed = ctx.block().and(
         I64,
