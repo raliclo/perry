@@ -299,6 +299,19 @@ def assemble(src: str, meta: Meta, harness: Path, preamble_text: str) -> str:
     return "\n".join(parts)
 
 
+def staged_name(rel: str, src: str, is_module: bool, fixtures: list[Path]) -> str:
+    """The staged file name. A module case that imports itself, or whose
+    fixtures import it back (`import "./main.js"`), keeps its own name so the
+    cycle reaches the entry module; every other case is `case.mjs`/`case.js`."""
+    if not is_module:
+        return "case.js"
+    own = Path(rel).name
+    if f"./{own}" in src or any(f"./{own}" in f.read_text(errors="replace")
+                                for f in fixtures if f.is_file()):
+        return own
+    return "case.mjs"
+
+
 # --- discovery ------------------------------------------------------------
 
 
@@ -516,11 +529,12 @@ def main() -> int:
             return (rel, cat, "skip", f"assemble: {e}", False, meta.self_validate)
         workdir = Path(tempfile.mkdtemp(dir=stage))
         is_module = "module" in meta.flags
-        staged = workdir / ("case.mjs" if is_module else "case.js")
+        fixtures = list((root / "test" / rel).parent.glob("*_FIXTURE*"))
+        staged = workdir / staged_name(rel, src, is_module, fixtures)
         try:
             staged.write_text(program)
             # `import('./x_FIXTURE.js')` resolves next to the case.
-            for fixture in (root / "test" / rel).parent.glob("*_FIXTURE*"):
+            for fixture in fixtures:
                 shutil.copy(fixture, workdir / fixture.name)
             if meta.self_validate:
                 # Oracle (Node) can't run this feature — judge Perry alone on
