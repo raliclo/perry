@@ -77,8 +77,11 @@ fn a_tick_error_ends_the_checkpoint_until_the_check_phase() {
             crate::builtins::js_queue_microtask(job(4, false));
             js_promise_run_microtasks_event_loop();
             js_promise_run_microtasks_event_loop();
+            // The loop must not park before the check phase that ends it.
+            assert_eq!(crate::timer::js_immediate_has_pending(), 1);
             LOG.with(|log| log.borrow_mut().push(100));
             crate::timer::js_event_loop_check_phase();
+            assert_eq!(crate::timer::js_immediate_has_pending(), 0);
         });
         assert_eq!(log, [1, -2, 100, 3, 4]);
     });

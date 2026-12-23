@@ -8,6 +8,15 @@ use super::*;
 struct MicrotaskRunDepths {
     pump: u32,
     jobs: u32,
+    held: bool,
+}
+
+impl MicrotaskRunDepths {
+    const IDLE: Self = Self {
+        pump: 0,
+        jobs: 0,
+        held: false,
+    };
 }
 
 /// The frame of a dispatched job while it runs: the words of its popped
@@ -68,8 +77,12 @@ crate::perry_thread_local! {
     /// it deliberately ends before rejection processing and timer phases, as
     /// work queued there needs to wake an immediately-following event-loop
     /// wait. Keep both counters in this already-audited TLS holder.
+    /// `held`: a nextTick callback threw, which ended its checkpoint. The jobs
+    /// left wait for the checkpoint after the next callback, or for the end of
+    /// the check phase: Node leaves `processTicksAndRejections` and queues an
+    /// immediate to come back to it.
     static MICROTASK_RUN_DEPTH: std::cell::Cell<MicrotaskRunDepths> = const {
-        std::cell::Cell::new(MicrotaskRunDepths { pump: 0, jobs: 0 })
+        std::cell::Cell::new(MicrotaskRunDepths::IDLE)
     };
 
     /// One-shot: the entry module is ESM and its evaluation checkpoint has
@@ -78,12 +91,6 @@ crate::perry_thread_local! {
     /// (Node runs ESM evaluation as a job inside a microtask checkpoint, so
     /// ticks queued at top level wait for the checkpoint to finish; #788).
     static ESM_EVAL_CHECKPOINT_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-
-    /// A nextTick callback threw, which ended its checkpoint. The jobs left
-    /// wait for the checkpoint after the next callback, or for the end of the
-    /// check phase: Node leaves `processTicksAndRejections` and queues an
-    /// immediate to come back to it.
-    static CHECKPOINT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 
     /// Saved `ASYNC_BOX_EXECUTION_REFS` and `RUNNING_JOBS` depths for nested
     /// microtask runners.
@@ -497,9 +504,22 @@ pub fn run_poll_callback_checkpoint() {
     }
 }
 
+/// Whether a thrown nextTick callback held its checkpoint.
+pub(crate) fn checkpoint_held() -> bool {
+    MICROTASK_RUN_DEPTH.with(|depth| depth.get().held)
+}
+
+fn hold_checkpoint(held: bool) {
+    MICROTASK_RUN_DEPTH.with(|depth| {
+        let current = depth.get();
+        depth.set(MicrotaskRunDepths { held, ..current });
+    });
+}
+
 /// The end of the check phase: the checkpoint a thrown nextTick callback held.
 pub(crate) fn run_held_checkpoint() {
-    if CHECKPOINT_HELD.with(|held| held.replace(false)) {
+    if checkpoint_held() {
+        hold_checkpoint(false);
         run_poll_callback_checkpoint();
     }
 }
@@ -641,14 +661,19 @@ fn run_microtasks(mode: MicrotaskDrainMode) -> i32 {
         // async execution-reference stack is needed. The GC/box boundary is
         // still required: synchronous allocation can leave collection work
         // pending even though every callback queue is empty.
-        MICROTASK_RUN_DEPTH.with(|depth| depth.set(MicrotaskRunDepths { pump: 1, jobs: 0 }));
+        MICROTASK_RUN_DEPTH.with(|depth| {
+            depth.set(MicrotaskRunDepths {
+                pump: 1,
+                ..MicrotaskRunDepths::IDLE
+            })
+        });
         // The ordinary callback-timer phase stamps this even with no timers.
         // Keep nodeTiming.loopStart/eventLoopUtilization observable on beforeExit.
         if matches!(mode, MicrotaskDrainMode::EventLoop) {
             crate::perf_hook_slots::note_event_loop_start();
         }
         finish_gc_boundary();
-        MICROTASK_RUN_DEPTH.with(|depth| depth.set(MicrotaskRunDepths { pump: 0, jobs: 0 }));
+        MICROTASK_RUN_DEPTH.with(|depth| depth.set(MicrotaskRunDepths::IDLE));
         bump(&MT_EMPTY_DRAIN_COUNT);
         return 0;
     }
@@ -911,7 +936,7 @@ fn pump_protected(mode: MicrotaskDrainMode, reentrant: bool, landed: bool, ran: 
                                 | MicrotaskDrainMode::MicrotasksOnly
                                 | MicrotaskDrainMode::PollCallback
                         );
-                    CHECKPOINT_HELD.with(|held| held.set(ends_checkpoint));
+                    hold_checkpoint(ends_checkpoint);
                     crate::node_submodules::diagnostics::report_job_uncaught(
                         crate::node_submodules::diagnostics::UncaughtError::Caught(exc),
                     );
@@ -924,12 +949,11 @@ fn pump_protected(mode: MicrotaskDrainMode, reentrant: bool, landed: bool, ran: 
     // Only the event loop's own checkpoint waits for the callback that releases
     // a held one; every other checkpoint follows a callback or has no event
     // loop to wait for.
-    let held = CHECKPOINT_HELD.with(|held| {
-        if !landed && !matches!(mode, MicrotaskDrainMode::EventLoop) {
-            held.set(false);
-        }
-        held.get()
-    });
+    let mut held = checkpoint_held();
+    if held && !landed && !matches!(mode, MicrotaskDrainMode::EventLoop) {
+        hold_checkpoint(false);
+        held = false;
+    }
 
     // Cached profile flag — set once by mt_profile_register() above.
     // Reading the env var directly here was ~30 ns per microtask drain;

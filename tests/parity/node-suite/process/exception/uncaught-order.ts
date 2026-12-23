@@ -2,6 +2,7 @@
 // listener is reported, relative to the work queued beside it. Each role runs
 // in a child process of its own.
 import { spawnSync } from "node:child_process";
+import { createServer } from "node:net";
 
 const marker = "__uncaught_order_child__";
 const at = process.argv.indexOf(marker);
@@ -64,6 +65,18 @@ const roles: Record<string, () => void> = {
     Promise.reject(new Error("rejected"));
     queueMicrotask(fail("m1"));
     queueMicrotask(() => log("m2"));
+  },
+  "tick and a rejection, server listening": () => {
+    process.on("uncaughtException", (e: any) => log("listener", e.message));
+    const server = createServer().listen(0, () => {
+      const start = Date.now();
+      process.on("unhandledRejection", (e: any) => {
+        log("rejection", e.message, Date.now() - start < 500);
+        server.close();
+      });
+      Promise.reject(new Error("rejected"));
+      process.nextTick(fail("t1"));
+    });
   },
   "exit listener": () => {
     process.on("uncaughtException", (e: any) => log("listener", e.message));
