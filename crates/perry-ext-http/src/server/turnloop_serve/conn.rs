@@ -71,6 +71,9 @@ struct Building {
     /// `Connection: upgrade` naming `websocket`, with a `Sec-WebSocket-Key`.
     /// An attached `WebSocketServer` answers these itself.
     websocket: bool,
+    /// `Bun.serve`: its handler takes a complete body of at most this many
+    /// bytes. `None` hands the request over while its body still arrives.
+    body_limit: Option<usize>,
 }
 
 /// The request currently being answered.
@@ -574,6 +577,8 @@ enum Step {
     Upgrade(Building),
     /// A WebSocket upgrade an attached `WebSocketServer` will answer.
     WebSocket(Building),
+    /// The body is larger than `Bun.serve`'s `maxRequestBodySize`.
+    TooLarge,
     Failed(turnloop_http::Error),
 }
 
@@ -639,6 +644,16 @@ fn decode_step(c: &mut Conn) -> Step {
                     &c.input[..consumed],
                 );
                 let mut building = building_from(head);
+                building.body_limit = body_limit(c.server);
+                let length = last_header(&building.raw_headers, "content-length")
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                if building
+                    .body_limit
+                    .zip(length)
+                    .is_some_and(|(limit, length)| length > limit as u64)
+                {
+                    return Step::TooLarge;
+                }
                 // A client that sent `Expect: 100-continue` withholds the
                 // body until it sees `100 Continue`, and this decoder only
                 // dispatches a request at its END — so waiting for the
@@ -663,6 +678,13 @@ fn decode_step(c: &mut Conn) -> Step {
                     feed.bytes.extend_from_slice(chunk);
                 } else if let Some(b) = c.building.as_mut() {
                     b.body.extend_from_slice(chunk);
+                    if let Some(limit) = b.body_limit {
+                        if b.body.len() > limit {
+                            return Step::TooLarge;
+                        }
+                        // An upload that still moves does not time out.
+                        c.clock = Clock::Receiving(Instant::now());
+                    }
                 }
             }
             Some(http1::Event::Trailers(_)) => outcome = Step::Again,
@@ -744,10 +766,22 @@ fn decode_step(c: &mut Conn) -> Step {
 }
 
 /// Whether `building` is handed to its handler before its body is complete.
+/// `Bun.serve` builds a finished `Request`, so it waits for the end too.
 /// An upgrade or CONNECT waits for its end: what follows it is not a body,
 /// and its routing is decided there.
 fn streams(building: &Building) -> bool {
-    !building.upgrade && !building.websocket && building.method != "CONNECT"
+    !building.upgrade
+        && !building.websocket
+        && building.method != "CONNECT"
+        && building.body_limit.is_none()
+}
+
+/// `Bun.serve`'s `maxRequestBodySize`; `None` for a `node:http` server.
+fn body_limit(server: ServerOwner) -> Option<usize> {
+    match server {
+        ServerOwner::Http(_) => None,
+        ServerOwner::Legacy(id) => with_base_server(id, |s| s.bun_body_limit).flatten(),
+    }
 }
 
 /// Dispatch the request being built before its body is complete. The body
@@ -873,6 +907,14 @@ fn decode_after(id: &RootedSocket, mut initial: Option<Turn>) {
                 on_websocket(id, building);
                 return;
             }
+            Step::TooLarge => {
+                write_raw(
+                    id,
+                    b"HTTP/1.1 413 Request Entity Too Large\r\nConnection: close\r\n\r\n",
+                );
+                finish_and_close(id);
+                return;
+            }
             Step::Failed(error) => {
                 bad_request(id, error);
                 return;
@@ -948,6 +990,7 @@ fn building_from(head: http1::Head) -> Building {
         connection,
         upgrade,
         websocket: upgrade && websocket_upgrade,
+        body_limit: None,
     }
 }
 
