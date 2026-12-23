@@ -317,9 +317,7 @@ pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err:
     );
     let e = err.get_nanbox_f64();
     if e.to_bits() != TAG_UNDEFINED && e.to_bits() != TAG_NULL {
-        if is_callable_value(callback.get_nanbox_f64()) {
-            call_write_callback(callback.get_nanbox_f64(), e);
-        }
+        fail_writes(s.get_nanbox_f64(), callback.get_nanbox_f64(), e);
         destroy_stream(s.get_nanbox_f64(), err.get_nanbox_f64());
         return;
     }
@@ -334,6 +332,47 @@ pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err:
     } else {
         after_write(s.get_nanbox_f64(), callback.get_nanbox_f64());
     }
+}
+
+/// node's `onwriteError` before its `errorOrDestroy`: the callback of the
+/// failed write, of each write that waits behind it, and of `end()` get the
+/// error. The stream counts as writing meanwhile, so a write that a callback
+/// makes waits, and fails, like the others.
+fn fail_writes(stream: f64, callback: f64, err: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_nanbox_f64(stream);
+    let err = scope.root_nanbox_f64(err);
+    let callback = scope.root_nanbox_f64(callback);
+    set_hidden_value(s.get_nanbox_f64(), hidden_error_key(), err.get_nanbox_f64());
+    set_flag(s.get_nanbox_f64(), WRITABLE_WRITING_KEY, true);
+    if is_callable_value(callback.get_nanbox_f64()) {
+        call_write_callback(callback.get_nanbox_f64(), err.get_nanbox_f64());
+    }
+    while buffered_record_count(s.get_nanbox_f64()) > 0 {
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let records = scope.root_nanbox_f64(
+            buffered_writable_writes(s.get_nanbox_f64()).expect("a buffer with records"),
+        );
+        set_hidden_value(
+            s.get_nanbox_f64(),
+            hidden_writable_buffered_key(),
+            box_pointer(crate::array::js_array_alloc(0) as *const u8),
+        );
+        let raw =
+            || raw_ptr_from_value(records.get_nanbox_f64()) as *const crate::array::ArrayHeader;
+        for i in (0..crate::array::js_array_length(raw())).step_by(4) {
+            let len = crate::array::js_array_get_f64(raw(), i + 2);
+            subtract_writable_length(s.get_nanbox_f64(), len);
+            let callback = crate::array::js_array_get_f64(raw(), i + 3);
+            if is_callable_value(callback) {
+                call_write_callback(callback, err.get_nanbox_f64());
+            }
+        }
+    }
+    if let Some(end) = take_pending_writable_finish_callback(s.get_nanbox_f64()) {
+        call_write_callback(end, err.get_nanbox_f64());
+    }
+    set_flag(s.get_nanbox_f64(), WRITABLE_WRITING_KEY, false);
 }
 
 extern "C" fn ns_after_write_tick(

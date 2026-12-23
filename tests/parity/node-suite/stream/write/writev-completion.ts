@@ -2,6 +2,10 @@ import { Duplex, Writable } from "node:stream";
 // `_writev` is one write in flight: its callback completes every write of the
 // batch, with its error, and nothing is written or finished before that.
 const settle = () => new Promise((r) => setTimeout(r, 15));
+const until = async (done: () => boolean) => {
+  while (!done()) await new Promise((r) => setTimeout(r, 1));
+  await settle();
+};
 type Done = (cb: (e?: Error | null) => void) => void;
 const shown = (c: any): string => typeof c.chunk === "string" || Buffer.isBuffer(c.chunk) ? String(c.chunk) : JSON.stringify(c.chunk);
 const encoded = (c: any): string => shown(c) + "/" + c.encoding;
@@ -53,17 +57,43 @@ async function main(): Promise<void> {
           s.end(() => log.push("end callback"));
         }
       }, 1);
-      await settle();
+      if (outcome === "no completion") await until(() => log.some((line) => line.startsWith("length")));
+      else await until(() => log.includes(outcome.endsWith("failure") ? "close" : "end callback"));
       console.log(outcome, "|", kind, "|", s.destroyed, s.writableFinished, "|", log.join(", "));
     }
   }
   // Without callbacks a failure is still an 'error'.
   const quiet = new Writable({ writev(_c, cb) { setTimeout(() => cb(new Error("quiet")), 1); } });
-  quiet.on("error", (e) => console.log("error", e.message));
+  const quietError = new Promise<void>((r) => quiet.on("error", (e) => { console.log("error", e.message); r(); }));
   quiet.cork();
   quiet.write("a");
   quiet.write("b");
   quiet.uncork();
-  await settle();
+  await quietError;
+  // What waits behind a write that fails, fails with it: later writes, a write
+  // its callback makes, and end().
+  for (const batched of [true, false]) {
+    for (const action of ["write", "end", "write and end", "write in the callback"]) {
+      const log: string[] = [];
+      let fail: any;
+      const s: any = new Writable({
+        write(c, _e, cb) { log.push("_write " + c); fail = cb; },
+        ...(batched ? { writev(cs: any[], cb: any) { log.push("_writev " + cs.length); fail = cb; } } : {}),
+      });
+      for (const event of ["error", "finish", "close"]) s.on(event, (e: any) => log.push(event + (e ? " " + e.message : "")));
+      const write = (c: string) => s.write(c, (e: any) => log.push("callback " + c + " " + (e?.message ?? "ok")));
+      if (batched) s.cork();
+      s.write("a", (e: any) => {
+        log.push("callback a " + (e?.message ?? "ok"));
+        if (action === "write in the callback") log.push("returned " + write("late") + " " + s.destroyed + " " + s.errored?.message);
+      });
+      if (batched) { write("b"); s.uncork(); }
+      if (action.startsWith("write and") || action === "write") { write("c"); write("d"); }
+      if (action.endsWith("end")) s.end((e: any) => log.push("end callback " + (e?.message ?? "ok")));
+      setTimeout(() => fail(new Error("disk full")), 1);
+      await until(() => log.includes("close"));
+      console.log(batched ? "batch |" : "single |", action, "|", s.destroyed, s.writableLength, "|", log.join(", "));
+    }
+  }
 }
 main();
