@@ -702,6 +702,13 @@ pub(super) fn captured_stream(closure: *const ClosureHeader, index: u32) -> usiz
     ))
 }
 
+/// `PERRY_JSON_PATH=1` prints the first stream operations. Every read and
+/// enqueue asks, so the environment is read once.
+fn trace_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("PERRY_JSON_PATH").as_deref() == Ok("1"))
+}
+
 unsafe fn stream_object_field(object: f64, name: &[u8]) -> f64 {
     let value = JSValue::from_bits(object.to_bits());
     if !value.is_pointer() {

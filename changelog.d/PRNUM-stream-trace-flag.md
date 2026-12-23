@@ -1,0 +1,1 @@
+- Web streams read the `PERRY_JSON_PATH` debug variable once, not on every read and `enqueue()`.
