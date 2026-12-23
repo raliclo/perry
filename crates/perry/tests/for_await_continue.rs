@@ -150,7 +150,7 @@ const src: any = { [Symbol.asyncIterator]() { return mk(); } };
     assert_eq!(stdout, "[\"a\",\"b\"]\n");
 }
 
-/// `continue` over a Web ReadableStream (the getReader()/read() driver).
+/// `continue` over a Web ReadableStream.
 #[test]
 fn continue_in_for_await_over_readable_stream() {
     let dir = tempfile::tempdir().expect("tempdir");
