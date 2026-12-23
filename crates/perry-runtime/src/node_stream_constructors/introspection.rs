@@ -35,7 +35,8 @@ pub extern "C" fn js_node_stream_is_disturbed(stream: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_node_stream_is_errored(stream: f64) -> f64 {
-    if errored_value(stream).is_some() {
+    // node asks `errorEmitted` first: false until the 'error' event ran.
+    if readable_hidden_error(stream).is_some() {
         f64::from_bits(TAG_TRUE)
     } else {
         f64::from_bits(TAG_FALSE)

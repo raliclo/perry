@@ -2024,5 +2024,6 @@ pub(super) use tables::{emitter_methods, readable_methods, writable_methods};
 mod finish;
 pub(super) use finish::{
     schedule_pending_writable_finish_if_ready, schedule_writable_finish,
-    schedule_writable_finish_then_transform_end, set_pending_writable_finish_callback, take_pending_writable_finish_callback,
+    schedule_writable_finish_then_transform_end, set_pending_writable_finish_callback,
+    take_pending_writable_finish_callback,
 };

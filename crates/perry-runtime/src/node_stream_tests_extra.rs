@@ -1362,10 +1362,15 @@ fn stream_destroy_with_error_marks_errored_state() {
     };
 
     assert_eq!(ret.to_bits(), stream.get_nanbox_f64().to_bits());
-    // node's `destroy(err)` sets `errored` before it returns.
+    // node's `destroy(err)` sets `errored` before it returns; `isErrored` waits
+    // for the 'error' event.
+    assert_eq!(
+        js_node_stream_method_errored(handle()).to_bits(),
+        err.get_nanbox_f64().to_bits()
+    );
     assert_eq!(
         js_node_stream_is_errored(stream.get_nanbox_f64()).to_bits(),
-        TAG_TRUE
+        TAG_FALSE
     );
     let _ = crate::promise::js_promise_run_microtasks();
     assert_eq!(

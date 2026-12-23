@@ -261,8 +261,8 @@ fn error_buffer(stream: f64) {
     let s = scope.root_nanbox_f64(stream);
     let fail = |callback: f64, method: &str| {
         let callback = scope.root_nanbox_f64(callback);
-        let err = errored_value(s.get_nanbox_f64())
-            .unwrap_or_else(|| writable_destroyed_error(method));
+        let err =
+            errored_value(s.get_nanbox_f64()).unwrap_or_else(|| writable_destroyed_error(method));
         call_write_callback(callback.get_nanbox_f64(), err);
     };
     if buffered_record_count(s.get_nanbox_f64()) > 0 {
