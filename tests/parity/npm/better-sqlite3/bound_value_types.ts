@@ -17,9 +17,15 @@ const show = (label: string, value: any) => {
 const made = String.fromCharCode(111, 107);
 for (const text of ["", "x", "ab", "abcde", "abcdef", "台", "台北", made, "a longer text"])
   show(`string ${JSON.stringify(text)}`, text);
+show("lone surrogate", "a\ud800b");
+show("emoji", "\u{1f600}");
 show("null", null);
 show("undefined", undefined);
 show("fraction", 1.5);
+show("whole number", 5);
+show("negative zero", -0);
+show("NaN", NaN);
+show("Infinity", Infinity);
 show("bigint", 5n);
 show("smallest bigint", -9223372036854775808n);
 show("largest bigint", 9223372036854775807n);
@@ -34,6 +40,8 @@ try {
 }
 
 const unbindable: [string, any][] = [
+  ["true", true],
+  ["false", false],
   ["Date", new Date(0)],
   ["Map", new Map([["a", 1]])],
   ["RegExp", /x/],
@@ -53,6 +61,12 @@ for (const [label, value] of unbindable) {
   }
 }
 console.log(JSON.stringify(db.prepare("SELECT count(*) AS n FROM t WHERE id = 99").get()));
+
+try {
+  insert.run(98, new DataView(new ArrayBuffer(2)));
+} catch (error: any) {
+  console.log("DataView", error.name, error.message);
+}
 
 // The same values in WHERE, through each reading method.
 const byText = db.prepare("SELECT count(*) AS n FROM t WHERE v = ?");

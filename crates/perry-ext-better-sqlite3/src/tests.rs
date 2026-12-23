@@ -255,11 +255,13 @@ fn sqlite_preparation_run_dml_reuses_validation_and_preserves_results() {
     let db = make_in_memory_db();
     exec(db, "CREATE TABLE t (id INTEGER PRIMARY KEY, value INTEGER)");
     let counter = PrepareCounter::install_action(db, rusqlite::ffi::SQLITE_INSERT);
-    let insert = prepare(db, "INSERT INTO t(value) VALUES (?1)");
+    let insert = prepare(db, "INSERT INTO t(value) VALUES (?)");
     unsafe {
         assert_eq!(
             run_statement(insert, &[]),
-            Err(Failure::Type("Missing named parameters"))
+            Err(Failure::Range(
+                "Too few parameter values were provided".into()
+            ))
         );
         for n in 1..=3 {
             let result = js_sqlite_stmt_run(insert, params(n * 10));
@@ -336,7 +338,8 @@ fn sqlite_preparation_handles_keep_flags_and_reset_bindings_after_errors() {
     perry_ffi::initialize_runtime_fixture();
     let db = make_in_memory_db();
     let counter = PrepareCounter::install(db);
-    let sql = "SELECT ?1 AS value";
+    // A Number binds a REAL, which safe integers leave alone.
+    let sql = "SELECT CAST(? AS INTEGER) AS value";
     let record = prepare(db, sql);
     let raw = prepare(db, sql);
     unsafe {
@@ -345,8 +348,8 @@ fn sqlite_preparation_handles_keep_flags_and_reset_bindings_after_errors() {
         assert_eq!(field_number(get(record, params(11)), 0), 11.0);
         // A refused call leaves no binding behind: the next one binds its own.
         for first_only in [true, false] {
-            let missing = Failure::Type("Missing named parameters");
-            assert_eq!(query_owned_rows(record, &[], first_only), Err(missing));
+            let few = Failure::Range("Too few parameter values were provided".into());
+            assert_eq!(query_owned_rows(record, &[], first_only), Err(few));
         }
         assert_eq!(field_number(get(record, params(23)), 0), 23.0);
         let row = get(raw, params(31)).as_pointer::<ArrayHeader>();
@@ -542,93 +545,35 @@ fn sqlite_preparation_b1_preserves_unicode_aliases_comments_and_ascii_whitespace
     );
 }
 
-/// `typeof` and `quote` of the value each parameter binds.
-fn bound(value: JsValue) -> (String, String) {
-    let conn = Connection::open_in_memory().unwrap();
-    conn.query_row(
-        "SELECT typeof(v), quote(v) FROM (SELECT ? AS v)",
-        [parameter_value(value).unwrap()],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )
-    .unwrap()
-}
-
-#[test]
-fn a_string_binds_text_however_the_runtime_stores_it() {
-    perry_ffi::initialize_runtime_fixture();
-    // Up to five bytes after the tag 0x7FF9 and a length byte, low byte first.
-    let inline = |text: &str| {
-        let bytes = text.bytes().rev().fold(0, |all, b| all << 8 | u64::from(b));
-        let value = JsValue::from_bits(0x7FF9 << 48 | (text.len() as u64) << 40 | bytes);
-        assert!(value.is_short_string());
-        assert_eq!(value.to_owned_string().as_deref(), Some(text));
-        value
-    };
-    for text in ["", "x", "yes", "abcde", "\u{53f0}"] {
-        let expected = ("text".to_string(), format!("'{text}'"));
-        assert_eq!(bound(inline(text)), expected, "inline {text:?}");
-        let heap = JsValue::from_string_ptr(alloc_string(text).as_raw());
-        assert!(heap.is_string());
-        assert_eq!(bound(heap), expected, "heap {text:?}");
-    }
-}
-
-#[test]
-fn bigints_and_buffers_bind_their_value() {
-    perry_ffi::initialize_runtime_fixture();
-    for n in [
-        "0",
-        "5",
-        "-1",
-        "9223372036854775807",
-        "-9223372036854775808",
-    ] {
-        let value = bigint_value(alloc_bigint_from_str(n));
-        assert_eq!(
-            parameter_value(value),
-            Ok(SqliteValue::Integer(n.parse().unwrap()))
-        );
-    }
-    let bytes = perry_ffi::bytes::from_slice(perry_ffi::bytes::Brand::Buffer, b"ab");
-    assert_eq!(
-        parameter_value(bytes),
-        Ok(SqliteValue::Blob(b"ab".to_vec()))
-    );
-    assert_eq!(limbs_to_i64(&[1 << 63, 0]), None);
-    assert_eq!(limbs_to_i64(&[u64::MAX, 0]), None);
-    assert_eq!(limbs_to_i64(&[0, u64::MAX]), None);
-}
-
-#[test]
-fn a_value_without_a_sqlite_type_is_an_error() {
-    perry_ffi::initialize_runtime_fixture();
-    let array = JsValue::from_object_ptr(unsafe { js_array_alloc(0) });
-    let buffer = perry_ffi::bytes::from_slice(perry_ffi::bytes::Brand::ArrayBuffer, b"ab");
-    for value in [array, perry_ffi::alloc_object(), buffer] {
-        assert_eq!(parameter_value(value), Err(Failure::Type(NO_SQLITE_TYPE)));
-    }
-}
-
 #[test]
 fn a_failed_call_names_its_error() {
     let db = make_in_memory_db();
     let syntax = sqlite_failure("near \"selec\": syntax error", 1);
     assert_eq!(prepare_handle(db, Some("selec".into())), Err(syntax));
-    for sql in ["", "-- nothing"] {
-        let empty = Failure::Range("The supplied SQL string contains no statements".into());
-        assert_eq!(prepare_handle(db, Some(sql.into())), Err(empty));
-    }
-    let two = prepare(db, "SELECT ?, ?");
-    let one = [SqliteValue::Integer(1)];
-    let few = Failure::Range("Too few parameter values were provided".into());
-    assert_eq!(query_owned_rows(two, &one, true), Err(few));
-    let many = Failure::Range("Too many parameter values were provided".into());
-    assert_eq!(
-        query_owned_rows(two, &[one.clone(), one.clone(), one].concat(), true),
-        Err(many)
-    );
+    let write = prepare(db, "CREATE TABLE t (v)");
+    let no_data = Failure::Type("This statement does not return data. Use run() instead");
+    assert_eq!(query_owned_rows(write, &[], true), Err(no_data));
     assert_eq!(js_sqlite_close(db), 1);
     let closed = Failure::Type(DATABASE_NOT_OPEN);
-    assert_eq!(query_owned_rows(two, &[], true), Err(closed));
-    drop_handle(two);
+    assert_eq!(query_owned_rows(write, &[], true), Err(closed));
+    drop_handle(write);
+}
+
+#[test]
+fn opening_and_preparing_nothing_are_errors() {
+    assert_eq!(
+        open("no/such/directory/x.db"),
+        Err(Failure::Type(
+            "Cannot open database because the directory does not exist"
+        ))
+    );
+    let db = open("").expect("a temporary database");
+    for sql in ["", " ", "-- only", "/* c */", ";", " ; "] {
+        let none = Failure::Range("The supplied SQL string contains no statements".into());
+        assert_eq!(prepare_handle(db, Some(sql.into())), Err(none), "{sql:?}");
+    }
+    for sql in ["BEGIN", "COMMIT", "SELECT 1; -- c"] {
+        assert!(prepare_handle(db, Some(sql.into())).is_ok(), "{sql}");
+    }
+    assert_eq!(js_sqlite_close(db), 1);
 }

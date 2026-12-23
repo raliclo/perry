@@ -40,6 +40,7 @@ pub(crate) const API_MANIFEST_PART_1: &[ApiEntry] = &[
     method("better-sqlite3", "pragma", true, None),
     method("better-sqlite3", "iterate", true, None),
     method("better-sqlite3", "pluck", true, None),
+    method("better-sqlite3", "bind", true, None),
     method("better-sqlite3", "columns", true, None),
     method("better-sqlite3", "transaction", true, None),
     // `safeIntegers` joins them: the native table now lowers it, and this

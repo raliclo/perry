@@ -4045,8 +4045,11 @@ js_sqlite_pragma	ptr	i64,ptr,ptr
 js_sqlite_prepare	i64	i64,ptr
 js_sqlite_rollback	i32s	i64
 js_sqlite_stmt_all	ptr	i64,ptr
+js_sqlite_stmt_bind	i64	i64,ptr
 js_sqlite_stmt_columns	ptr	i64
 js_sqlite_stmt_get	f64	i64,ptr
+js_sqlite_stmt_iterate	f64	i64,ptr
+js_sqlite_stmt_pluck	i64	i64,f64
 js_sqlite_stmt_raw	i64	i64
 js_sqlite_stmt_run	ptr	i64,ptr
 js_sqlite_stmt_safe_integers	i64	i64,f64

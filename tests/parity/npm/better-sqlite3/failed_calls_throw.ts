@@ -33,6 +33,7 @@ attempt("prepare table", () => db.prepare("SELECT * FROM missing"));
 attempt("named", () => db.prepare("SELECT :id").get());
 attempt("prepare empty", () => db.prepare(""));
 attempt("prepare comment", () => db.prepare("-- nothing"));
+attempt("open in a missing directory", () => new Database("no/such/directory/x.db"));
 attempt("prepare two", () => db.prepare("SELECT 1; SELECT 2"));
 attempt("exec syntax", () => db.exec("selec"));
 attempt("exec constraint", () => db.exec("INSERT INTO t VALUES (1, 'x', 1)"));

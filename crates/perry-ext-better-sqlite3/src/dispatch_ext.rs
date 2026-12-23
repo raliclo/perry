@@ -6,8 +6,10 @@
 //! an object field, a Map value) reaches the runtime's handle-method dispatch,
 //! which asks each registered extension in turn. This one claims only ids that
 //! are live `SqliteDbHandle` / `SqliteStmtHandle` entries of THIS crate and
-//! only the methods the typed table supports, with the same argument
-//! conventions: `run`/`get`/`all` take their variadic parameters as one array.
+//! only the methods of `STMT_METHODS` and `DB_METHODS`: the typed table's, with
+//! the same argument conventions (`run`/`get`/`all` take their variadic
+//! parameters as one array), and those the table has no row for, whose typed
+//! calls arrive here too.
 //! Everything else is left unclaimed so a user object keeps its own methods.
 
 use std::sync::Once;
@@ -34,8 +36,18 @@ unsafe extern "C" {
 
 /// The methods the typed table and the method dispatch above serve. A read of
 /// one of these names yields the bound method rather than `undefined`.
-const STMT_METHODS: &[&str] = &["run", "get", "all", "raw", "columns", "safeIntegers"];
-const DB_METHODS: &[&str] = &["prepare", "exec", "close"];
+const STMT_METHODS: &[&str] = &[
+    "run",
+    "get",
+    "all",
+    "iterate",
+    "bind",
+    "pluck",
+    "raw",
+    "columns",
+    "safeIntegers",
+];
+const DB_METHODS: &[&str] = &["prepare", "exec", "close", "pragma", "transaction"];
 
 /// Idempotent; called from `js_sqlite_open`, so it runs before any method call
 /// on a Database can be made.
@@ -84,7 +96,6 @@ fn string_ptr(value: f64) -> *const StringHeader {
 /// Dispatch one method; `None` means "not claimed".
 unsafe fn call(handle: Handle, name: &str, args: &[f64]) -> Option<f64> {
     unsafe {
-        let undefined = JsValue::UNDEFINED;
         if perry_ffi::with_handle::<SqliteDbHandle, _, _>(handle, |_| ()).is_some() {
             return Some(match name {
                 "prepare" => {
@@ -97,8 +108,10 @@ unsafe fn call(handle: Handle, name: &str, args: &[f64]) -> Option<f64> {
                 }
                 "close" => {
                     crate::js_sqlite_close(handle);
-                    bits(undefined)
+                    bits(JsValue::UNDEFINED)
                 }
+                "pragma" => crate::pragma(handle, arg(args, 0), arg(args, 1)),
+                "transaction" => crate::transaction::create(handle, arg(args, 0)),
                 _ => return None,
             });
         }
@@ -113,30 +126,16 @@ unsafe fn call(handle: Handle, name: &str, args: &[f64]) -> Option<f64> {
                     crate::js_sqlite_stmt_safe_integers(handle, arg(args, 0));
                     bits(JsValue::from_handle(handle as u64))
                 }
+                "pluck" => {
+                    crate::js_sqlite_stmt_pluck(handle, arg(args, 0));
+                    bits(JsValue::from_handle(handle as u64))
+                }
                 "columns" => bits(JsValue::from_object_ptr(crate::js_sqlite_stmt_columns(
                     handle,
                 ))),
-                "run" | "get" | "all" => {
+                "run" | "get" | "all" | "iterate" | "bind" => {
                     let scope = TransientRootScope::enter();
-                    // Short strings become heap strings first (the parameter
-                    // reader only knows heap ones); every value stays rooted
-                    // while later ones allocate, then the array is filled
-                    // without allocating (capacity is exact).
-                    let rooted: Vec<_> = args
-                        .iter()
-                        .map(|v| {
-                            let jv = JsValue::from_bits(v.to_bits());
-                            let v = if jv.is_short_string() {
-                                bits(JsValue::from_string_ptr(
-                                    alloc_string(&jv.to_owned_string().unwrap_or_default())
-                                        .as_raw(),
-                                ))
-                            } else {
-                                *v
-                            };
-                            scope.root_nanbox(v)
-                        })
-                        .collect();
+                    let rooted: Vec<_> = args.iter().map(|v| scope.root_nanbox(*v)).collect();
                     let params = rooted_params_array(&rooted);
                     // A throw out of the call runs no destructors.
                     drop(rooted);
@@ -145,6 +144,11 @@ unsafe fn call(handle: Handle, name: &str, args: &[f64]) -> Option<f64> {
                             handle, params,
                         ))),
                         "get" => crate::js_sqlite_stmt_get(handle, params),
+                        "iterate" => crate::js_sqlite_stmt_iterate(handle, params),
+                        "bind" => {
+                            crate::js_sqlite_stmt_bind(handle, params);
+                            bits(JsValue::from_handle(handle as u64))
+                        }
                         _ => bits(JsValue::from_object_ptr(crate::js_sqlite_stmt_all(
                             handle, params,
                         ))),

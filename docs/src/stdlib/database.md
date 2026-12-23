@@ -29,6 +29,24 @@ const db = new Better(":memory:");
 db.close();
 ```
 
+Statements take their parameters as better-sqlite3 does: single values, arrays,
+and one plain object for `@name`, `$name` and `:name`. A Number binds as REAL, a
+BigInt as INTEGER, a Buffer or typed array as BLOB, and a BLOB column reads back
+as a Buffer. A value SQLite cannot hold, such as a boolean or a Date, throws a
+TypeError. A failed statement throws a `SqliteError`:
+
+```js
+const insert = db.prepare("INSERT INTO users VALUES (@id, @name)");
+const insertAll = db.transaction((users) => {
+  for (const user of users) insert.run(user);
+});
+insertAll([{ id: 1, name: "Ada" }, { id: 2, name: "Lin" }]);
+db.pragma("foreign_keys = ON");
+```
+
+`iterate()` reads every row when it is called, not one at a time. `expand()`,
+`function()`, `aggregate()`, `backup()` and `serialize()` are not available.
+
 ### Experimental better-sqlite3 classes
 
 Set `PERRY_BS3_OWNER=1` when running `perry compile` to use the stdlib classes

@@ -10,7 +10,12 @@ use rusqlite::ffi;
 pub(crate) enum Failure {
     Type(&'static str),
     Range(String),
-    Sqlite { message: String, code: i32 },
+    /// A plain `Error`.
+    Plain(&'static str),
+    Sqlite {
+        message: String,
+        code: i32,
+    },
 }
 
 impl Failure {
@@ -24,6 +29,7 @@ impl Failure {
                 drop(message);
                 perry_ffi::throw_program_value(f64::from_bits(error.bits()))
             }
+            Self::Plain(message) => perry_ffi::throw_with_code(message, "", ErrorKind::Error),
             Self::Sqlite { message, code } => {
                 let error = sqlite_error(&message, code);
                 drop(message);
@@ -61,6 +67,10 @@ impl From<rusqlite::Error> for Failure {
             rusqlite::Error::Empty => {
                 Self::Range("The supplied SQL string contains no statements".into())
             }
+            rusqlite::Error::InvalidParameterCount(given, needed) => Self::Range(format!(
+                "Too {} parameter values were provided",
+                if given < needed { "few" } else { "many" }
+            )),
             other => Self::Sqlite {
                 message: other.to_string(),
                 code: ffi::SQLITE_ERROR,
