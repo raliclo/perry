@@ -1,7 +1,6 @@
-// A Request built from a ReadableStream keeps the stream until it is read:
-// the chunks may arrive on any later turn. The constructor used to drain it at
-// once, so only what was already queued survived; Next.js hands every POST body
-// over this way, and `request.json()` / `formData()` saw an empty body.
+// A Request built from a ReadableStream keeps the stream until the body is read,
+// so the chunks may arrive on any later turn. A server that hands an incoming
+// POST over this way needs it for `request.json()` and `request.formData()`.
 const encoder = new TextEncoder();
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const later = (...parts: string[]) =>

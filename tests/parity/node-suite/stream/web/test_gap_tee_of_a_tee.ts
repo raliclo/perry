@@ -1,6 +1,6 @@
 // A branch of a tee can be tee'd again (`request.clone().clone()`): its chunks,
-// close, error and cancel all come from the stream it was split from. Reads on
-// the inner branches used to wait for ever.
+// close, error and cancel all come from the stream it was split from, and every
+// read of an inner branch settles.
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
