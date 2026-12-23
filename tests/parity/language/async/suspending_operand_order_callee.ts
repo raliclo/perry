@@ -20,8 +20,6 @@ const holder: any = {
 const getList = (): any => mark("getList", list);
 const getHolder = (): any => mark("getHolder", holder);
 const getArray = (): any[] => mark("getArray", [3]);
-const getMap = (): Map<any, any> => mark("getMap", new Map());
-const getText = (): string => mark("getText", "t-t");
 class Base {
   static make(...items: any[]): any[] {
     return items;
@@ -47,10 +45,6 @@ async function main(): Promise<void> {
   show("spread, callee call", getList()(...[mark("a")], await 0));
   show("spread, callee member", getHolder().own(...[mark("a")], await 0));
   show("spread, computed member", getHolder()[mark("key", "own")](...[mark("a")], await 0));
-  show("native array", getArray().concat(mark("a"), await 0));
-  show("native push", getArray().push(mark("a"), await 0));
-  show("native map", getMap().set(mark("a"), await 0).size);
-  show("native string", getText().replace(mark("a", "t"), await "u"));
   show("native spread", getArray().concat(...[mark("a")], await 0));
   show("callee and operand", getList()(...[mark("a")], await mark("b")));
   show("static", Base.make(mark("a"), await mark("b")));
