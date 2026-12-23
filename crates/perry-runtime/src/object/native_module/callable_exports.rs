@@ -454,26 +454,7 @@ extern "C" fn buffer_constructor_thunk(
         let size = value as i32;
         crate::buffer::js_buffer_alloc_unsafe(size)
     } else {
-        let second = crate::value::JSValue::from_bits(encoding_or_offset.to_bits());
-        let third = crate::value::JSValue::from_bits(length.to_bits());
-        let second_is_offset =
-            !second.is_undefined() && !second.is_null() && !second.is_any_string();
-        if !third.is_undefined() || second_is_offset {
-            let len = if third.is_undefined() {
-                -1
-            } else {
-                length as i32
-            };
-            let offset = encoding_or_offset as i32;
-            crate::buffer::js_buffer_from_arraybuffer_slice(value.to_bits() as i64, offset, len)
-        } else {
-            let enc = if second.is_undefined() {
-                0
-            } else {
-                crate::buffer::js_encoding_tag_from_value(encoding_or_offset)
-            };
-            crate::buffer::js_buffer_from_value(value.to_bits() as i64, enc)
-        }
+        crate::buffer::js_buffer_from(value, encoding_or_offset, length)
     };
     crate::value::js_nanbox_pointer(buf as i64)
 }

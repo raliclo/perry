@@ -157,7 +157,7 @@ pub(crate) fn fill_encoding_tag(fill: f64, encoding: f64) -> i32 {
 /// Throw `TypeError [ERR_UNKNOWN_ENCODING]: Unknown encoding: <name>` with
 /// the offending encoding name spelled out, matching node's message. `value`
 /// is the rejected encoding argument (a string).
-fn throw_unknown_encoding(value: f64) -> ! {
+pub(crate) fn throw_unknown_encoding(value: f64) -> ! {
     let name = encoding_name(value);
     let message = format!("Unknown encoding: {name}");
     crate::fs::validate::throw_type_error_with_code(&message, "ERR_UNKNOWN_ENCODING");

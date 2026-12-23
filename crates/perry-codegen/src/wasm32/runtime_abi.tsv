@@ -657,6 +657,7 @@ js_buffer_equals	i32s	ptr,ptr
 js_buffer_fill	ptr	ptr,i32s
 js_buffer_fill_range	ptr	ptr,i32s,i32s,i32s
 js_buffer_fill_value_range	ptr	ptr,f64,i32s,i32s,i32s
+js_buffer_from	ptr	f64,f64,f64
 js_buffer_from_array	ptr	ptr
 js_buffer_from_arraybuffer_slice	ptr	i64,i32s,i32s
 js_buffer_from_string	ptr	ptr,i32s
@@ -4477,9 +4478,11 @@ js_tls_get_certificate_compression_algorithms	f64
 js_tls_get_ciphers	f64	
 js_tls_hot_claim_slot	i32u	ptr,usize,usize
 js_tls_hot_claimed_slots	i32u	
+js_tls_is_secure_context	bool	f64
 js_tls_lend_verifier	void	ptr,ptr
 js_tls_prepare_connect	void	
 js_tls_process_pending	i32s	
+js_tls_secure_context_fields	f64	f64
 js_tls_secure_context_new	f64	f64
 js_tls_server_add_context	f64	i64,f64,f64
 js_tls_server_address	ptr	i64

@@ -74,7 +74,7 @@ pub(super) fn buffer_write_at(
     }
 }
 
-fn throw_range_error_code(code: &[u8], message: &[u8]) -> ! {
+pub(super) fn throw_range_error_code(code: &[u8], message: &[u8]) -> ! {
     crate::exception::throw_core(crate::error::CoreError::range_error_with_own_code(
         message, code,
     ))

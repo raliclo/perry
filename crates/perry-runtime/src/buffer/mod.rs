@@ -33,6 +33,7 @@ mod exotic_view_tests;
 #[cfg(feature = "native-host-objects")]
 pub(crate) mod external;
 mod from;
+mod from_args;
 pub(crate) mod header;
 /// #10694: the brand is the cell's GC type byte.
 #[cfg(test)]
@@ -138,6 +139,7 @@ pub use from::{
     js_shared_array_buffer_new_value, js_uint8array_alloc, js_uint8array_from_array,
     js_uint8array_new, js_uint8array_view,
 };
+pub use from_args::js_buffer_from;
 
 // ---- Re-exports: predicates / byteLength (FFI) ----
 pub use query::{

@@ -4,7 +4,7 @@
 //! Pure mechanical move — match arm bodies are verbatim copies, called from
 //! `lower_expr`'s outer dispatch.
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use perry_hir::Expr;
 
 use crate::nanbox::double_literal;
@@ -226,52 +226,32 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             Ok(nanbox_string_inline(blk, &h))
         }
         Expr::BufferFrom { data, encoding } => {
-            // `Buffer.from(value, encoding?)` accepts strings, arrays of
-            // numbers, or other buffers. Route through `js_buffer_from_value`
-            // which dispatches on the input type at runtime — strings via
-            // `js_buffer_from_string`, arrays via `js_buffer_from_array`,
-            // existing buffers via copy. The result is a raw `*mut
-            // BufferHeader` registered in BUFFER_REGISTRY; NaN-box with
-            // POINTER_TAG so chained `.toString(enc)` / `.length` /
-            // method dispatch see the same registered pointer.
-            //
-            // The encoding argument is a JS string ('utf8'/'hex'/'base64').
-            // Compile-time fold string literals; for non-literal encoding
-            // values call the runtime helper `js_encoding_tag_from_value`.
-            let data_box = lower_expr(ctx, data)?;
-            let enc_tag_i32 = if let Some(enc_expr) = encoding {
-                if let Expr::String(s) = enc_expr.as_ref() {
-                    let lower = s.to_ascii_lowercase();
-                    let tag: i32 = match lower.as_str() {
-                        "utf8" | "utf-8" => 0,
-                        "hex" => 1,
-                        "base64" => 2,
-                        "base64url" => 3,
-                        "latin1" | "binary" => 4,
-                        "ascii" => 5,
-                        "utf16le" | "utf-16le" | "ucs2" | "ucs-2" => 6,
-                        _ => bail!(
-                            "perry-codegen: unknown Buffer encoding \"{}\": expected one of utf8, utf-8, hex, base64, base64url, ascii, latin1, binary, utf16le, utf-16le, ucs2, ucs-2",
-                            s
-                        ),
-                    };
-                    tag.to_string()
-                } else {
-                    let enc_box = lower_expr(ctx, enc_expr)?;
-                    let blk = ctx.block();
-                    blk.call(I32, "js_encoding_tag_from_value", &[(DOUBLE, &enc_box)])
-                }
-            } else {
-                "0".to_string()
+            // An encoding the compiler knows becomes its tag; every other
+            // second argument goes to the runtime as it is.
+            let tag = match encoding.as_deref() {
+                None => Some(0),
+                Some(Expr::String(s)) => match s.to_ascii_lowercase().as_str() {
+                    "utf8" | "utf-8" => Some(0),
+                    "hex" => Some(1),
+                    "base64" => Some(2),
+                    "base64url" => Some(3),
+                    "latin1" | "binary" => Some(4),
+                    "ascii" => Some(5),
+                    "utf16le" | "utf-16le" | "ucs2" | "ucs-2" => Some(6),
+                    _ => None,
+                },
+                Some(_) => None,
             };
+            let Some(tag) = tag else {
+                return buffer_from_arguments(ctx, data, encoding.as_deref(), None);
+            };
+            let data_box = lower_expr(ctx, data)?;
             let blk = ctx.block();
-            // Pass the NaN-boxed value as i64 — `js_buffer_from_value`
-            // sniffs string vs array vs buffer at runtime by inspecting tags.
             let value_i64 = blk.bitcast_double_to_i64(&data_box);
             let buf_handle = blk.call(
                 I64,
                 "js_buffer_from_value",
-                &[(I64, &value_i64), (I32, &enc_tag_i32)],
+                &[(I64, &value_i64), (I32, &tag.to_string())],
             );
             Ok(nanbox_pointer_inline(blk, &buf_handle))
         }
@@ -279,30 +259,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             data,
             byte_offset,
             length,
-        } => {
-            let rooted_operands: [&perry_hir::Expr; 2] = [data, byte_offset];
-            let (rooted_values, rooted_group) =
-                crate::lower_call::lower_operand_list_rooted(ctx, &rooted_operands)?;
-            let data_box = rooted_values[0].clone();
-            let offset_box = rooted_values[1].clone();
-            let len_i32 = if let Some(len_expr) = length {
-                let len_box = lower_expr(ctx, len_expr)?;
-                ctx.block().fptosi(DOUBLE, &len_box, I32)
-            } else {
-                "-1".to_string()
-            };
-            let blk = ctx.block();
-            let data_i64 = blk.bitcast_double_to_i64(&data_box);
-            let offset_i32 = blk.fptosi(DOUBLE, &offset_box, I32);
-            let buf_handle = blk.call(
-                I64,
-                "js_buffer_from_arraybuffer_slice",
-                &[(I64, &data_i64), (I32, &offset_i32), (I32, &len_i32)],
-            );
-            let rooted_result = nanbox_pointer_inline(blk, &buf_handle);
-            rooted_group.release(ctx);
-            Ok(rooted_result)
-        }
+        } => buffer_from_arguments(ctx, data, Some(byte_offset), length.as_deref()),
         // Issue #630: `Buffer.allocUnsafe(size)` — fast-path allocator
         // (no zero-fill). The runtime helper returns a raw `*mut
         // BufferHeader`; NaN-box with POINTER_TAG so downstream
@@ -409,4 +366,34 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
         // -------- fs.unlinkSync(path) --------
         _ => unreachable!("expr/mod.rs dispatched a variant not handled by this submodule"),
     }
+}
+
+/// `Buffer.from(value, encodingOrOffset, length)`: what the arguments mean
+/// depends on the value, so the runtime reads them.
+fn buffer_from_arguments(
+    ctx: &mut FnCtx<'_>,
+    data: &Expr,
+    second: Option<&Expr>,
+    third: Option<&Expr>,
+) -> Result<String> {
+    let undefined = Expr::Undefined;
+    let operands = [
+        data,
+        second.unwrap_or(&undefined),
+        third.unwrap_or(&undefined),
+    ];
+    let (values, group) = crate::lower_call::lower_operand_list_rooted(ctx, &operands)?;
+    let blk = ctx.block();
+    let buf_handle = blk.call(
+        I64,
+        "js_buffer_from",
+        &[
+            (DOUBLE, &values[0]),
+            (DOUBLE, &values[1]),
+            (DOUBLE, &values[2]),
+        ],
+    );
+    let result = nanbox_pointer_inline(blk, &buf_handle);
+    group.release(ctx);
+    Ok(result)
 }

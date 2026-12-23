@@ -101,7 +101,7 @@ mod arguments_latch_tests;
 mod array_object_ops;
 pub(crate) mod assert;
 mod bigint_dispatch;
-mod buffer_dispatch;
+pub(crate) mod buffer_dispatch;
 mod class_accessor_guard;
 mod class_constructors;
 mod class_env;

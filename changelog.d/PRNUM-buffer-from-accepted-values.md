@@ -1,0 +1,1 @@
+fix(buffer): `Buffer.from()` reads its arguments as Node does: every typed array, a proxy of an array and `{ type: "Buffer", data: [...] }` are accepted, an offset and a length apply to an `ArrayBuffer` only, a `DataView` gives an empty Buffer, and an unknown encoding or a window outside the `ArrayBuffer` throws.
