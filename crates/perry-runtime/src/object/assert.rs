@@ -191,7 +191,16 @@ fn validator_key_matches(
     let present =
         crate::object::js_object_has_property(actual.get_nanbox_f64(), key.get_nanbox_f64());
     crate::value::js_is_truthy(present) != 0
-        && deep_equal_bool(found.get_nanbox_f64(), wanted.get_nanbox_f64())
+        && deep_same_value(found.get_nanbox_f64(), wanted.get_nanbox_f64())
+}
+
+/// [`deep_equal_bool`], with 0 and -0 told apart as Node does.
+fn deep_same_value(actual: f64, expected: f64) -> bool {
+    let is_number = |value: f64| crate::value::JSValue::from_bits(value.to_bits()).is_number();
+    if is_number(actual) && is_number(expected) {
+        return assert_same_value(actual, expected);
+    }
+    deep_equal_bool(actual, expected)
 }
 
 /// An object validator: each of its own enumerable keys, and the `name` and
@@ -1620,6 +1629,8 @@ mod regexp_matcher_tests {
         assert!(!matches(string_f64("503"), None));
         assert!(!matches(503.0, Some(null_f64())));
         assert!(!matches(503.0, Some(undefined_f64())), "absent key");
+        assert!(!deep_same_value(0.0, -0.0));
+        assert!(deep_same_value(f64::NAN, f64::NAN));
     }
 
     /// A validation function's exception is not a mismatch.
