@@ -535,16 +535,21 @@ fn cp_promisified_run(
     public_spawnfile: Option<String>,
     opts: f64,
 ) -> f64 {
-    let run_options = cp_read_async_run_options(opts);
+    // Each option read can run a getter and collect.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let opts = scope.root_nanbox_f64(opts);
+    let run_options = cp_read_async_run_options(opts.get_nanbox_f64());
     // promisify(exec)/promisify(execFile) yield string stdout/stderr (utf8).
-    let mode = cp_read_output_mode(opts, true);
-    let promise = crate::promise::js_promise_new();
+    let mode = cp_read_output_mode(opts.get_nanbox_f64(), true);
+    let promise = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(
+        crate::promise::js_promise_new() as i64,
+    ));
 
     let cb = js_closure_alloc(
         crate::fn_info!(cp_promise_settle_cb, 3; with_declared(3)),
         1,
     );
-    js_closure_set_capture_ptr(cb, 0, cp_box_ptr(promise as *const u8).to_bits() as i64);
+    js_closure_set_capture_ptr(cb, 0, promise.get_nanbox_f64().to_bits() as i64);
     let cb_val = crate::value::js_nanbox_pointer(cb as i64);
     let child = reactor::cp_exec_async(
         command,
@@ -556,11 +561,11 @@ fn cp_promisified_run(
     );
     crate::object::exotic_expando::value_store(
         crate::object::exotic_expando::ExoticKind::Promise,
-        promise as usize,
+        crate::value::js_nanbox_get_pointer(promise.get_nanbox_f64()) as usize,
         "child",
         child.to_bits(),
     );
-    crate::value::js_nanbox_pointer(promise as i64)
+    promise.get_nanbox_f64()
 }
 
 extern "C" fn cp_promisified_exec(
@@ -570,10 +575,12 @@ extern "C" fn cp_promisified_exec(
     opts: f64,
 ) -> f64 {
     validate::cp_validate_command(cmd_val, "command");
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let opts = scope.root_nanbox_f64(opts);
     let cmd = cp_value_to_string(cmd_val).unwrap_or_default();
-    let mut command = options::cp_shell_command(&cmd, opts);
-    cp_apply_options(&mut command, opts);
-    cp_promisified_run(command, cmd, None, opts)
+    let mut command = options::cp_shell_command(&cmd, opts.get_nanbox_f64());
+    cp_apply_options(&mut command, opts.get_nanbox_f64());
+    cp_promisified_run(command, cmd, None, opts.get_nanbox_f64())
 }
 
 extern "C" fn cp_promisified_exec_file(
