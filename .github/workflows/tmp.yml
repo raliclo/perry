@@ -1,0 +1,27 @@
+name: tmp GC compaction under a memory limit
+# Temporary fork-only workflow. Synthetic programs, published package, no build. Deleted with the branch.
+on:
+  push:
+    branches: [tmp/gc-limit-1223]
+permissions: { contents: read }
+concurrency: { group: tmp-gc-limit-1223, cancel-in-progress: true }
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - name: Package
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          set -euo pipefail; mkdir -p "$RUNNER_TEMP/old"; cd "$RUNNER_TEMP/old"
+          gh release download integ-2026-12-23-linux -R raliclo/perry
+          sha256sum -c SHA256SUMS; tar -xzf ./*.tar.gz; ls -d */bin/perry
+      - name: Run
+        run: bash prog/run.sh "$(ls "$RUNNER_TEMP"/old/*/bin/perry)" 2>&1 | tee result.txt
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: result, retention-days: 3, path: "result.txt\nprog/out" }
