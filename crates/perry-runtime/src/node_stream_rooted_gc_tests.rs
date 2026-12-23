@@ -423,6 +423,61 @@ fn compose_rereads_stages_after_collecting_source_normalization() {
     );
 }
 
+fn object_mode_passthrough(scope: &RuntimeHandleScope) -> RuntimeHandle<'_> {
+    let options = crate::object::js_object_alloc(0, 1);
+    crate::object::js_object_set_field_by_name(
+        options,
+        hidden_key(b"objectMode"),
+        f64::from_bits(TAG_TRUE),
+    );
+    scope.root_nanbox_f64(js_node_stream_passthrough_new(boxed(options)))
+}
+
+/// A chunk written to `compose(a, b)` waits in the stages until someone reads.
+/// Only the composed stream is rooted then, so a moving collection must keep
+/// the stages and the chunk through it, and the reader gets the live chunk.
+#[test]
+fn compose_keeps_a_waiting_chunk_through_a_moving_collection() {
+    let _gc = moving_gc();
+    let scope = RuntimeHandleScope::new();
+    let composite = {
+        let stages = RuntimeHandleScope::new();
+        let a = object_mode_passthrough(&stages);
+        let b = object_mode_passthrough(&stages);
+        build_node_stream_compose(vec![a.get_nanbox_f64(), b.get_nanbox_f64()])
+    };
+    let composite = scope.root_nanbox_f64(composite);
+    let chunk = string(b"composed chunk");
+    let _ = js_node_stream_method_write(
+        raw_ptr_from_value(composite.get_nanbox_f64()) as i64,
+        chunk,
+        undefined(),
+        undefined(),
+    );
+    for _ in 0..20 {
+        crate::promise::js_promise_run_microtasks();
+    }
+    let before = [composite.get_nanbox_f64().to_bits(), chunk.to_bits()];
+
+    collect_once();
+
+    let recording = closure_value(crate::fn_info!(recording_listener, 1; with_declared(1)));
+    listen(composite.get_nanbox_f64(), b"data", recording);
+    for _ in 0..20 {
+        crate::promise::js_promise_run_microtasks();
+    }
+    let seen = RECORDED_CALLS.with(|seen| seen.borrow().clone());
+    assert_eq!(
+        seen.len(),
+        1,
+        "the waiting chunk must arrive once: {seen:?}"
+    );
+    let (this, received) = seen[0];
+    assert_eq!(this, composite.get_nanbox_f64().to_bits());
+    assert_all_moved(&before, &[this, received]);
+    assert_eq!(chunk_text(f64::from_bits(received)), "composed chunk");
+}
+
 // ── readable.read() ─────────────────────────────────────────────────────
 
 /// `_read(size)`: pushes `"abc"` onto `this`, then collects.
