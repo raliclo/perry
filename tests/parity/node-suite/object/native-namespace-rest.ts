@@ -38,3 +38,12 @@ console.log(added, runs, "added" in plain, Object.getPrototypeOf(plain) === Obje
 plain.PRIORITY_LOW = 0;
 console.log(priority.PRIORITY_LOW);
 delete priority.added;
+
+// A member hidden since the module was loaded is not copied, nor is one added
+// as hidden.
+const shared: any = path;
+Object.defineProperty(shared, "sep", { enumerable: false });
+Object.defineProperty(shared, "secret", { value: 2, enumerable: false, configurable: true });
+const { join: _join, ...visible } = shared;
+console.log(Object.hasOwn(visible, "sep"), Object.hasOwn(visible, "secret"), typeof visible.dirname);
+console.log(Object.hasOwn({ ...shared }, "sep"), Object.hasOwn(Object.assign({}, shared), "sep"), Object.keys(shared).includes("sep"));

@@ -281,9 +281,8 @@ pub(crate) unsafe fn native_namespace_own_enumerable(
     module: &str,
     prop: &str,
 ) -> bool {
-    native_module_has_enumerable_key(module, prop)
-        || native_namespace_prop_stored(module, prop)
-            && super::get_property_attrs(obj as usize, prop).is_none_or(|a| a.enumerable())
+    (native_module_has_enumerable_key(module, prop) || native_namespace_prop_stored(module, prop))
+        && super::get_property_attrs(obj as usize, prop).is_none_or(|a| a.enumerable())
 }
 
 /// Is `prop` an own property of namespace `module`: a member its tables
