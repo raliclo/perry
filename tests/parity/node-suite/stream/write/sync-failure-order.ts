@@ -1,4 +1,4 @@
-import { Writable, Duplex, Transform } from "node:stream";
+import { Writable, Duplex, Transform, finished } from "node:stream";
 // A `_write` that fails before it returns: the stream is `errored` at once, the
 // callback, buffered writes, `end()` and 'error' follow on the next tick.
 const settle = () => new Promise((r) => setTimeout(r, 5));
@@ -51,6 +51,20 @@ async function main(): Promise<void> {
         });
         await settle();
       }
+    }
+  }
+  // `finished()` reports the failure, also when destroy() comes before 'error'.
+  for (const [kind, create] of Object.entries(make)) {
+    for (const [options, then] of [[{}, "destroy"], [{ error: false }, "destroy"], [{}, "destroy later"], [{}, "nothing"]] as [any, string][]) {
+      console.log("finished", kind, JSON.stringify(options), then);
+      const s = create();
+      s.on("error", (e: any) => console.log("  error", e.message));
+      finished(s, options, (e) => console.log("  finished", e?.message));
+      s.write("a");
+      s.write("b");
+      if (then === "destroy") s.destroy();
+      if (then === "destroy later") queueMicrotask(() => s.destroy());
+      await settle();
     }
   }
 }

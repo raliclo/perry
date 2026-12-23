@@ -406,7 +406,8 @@ extern "C" fn ns_finished_error_false_close(
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let stream = js_closure_get_capture_f64(closure, 0);
     let callback = js_closure_get_capture_f64(closure, 1);
-    if let Some(err) = readable_hidden_error(stream) {
+    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
+    if let Some(err) = errored_value(stream) {
         call_listener_args(stream, callback, &[err]);
     } else {
         call_listener_args(stream, callback, &[]);
@@ -427,14 +428,14 @@ extern "C" fn ns_finished_default_completion(
     let writable_done = !js_node_stream_has_writable_side(stream)
         || has_truthy_hidden(stream, hidden_finish_emitted_key());
     let closed = has_truthy_hidden(stream, Slot::Closed);
-    let error = readable_hidden_error(stream);
-    if error.is_none() && !closed && !(readable_done && writable_done) {
+    if readable_hidden_error(stream).is_none() && !closed && !(readable_done && writable_done) {
         return f64::from_bits(TAG_UNDEFINED);
     }
 
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let callback = js_closure_get_capture_f64(closure, 1);
-    if let Some(error) = error {
+    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
+    if let Some(error) = errored_value(stream) {
         call_listener_args(stream, callback, &[error]);
     } else {
         call_listener_args(stream, callback, &[]);
