@@ -74,6 +74,21 @@ fn keyed_call_reads_an_array_element_through_the_dense_prefix() {
 }
 
 #[test]
+fn a_named_call_on_a_proxy_binding_names_its_callee() {
+    let mut m = Module::new("proxy_named.ts");
+    m.init.push(let_any(1, "p", Expr::GlobalGet(100)));
+    m.init.push(call(
+        Expr::ProxyGet {
+            proxy: Box::new(Expr::LocalGet(1)),
+            key: Box::new(Expr::String("nope".to_string())),
+        },
+        "p.nope",
+    ));
+    let ir = ir(&m);
+    assert!(ir.contains("@js_native_call_method_text("), "{ir}");
+}
+
+#[test]
 fn a_hole_fails_the_function_value_band() {
     // The method site's colour arm hands a slot's word to the closure test
     // with no hole compare: TAG_HOLE must fail that test's first compare.

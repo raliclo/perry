@@ -39,6 +39,8 @@ mod dispatch_arg_coercion_tests;
 #[cfg(test)]
 mod invalid_utf8_method_tests;
 #[cfg(test)]
+mod missing_member_tests;
+#[cfg(test)]
 mod probe_dispatch_tests;
 #[cfg(test)]
 /// #8139: `toLocaleString` on an array / typed-array / buffer receiver.
@@ -731,6 +733,13 @@ unsafe fn call_field_this(
     )
 }
 
+/// Is `value` one IsCallable (ECMA-262 7.2.3) rejects whatever it holds:
+/// `undefined`, `null` or another primitive?
+fn is_never_callable(value: f64) -> bool {
+    let v = JSValue::from_bits(value.to_bits());
+    v.is_undefined() || v.is_null() || crate::closure::is_primitive_never_callable(value.to_bits())
+}
+
 /// Is `object` an ordinary Array (GC header kind), not a Proxy or array-like?
 fn receiver_is_plain_array(object: f64) -> bool {
     let v = JSValue::from_bits(object.to_bits());
@@ -785,9 +794,12 @@ unsafe fn native_call_method_value_inner(
             let fv = JSValue::from_bits(field.to_bits());
             // An undefined answer may still name a numerically-named vtable
             // method below; an array has none, so its element read is the
-            // whole [[Get]] and calling it throws the TypeError (#6328).
+            // whole [[Get]] and calling it throws the TypeError (#6328). So
+            // is a Proxy's, whose `get` trap must not run a second time.
             if fv.is_undefined() || fv.is_null() {
-                if receiver_is_plain_array(object) {
+                if receiver_is_plain_array(object)
+                    || crate::proxy_hooks::proxy_is_proxy(object) == 1
+                {
                     crate::closure::throw_not_callable_named(callee_text);
                 }
             } else {
@@ -890,10 +902,7 @@ unsafe fn native_call_method_value_inner(
     };
     let fv = JSValue::from_bits(field.to_bits());
     if fv.is_undefined() || fv.is_null() {
-        if is_symbol_key {
-            crate::closure::throw_not_callable_named(callee_text);
-        }
-        return f64::from_bits(crate::value::TAG_UNDEFINED);
+        crate::closure::throw_not_callable_named(callee_text);
     }
 
     // #321 (effect Context/Layer): a symbol-keyed method INHERITED via
@@ -997,6 +1006,22 @@ pub unsafe extern "C-unwind" fn js_native_call_method_value_apply(
     key: f64,
     args_array_handle: i64,
 ) -> f64 {
+    js_native_call_method_value_apply_text(object, key, args_array_handle, std::ptr::null())
+}
+
+/// [`js_native_call_method_value_apply`] for a call site that names its
+/// callee, as [`js_native_call_method_value_text`].
+///
+/// # Safety
+/// As [`js_native_call_method_value_apply`]; `callee_text` is null or a static
+/// NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C-unwind" fn js_native_call_method_value_apply_text(
+    object: f64,
+    key: f64,
+    args_array_handle: i64,
+    callee_text: *const std::ffi::c_char,
+) -> f64 {
     let arr = args_array_handle as *const crate::array::ArrayHeader;
     let len = if arr.is_null() {
         0
@@ -1011,7 +1036,7 @@ pub unsafe extern "C-unwind" fn js_native_call_method_value_apply(
     } else {
         (buf.as_ptr(), buf.len())
     };
-    js_native_call_method_value(object, key, args_ptr, args_len)
+    native_call_method_value_inner(object, key, args_ptr, args_len, callee_text)
 }
 
 fn throw_type_error_message(message: &[u8]) -> ! {
@@ -1463,6 +1488,7 @@ unsafe fn native_call_method_tower_keyed(
             method_name_len,
             args_ptr,
             args_len,
+            key.callee_text,
         ) {
             return result;
         }
@@ -2205,16 +2231,22 @@ unsafe fn native_call_method_tower_keyed(
     // through the target's prototype chain) then `Call(method, proxy, args)`
     // with `this` bound to the proxy itself.
     if crate::proxy_hooks::proxy_is_proxy(object()) == 1 {
-        let key = crate::string::js_string_from_bytes(
+        let name_key = crate::string::js_string_from_bytes(
             method_name_ptr as *const u8,
             method_name_len as u32,
         );
-        let key_box = f64::from_bits(JSValue::string_ptr(key).bits());
+        let key_box = f64::from_bits(JSValue::string_ptr(name_key).bits());
         let key_handle = root_scope.root_nanbox_f64(key_box);
         let method_value = crate::proxy_hooks::proxy_get(
             object_handle.get_nanbox_f64(),
             key_handle.get_nanbox_f64(),
         );
+        // The read is the whole [[Get]]: a missing member is no function
+        // (EvaluateCall step 4). The value call below answers `undefined` for
+        // a nullish callee, which its runtime callers rely on.
+        if is_never_callable(method_value) {
+            throw_member_not_a_function(&key, "", method_name);
+        }
         let method_handle = root_scope.root_nanbox_f64(method_value);
         // First Get the method through the trap. Only the actual Array
         // builtin may enter the generic engine; a trap's replacement must
@@ -2249,11 +2281,12 @@ unsafe fn native_call_method_tower_keyed(
         if is_static_class_method {
             crate::object::static_this_arm(object_handle.get_nanbox_f64());
         }
-        let result = crate::closure::native_call_value_this(
+        let result = call_field_this(
             method_handle.get_nanbox_f64(),
-            crate::closure::JsThis::from_f64(object_handle.get_nanbox_f64()),
+            object_handle.get_nanbox_f64(),
             args.as_ptr(),
             args.len(),
+            key.callee_text,
         );
         if is_static_class_method {
             crate::object::static_this_disarm();
@@ -2872,6 +2905,7 @@ unsafe fn call_invalid_utf8_method_exact(
     method_name_len: usize,
     args_ptr: *const f64,
     args_len: usize,
+    callee_text: *const std::ffi::c_char,
 ) -> Option<f64> {
     if method_name_ptr.is_null() || method_name_len == 0 {
         return None;
@@ -2903,6 +2937,9 @@ unsafe fn call_invalid_utf8_method_exact(
         receiver.get_nanbox_u64() as i64,
         key_value.get_nanbox_f64(),
     );
+    if is_never_callable(value) {
+        crate::closure::throw_not_callable_named(callee_text);
+    }
     let value = scope.root_nanbox_u64(value.to_bits());
     let rebound = crate::closure::clone_closure_rebind_this(
         value.get_nanbox_u64(),
@@ -2913,11 +2950,12 @@ unsafe fn call_invalid_utf8_method_exact(
     // after the callee has been rooted, immediately before entering user code.
     let this_value = receiver.get_nanbox_f64();
     let args = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(&args);
-    Some(crate::closure::native_call_value_this(
+    Some(call_field_this(
         f64::from_bits(rebound.get_nanbox_u64()),
-        crate::closure::JsThis::from_f64(this_value),
+        this_value,
         args.as_ptr(),
         args.len(),
+        callee_text,
     ))
 }
 

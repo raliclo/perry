@@ -1,0 +1,1 @@
+A call of a member a Proxy does not have throws a TypeError instead of giving `undefined`: `p[key]()`, `p.nope()` and `p.nope(...args)`. A numeric key runs the `get` trap once, not twice. The same holds for every receiver when the computed key is a string with a lone surrogate. The error names the callee as written (`p.nope is not a function`).
