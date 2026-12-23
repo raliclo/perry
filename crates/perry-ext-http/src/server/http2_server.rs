@@ -61,8 +61,8 @@ pub(crate) use pump::{
 #[cfg(test)]
 pub(crate) use session::tests::client_session as test_client_session;
 pub(crate) use session::{
-    client_request_ends_stream, local_client_connect_ready, local_server_handle_for_client,
-    local_server_session_event_ready, mark_server_sessions_closed, parse_headers_object,
+    client_request_ends_stream, close_server_sessions, local_client_connect_ready,
+    local_server_handle_for_client, local_server_session_event_ready, parse_headers_object,
     start_client_request,
 };
 pub(crate) use turnloop_glue::{

@@ -13,25 +13,31 @@ use crate::server::ensure_gc_scanner_registered;
 use crate::server::http2_session_settings::Http2SettingsState;
 use crate::server::types::jsvalue_to_owned_string;
 
-pub(crate) fn mark_server_sessions_closed(server_handle: i64) {
+/// `server.close()` closes each session, which first finishes its streams. A
+/// client that is still in its TLS handshake has no session in Node.
+pub(crate) fn close_server_sessions(server_handle: i64) {
+    use crate::server::turnloop_h2::{conn, control, target::Target};
     let mut sessions = Vec::new();
     iter_handle_ids_of::<Http2SessionHandle, _>(|id| {
         if get_handle::<Http2SessionHandle>(id).is_some_and(|session| {
             session.owner_agent == perry_ffi::agent_post::current_agent()
                 && session.server_handle == server_handle
+                && session.session_type == 0
+                && !session.closed
+                && !session.destroyed
         }) {
             sessions.push(id);
         }
     });
-    for session in sessions {
-        // Resolve the logical session's Socket edge before marking it
-        // destroyed; codec cleanup owns the terminal protocol updates.
-        crate::server::turnloop_h2::control::session_destroy(
-            crate::server::turnloop_h2::target::Target::Session(session),
-        );
-        if let Some(session) = get_handle_mut::<Http2SessionHandle>(session) {
-            session.mark_closed();
+    for id in sessions {
+        let target = Target::Session(id);
+        if conn::peek(target, conn::transport_ready) != Some(true) {
+            continue;
         }
+        if let Some(session) = get_handle_mut::<Http2SessionHandle>(id) {
+            session.closed = true;
+        }
+        control::session_close(target);
     }
 }
 

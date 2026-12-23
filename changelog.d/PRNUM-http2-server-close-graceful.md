@@ -1,0 +1,1 @@
+`server.close()` of an http2 server closes its sessions as Node does: answers under way arrive whole, and a client in its TLS handshake may finish it or time out. It destroyed every connection, so a client saw a cut-off answer end as if it were complete.
