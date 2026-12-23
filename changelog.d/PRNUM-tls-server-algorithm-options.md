@@ -1,0 +1,1 @@
+`ciphers`, `sigalgs` and `ecdhCurve` of `tls`, `https` and `http2` servers restrict their clients as in Node. They were ignored, so a server accepted clients that Node refuses. A list with nothing that Perry has makes `createServer` throw.

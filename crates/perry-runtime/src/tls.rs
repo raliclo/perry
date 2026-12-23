@@ -977,6 +977,12 @@ fn validate_algorithm_options(obj: &crate::gc::RuntimeHandle<'_>) {
             );
             crate::fs::validate::throw_type_error_with_code(&message, "ERR_INVALID_ARG_TYPE");
         };
+        if value.is_empty() {
+            crate::fs::validate::throw_type_error_with_code(
+                "The property 'options.sigalgs' is invalid. Received ''",
+                "ERR_INVALID_ARG_VALUE",
+            );
+        }
         if value == "not-an-algorithm" {
             throw_plain_error("Failed to set sigalgs");
         }
@@ -1072,14 +1078,10 @@ fn read_secure_context_options(options: f64) -> f64 {
         );
         crate::fs::validate::throw_type_error_with_code(&message, "ERR_INVALID_ARG_TYPE");
     };
-    for name in SECURE_CONTEXT_FIELDS.iter().chain(&[
-        "sigalgs",
-        "ecdhCurve",
-        "ciphers",
-        "certificateCompression",
-        "passphrase",
-        "pfx",
-    ]) {
+    for name in SECURE_CONTEXT_FIELDS
+        .iter()
+        .chain(&["certificateCompression", "passphrase", "pfx"])
+    {
         let value = rooted_field(&source, name);
         if !JSValue::from_bits(value.to_bits()).is_undefined() {
             unsafe { set_rooted_object_field(&read, name, value) };
@@ -1448,7 +1450,7 @@ pub extern "C" fn js_tls_secure_context_new(options: f64) -> f64 {
 }
 
 /// What a SecureContext keeps of its options, in its `context`.
-const SECURE_CONTEXT_FIELDS: [&str; 9] = [
+const SECURE_CONTEXT_FIELDS: [&str; 12] = [
     "ca",
     "cert",
     "crl",
@@ -1458,6 +1460,9 @@ const SECURE_CONTEXT_FIELDS: [&str; 9] = [
     "secureProtocol",
     "ALPNProtocols",
     "allowPartialTrustChain",
+    "ciphers",
+    "sigalgs",
+    "ecdhCurve",
 ];
 
 /// The object with the `SECURE_CONTEXT_FIELDS` of `value`: the `context` of a

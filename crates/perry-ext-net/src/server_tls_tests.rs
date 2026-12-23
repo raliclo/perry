@@ -607,3 +607,37 @@ fn the_handshake_timeout_is_read_as_node_does() {
     assert_eq!(timeout(Some(f64::INFINITY)), Some(i32::MAX as u128));
     assert_eq!(timeout(Some(-1.0)), None);
 }
+
+#[test]
+fn the_algorithm_options_refuse_what_they_do_not_allow() {
+    let _serial = crate::test_serial();
+    let given = |ciphers: &str, sigalgs: &str, curves: &str| {
+        let text = |it: &str| (!it.is_empty()).then(|| it.to_owned());
+        ServerTls::new(ServerOptions {
+            ciphers: text(ciphers),
+            sigalgs: text(sigalgs),
+            curves: text(curves),
+            accept_unauthorized: true,
+            ..options(&["cause-ca"])
+        })
+        .unwrap()
+    };
+    let accepts = |tls: &Arc<ServerTls>, names: &[&str]| {
+        VERSIONS.map(|version| connect(tls, &client(names, version), "localhost").is_ok())
+    };
+    // The certificate is an RSA one.
+    let cases = [
+        (given("", "", ""), [true, true]),
+        (given("ECDHE-RSA-AES256-GCM-SHA384", "", ""), [true, true]),
+        (given("aECDSA", "", ""), [false, true]),
+        (given("TLS_AES_128_GCM_SHA256", "", ""), [false, true]),
+        (given("", "RSA+SHA256", ""), [true, false]),
+        (given("", "ecdsa_secp256r1_sha256", ""), [false, false]),
+        (given("", "", "P-384"), [true, true]),
+    ];
+    for (index, (tls, expected)) in cases.iter().enumerate() {
+        assert_eq!(accepts(tls, &[]), *expected, "case {index}");
+    }
+    // A client signs for its certificate under the same rule.
+    assert_eq!(accepts(&cases[4].0, &["localhost-cert"]), [true, false]);
+}

@@ -21,6 +21,7 @@ use rustls::{
 
 use crate::tls::{self, permissive, NodeVerifier, PeerIssuers};
 
+mod algorithms;
 mod choice;
 pub use choice::Choice;
 
@@ -43,6 +44,11 @@ pub struct ServerOptions {
     pub accept_unauthorized: bool,
     /// The first option given that would restrict clients and is not supported.
     pub unsupported: Option<&'static str>,
+    /// `ciphers`, an OpenSSL cipher string.
+    pub ciphers: Option<String>,
+    pub sigalgs: Option<String>,
+    /// `ecdhCurve`.
+    pub curves: Option<String>,
     pub alpn: Vec<Vec<u8>>,
     pub ticketer: Option<Arc<dyn ProducesTickets>>,
     /// Milliseconds; `None` is Node's 120 seconds.
@@ -156,6 +162,9 @@ impl ServerOptions {
                     _ => js_tls_effective_version_mask(context.get()),
                 },
                 unsupported: (!tls::is_empty_material(field(b"crl"))).then_some("crl"),
+                ciphers: crate::jsvalue_to_owned_string(field(b"ciphers")),
+                sigalgs: crate::jsvalue_to_owned_string(field(b"sigalgs")),
+                curves: crate::jsvalue_to_owned_string(field(b"ecdhCurve")),
                 ..Self::default()
             }
         }
@@ -339,7 +348,7 @@ impl ServerOptions {
     /// The DER certificate that `socket.setKeyCert(context)` changes to; `None`
     /// for a client, where it does nothing. Fails as in Node.
     pub fn key_cert(&self, server_side: bool) -> Result<Option<Vec<u8>>, OptionError> {
-        match self.certified_keys()?.1 {
+        match self.certified_keys(None)?.1 {
             _ if !server_side => Ok(None),
             Current::Pair(key) => Ok(Some(leaf(&key))),
             Current::OnlyCertificate => Err((
@@ -353,7 +362,10 @@ impl ServerOptions {
     /// As OpenSSL keeps them: a certificate of each type, and the keys that fit.
     /// A key without a certificate of its type is ignored. The second result is
     /// what the last key, or without keys the last certificate, points to.
-    fn certified_keys(&self) -> Result<(Vec<Arc<CertifiedKey>>, Current), OptionError> {
+    fn certified_keys(
+        &self,
+        schemes: Option<Arc<[SignatureScheme]>>,
+    ) -> Result<(Vec<Arc<CertifiedKey>>, Current), OptionError> {
         let invalid = |text: &str| ("ERR_SSL_CTX_USE_CERTIFICATE_CHAIN", text.to_owned());
         let mut chains = Vec::new();
         for pem in &self.cert {
@@ -386,6 +398,13 @@ impl ServerOptions {
             let Some((_, chain)) = chains.iter().rev().find(|(it, _)| *it == algorithm) else {
                 current = Current::Nothing;
                 continue;
+            };
+            let key: Arc<dyn rustls::sign::SigningKey> = match &schemes {
+                Some(schemes) => Arc::new(algorithms::RestrictedKey {
+                    key,
+                    schemes: schemes.clone(),
+                }),
+                None => key,
             };
             let certified = CertifiedKey::new(chain.clone(), key);
             let mismatch = rustls::InconsistentKeys::KeyMismatch;
@@ -424,20 +443,22 @@ impl Context {
                 format!("Perry does not support the \"{name}\" option of a server with requestCert: it would accept clients that Node refuses"),
             ));
         }
-        let versions = tls::protocol_versions(options.version_mask);
+        let mut versions = tls::protocol_versions(options.version_mask);
+        let provider = Arc::new(algorithms::provider(options, &mut versions)?);
+        let schemes = algorithms::schemes(options)?;
         if versions.is_empty() {
             return Err((
                 "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM",
                 "Perry serves TLS 1.2 and 1.3, and these options allow neither".into(),
             ));
         }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&versions)
             .map_err(|error| ("ERR_SSL_NO_PROTOCOLS_AVAILABLE", error.to_string()))?;
         let builder = if options.request_cert {
             builder.with_client_cert_verifier(Arc::new(AnyClient {
                 mandatory: !options.accept_unauthorized,
+                schemes: schemes.clone(),
             }))
         } else {
             builder.with_no_client_auth()
@@ -448,7 +469,7 @@ impl Context {
         if let Some(ticketer) = &options.ticketer {
             config.ticketer = ticketer.clone();
         }
-        let (keys, current) = options.certified_keys()?;
+        let (keys, current) = options.certified_keys(schemes)?;
         Ok(Self {
             keys,
             current,
@@ -631,6 +652,17 @@ impl ResolvesServerCert for NoCertificate {
 #[derive(Debug)]
 struct AnyClient {
     mandatory: bool,
+    /// What `sigalgs` allows the client to sign with.
+    schemes: Option<Arc<[SignatureScheme]>>,
+}
+
+impl AnyClient {
+    fn check_scheme(&self, scheme: SignatureScheme) -> Result<(), rustls::Error> {
+        if self.supported_verify_schemes().contains(&scheme) {
+            return Ok(());
+        }
+        Err(rustls::PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme.into())
+    }
 }
 
 impl ClientCertVerifier for AnyClient {
@@ -659,6 +691,7 @@ impl ClientCertVerifier for AnyClient {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.check_scheme(dss.scheme)?;
         permissive::verify_possession(message, cert, dss)
     }
 
@@ -668,11 +701,16 @@ impl ClientCertVerifier for AnyClient {
         cert: &CertificateDer<'_>,
         dss: &DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.check_scheme(dss.scheme)?;
         permissive::verify_possession(message, cert, dss)
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        permissive::offered_schemes()
+        let mut schemes = permissive::offered_schemes();
+        if let Some(allowed) = &self.schemes {
+            schemes.retain(|scheme| allowed.contains(scheme));
+        }
+        schemes
     }
 }
 

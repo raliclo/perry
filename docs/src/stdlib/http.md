@@ -239,9 +239,17 @@ only reports the slow client and leaves its socket open.
 
 Not supported with `requestCert`: `crl` and `SNICallback`, and `ALPNCallback` on
 a `tls` server, throw `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`, because ignoring them would let in clients
-that Node refuses. These options are ignored, so a server that uses them to
-restrict clients accepts more than in Node: `ciphers`, `sigalgs`, `ecdhCurve`
-and `secureOptions` (use `maxVersion` instead of `SSL_OP_NO_TLSv1_3`).
+that Node refuses. `secureOptions` is ignored, so a server that uses it to
+restrict clients accepts more than in Node (use `maxVersion` instead of
+`SSL_OP_NO_TLSv1_3`).
+
+`ciphers`, `sigalgs` and `ecdhCurve` restrict the clients of `tls`, `https` and
+`http2` servers. Perry has the ECDHE suites with AES-GCM and ChaCha20-Poly1305,
+the TLS 1.3 suites without CCM, and the groups X25519, P-256 and P-384. Anything
+else in a list is left out. `createServer` throws `ERR_SSL_NO_CIPHER_MATCH` for
+`ciphers` and `ERR_FEATURE_UNAVAILABLE_ON_PLATFORM` for `ecdhCurve` if nothing
+is left. The order of `ciphers` does not count: the client's order does.
+
 `honorCipherOrder`, `dhparam`, `pfx`, `pskCallback`,
 `ALPNCallback` and `certificateCompression` are ignored too, and an encrypted
 `key` with a `passphrase` throws.
