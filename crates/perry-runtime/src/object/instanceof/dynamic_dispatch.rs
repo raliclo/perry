@@ -113,21 +113,7 @@ pub extern "C" fn js_instanceof_dynamic(value: f64, mut type_ref: f64) -> f64 {
             });
         }
     }
-    // `proxy instanceof C` uses the proxy's `[[GetPrototypeOf]]`, which (absent a
-    // trap) forwards to the target — so it is equivalent to `target instanceof
-    // C`. The proxy itself is a small registered id with no class chain, so
-    // without this it always returned false. Unwrap nested proxies (drizzle
-    // aliases columns as `new Proxy(column, …)` and its `is(value, type)` brand
-    // check relies on `value instanceof type`). Bounded to guard a cycle.
     let mut value = value;
-    let lhs_non_proxy = {
-        let mut depth = 0;
-        while depth < 16 && crate::proxy_hooks::proxy_is_proxy(value) != 0 {
-            value = crate::proxy_hooks::proxy_target(value);
-            depth += 1;
-        }
-        depth < 16
-    };
     // Spec step (InstanceofOperator): an OWN user-defined `@@hasInstance`
     // overrides even native constructor brand checks. The native generic hook
     // lives on Function.prototype, so the own-property gate distinguishes an
@@ -176,6 +162,21 @@ pub extern "C" fn js_instanceof_dynamic(value: f64, mut type_ref: f64) -> f64 {
             }
         }
     }
+    // `proxy instanceof C` uses the proxy's `[[GetPrototypeOf]]`, which (absent a
+    // trap) forwards to the target — so it is equivalent to `target instanceof
+    // C`. The proxy itself is a small registered id with no class chain, so
+    // without this it always returned false. Unwrap nested proxies (drizzle
+    // aliases columns as `new Proxy(column, …)` and its `is(value, type)` brand
+    // check relies on `value instanceof type`). Bounded to guard a cycle.
+    // The hooks above were handed the proxy itself.
+    let lhs_non_proxy = {
+        let mut depth = 0;
+        while depth < 16 && crate::proxy_hooks::proxy_is_proxy(value) != 0 {
+            value = crate::proxy_hooks::proxy_target(value);
+            depth += 1;
+        }
+        depth < 16
+    };
     // #6558 sibling: `mod instanceof WebAssembly.Module` for the wasm-host
     // module wrapper. Its `[[Prototype]]` does not reach the namespace ctor's
     // `.prototype`, so brand-check its GC-aware internal wrapper identity.
