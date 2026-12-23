@@ -915,35 +915,7 @@ fn transform_pipe_chain_applies_callback_output() {
 }
 
 #[test]
-fn compose_source_transform_applies_stage_snapshot() {
-    TRANSFORM_THIS_HAS_STREAM_STATE.with(|matches| matches.borrow_mut().clear());
-
-    let mut chunks = crate::array::js_array_alloc(1);
-    chunks = crate::array::js_array_push_f64(chunks, string_value("ab"));
-    let src = js_node_stream_readable_from(box_pointer(chunks as *const u8));
-
-    let opts = crate::object::js_object_alloc(0, 1);
-    let transform_cb = js_closure_alloc(declared_fn!(transform_upper_callback, 3), 0);
-
-    js_object_set_field_by_name(
-        opts,
-        hidden_key(b"transform"),
-        box_pointer(transform_cb as *const u8),
-    );
-    let upper = js_node_stream_transform_new(box_pointer(opts as *const u8));
-
-    let mut args = crate::array::js_array_alloc(2);
-    args = crate::array::js_array_push_f64(args, src);
-    args = crate::array::js_array_push_f64(args, upper);
-    let composed = js_node_stream_compose_args(args);
-
-    assert_eq!(js_node_stream_collect_bytes(composed), b"AB".to_vec());
-    TRANSFORM_THIS_HAS_STREAM_STATE
-        .with(|matches| assert_eq!(matches.borrow().as_slice(), &[true]));
-}
-
-#[test]
-fn compose_snapshot_stage_error_reaches_only_composite_listener() {
+fn compose_stage_error_reaches_only_composite_listener() {
     crate::os::test_clear_process_event_listeners();
     ERROR_COUNT.with(|count| *count.borrow_mut() = 0);
     UNCAUGHT_STREAM_ERROR_COUNT.with(|count| *count.borrow_mut() = 0);
@@ -984,7 +956,9 @@ fn compose_snapshot_stage_error_reaches_only_composite_listener() {
         string_value("error"),
         box_pointer(listener as *const u8),
     );
-    let _ = crate::promise::js_promise_run_microtasks();
+    for _ in 0..20 {
+        let _ = crate::promise::js_promise_run_microtasks();
+    }
 
     let errors = ERROR_COUNT.with(|count| *count.borrow());
     let uncaught = UNCAUGHT_STREAM_ERROR_COUNT.with(|count| *count.borrow());
@@ -993,7 +967,7 @@ fn compose_snapshot_stage_error_reaches_only_composite_listener() {
 }
 
 #[test]
-fn compose_snapshot_read_throw_returns_errored_composite() {
+fn compose_read_throw_returns_errored_composite() {
     ERROR_COUNT.with(|count| *count.borrow_mut() = 0);
     let scope = crate::gc::RuntimeHandleScope::new();
     let message = scope.root_string_ptr(crate::string::js_string_from_bytes(
@@ -1028,10 +1002,6 @@ fn compose_snapshot_read_throw_returns_errored_composite() {
     let composite = catch_pipeline_throw(|| js_node_stream_compose_args(args.get_raw_const_ptr()))
         .expect("compose should convert a source read throw into a stream error");
     let composite = scope.root_nanbox_f64(composite);
-    assert!(!has_truthy_hidden(
-        composite.get_nanbox_f64(),
-        Slot::ComposePriming
-    ));
 
     let listener =
         scope.root_raw_mut_ptr(js_closure_alloc(declared_fn!(capture_error_listener, 1), 0));
@@ -1042,7 +1012,9 @@ fn compose_snapshot_read_throw_returns_errored_composite() {
         error_event.get_nanbox_f64(),
         box_pointer(listener.get_raw_const_ptr()),
     );
-    let _ = crate::promise::js_promise_run_microtasks();
+    for _ in 0..20 {
+        let _ = crate::promise::js_promise_run_microtasks();
+    }
 
     ERROR_COUNT.with(|count| assert_eq!(*count.borrow(), 1));
     assert!(stream_destroyed(composite.get_nanbox_f64()));

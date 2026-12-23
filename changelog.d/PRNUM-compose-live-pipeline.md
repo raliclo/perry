@@ -1,0 +1,1 @@
+fix(stream): `compose()` runs its stages live. As a middle stage of `pipeline()` it delivered nothing and reported success when its first stage was a Transform, and data that came after the call was lost. A composed stream keeps backpressure, and a stage error or an early close reaches it.

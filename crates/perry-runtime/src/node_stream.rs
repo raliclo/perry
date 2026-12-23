@@ -32,6 +32,7 @@ use crate::object::ObjectHeader;
 use crate::value::JSValue;
 
 pub(crate) mod async_iterator;
+mod compose;
 mod live_operators;
 mod readable_from_iterator;
 mod readable_from_promises;
@@ -1974,6 +1975,7 @@ use rooted_values::*;
 
 #[path = "node_stream_pipeline.rs"]
 mod pipeline;
+use compose::build_node_stream_compose;
 use pipeline::*;
 
 #[path = "node_stream_readwrite.rs"]
