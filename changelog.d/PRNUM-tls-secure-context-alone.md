@@ -1,0 +1,1 @@
+`tls.connect()` takes `ca`, `cert`, `key`, `minVersion` and `maxVersion` from a given `secureContext` alone, as Node does; the same options beside it had won, so a `ca` there could widen what the context trusts. `ALPNProtocols` and `checkServerIdentity` count on the connection only.

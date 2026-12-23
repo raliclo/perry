@@ -140,19 +140,6 @@ pub(crate) unsafe fn trusted_ca(option: Option<f64>) -> Option<Vec<Vec<u8>>> {
     }
 }
 
-unsafe fn option_value(options: f64, secure_context: f64, name: &str) -> Option<f64> {
-    unsafe {
-        crate::get_object_value_field(options, name).and_then(|value| {
-            let js = JsValue::from_bits(value.to_bits());
-            if js.is_undefined() {
-                crate::get_object_value_field(secure_context, name)
-            } else {
-                Some(value)
-            }
-        })
-    }
-}
-
 /// `ALPNProtocols`: an array of names, or the wire format in one buffer.
 ///
 /// # Safety
@@ -191,43 +178,47 @@ unsafe fn tls_client_config_data(options: f64) -> TlsClientConfigData {
         unsafe extern "C" {
             fn js_tls_secure_context_fields(value: f64) -> f64;
         }
-        let secure_context = crate::get_object_value_field(options, "secureContext")
+        // Reading a field allocates its name.
+        let roots = perry_ffi::TransientRootScope::enter();
+        let options = roots.root_nanbox(options);
+        let secure_context = crate::get_object_value_field(options.get(), "secureContext")
             .unwrap_or_else(|| f64::from_bits(JsValue::UNDEFINED.bits()));
         let secure_context = js_tls_secure_context_fields(secure_context);
-        let ca = trusted_ca(option_value(options, secure_context, "ca"));
-        let cert = option_value(options, secure_context, "cert")
-            .and_then(|value| value_bytes(value))
-            .unwrap_or_default();
-        let key = option_value(options, secure_context, "key")
-            .and_then(|value| value_bytes(value))
-            .unwrap_or_default();
-        let alpn_protocols = option_value(options, secure_context, "ALPNProtocols")
-            .map(|value| parse_alpn(value))
-            .unwrap_or_default();
+        let secure_context = roots.root_nanbox(secure_context);
         unsafe extern "C" {
             fn js_tls_effective_version_mask(options: f64) -> i32;
             fn js_is_truthy(value: f64) -> i32;
         }
-        // A given context decides alone: the connection's own option can neither
-        // widen nor narrow what it trusts.
-        let trust_options = if js_is_truthy(secure_context) != 0 {
-            secure_context
+        // A given context alone decides trust, the certificate and the versions.
+        // `ALPNProtocols` and `checkServerIdentity` are the connection's.
+        let material = if js_is_truthy(secure_context.get()) != 0 {
+            &secure_context
         } else {
-            options
+            &options
         };
+        let ca = trusted_ca(crate::get_object_value_field(material.get(), "ca"));
+        let cert = crate::get_object_value_field(material.get(), "cert")
+            .and_then(|value| value_bytes(value))
+            .unwrap_or_default();
+        let key = crate::get_object_value_field(material.get(), "key")
+            .and_then(|value| value_bytes(value))
+            .unwrap_or_default();
+        let alpn_protocols = crate::get_object_value_field(options.get(), "ALPNProtocols")
+            .map(|value| parse_alpn(value))
+            .unwrap_or_default();
         TlsClientConfigData {
             ca,
             cert,
             key,
             alpn_protocols,
-            version_mask: js_tls_effective_version_mask(options),
-            custom_identity: option_value(options, secure_context, "checkServerIdentity")
+            version_mask: js_tls_effective_version_mask(material.get()),
+            custom_identity: crate::get_object_value_field(options.get(), "checkServerIdentity")
                 .is_some_and(|value| {
                     let js = JsValue::from_bits(value.to_bits());
                     !js.is_undefined() && !js.is_null()
                 }),
             allow_partial_trust_chain: crate::get_object_value_field(
-                trust_options,
+                material.get(),
                 "allowPartialTrustChain",
             )
             .is_some_and(|value| js_is_truthy(value) != 0),
