@@ -191,7 +191,13 @@ pub unsafe extern "C" fn js_readable_stream_controller_close(stream_handle: f64)
             }
         }
     }
-    // Reader.closed promise resolves when stream closes and queue empties.
+    close_when_drained(id);
+    f64::from_bits(TAG_UNDEFINED)
+}
+
+/// A closed stream whose queue is empty: settle its reader's `closed` promise
+/// and its parked reads. The read that empties the queue does so otherwise.
+pub(super) unsafe fn close_when_drained(id: usize) {
     let (queue_empty, reader_id) = {
         match rs_rec(RsRef(id)).as_deref() {
             Some(s) => (s.chunks_empty(), s.reader_handle()),
@@ -209,7 +215,6 @@ pub unsafe extern "C" fn js_readable_stream_controller_close(stream_handle: f64)
         }
         close_pending(id);
     }
-    f64::from_bits(TAG_UNDEFINED)
 }
 
 #[unsafe(no_mangle)]

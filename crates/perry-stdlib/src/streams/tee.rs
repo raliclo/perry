@@ -9,9 +9,8 @@
 
 use super::state::{self, alloc_rs, rs_rec, with_rs, RsRef};
 use super::{
-    build_iter_result, byob, close_pending, error_pending, js_promise_resolve,
-    readable_clear_algorithms, stream_id, stream_value, throw_type_error, ReadableState,
-    ReadableStreamData,
+    build_iter_result, byob, error_pending, js_promise_resolve, readable_clear_algorithms,
+    stream_id, stream_value, throw_type_error, ReadableState, ReadableStreamData,
 };
 use perry_runtime::array::{js_array_alloc, js_array_push};
 use perry_runtime::closure::ClosureHeader;
@@ -34,6 +33,21 @@ pub(super) fn tee_source_of(branch: usize) -> Option<usize> {
 /// waiting, else queue it. Mirrors the default-reader path of
 /// `js_readable_stream_controller_enqueue`.
 pub(super) unsafe fn tee_deliver(branch: usize, chunk_bits: u64, is_byte: bool) {
+    // A branch that was tee'd itself is a source: its branches pull the chunk.
+    if tee_branches_of(branch).is_some() {
+        let size = if is_byte {
+            byob::chunk_byte_length(chunk_bits)
+        } else {
+            1.0
+        };
+        with_rs(RsRef(branch), |s| {
+            if s.state == ReadableState::Readable {
+                s.push_chunk(chunk_bits, size);
+            }
+        });
+        tee_schedule_pull(branch);
+        return;
+    }
     if super::native::collect_chunk(branch, chunk_bits) {
         return;
     }
@@ -68,8 +82,16 @@ pub(super) unsafe fn tee_deliver(branch: usize, chunk_bits: u64, is_byte: bool) 
     }
 }
 
-/// A branch has live read demand: a parked default read OR a parked BYOB read.
+/// A branch has live read demand: a parked default read OR a parked BYOB read,
+/// its own or one of a branch it was tee'd into.
 unsafe fn tee_branch_demand(a: usize, b: usize) -> bool {
+    if [a, b]
+        .into_iter()
+        .filter_map(tee_branches_of)
+        .any(|(a, b)| tee_branch_demand(a, b))
+    {
+        return true;
+    }
     if [a, b].iter().any(|&id| {
         with_rs(RsRef(id), |s| {
             !(s.read_request_count() == 0) || s.body_consumer.is_some()
@@ -87,24 +109,25 @@ pub(super) unsafe fn tee_close_branches(source: usize) {
     let Some((a, b)) = tee_branches_of(source) else {
         return;
     };
-    for branch in [a, b] {
-        let queue_empty = {
-            match rs_rec(RsRef(branch)).as_deref_mut() {
-                Some(s) => {
-                    if s.state == ReadableState::Readable {
-                        s.state = ReadableState::Closed;
-                    }
-                    s.chunks_empty()
-                }
-                None => true,
+    // Settling the parked reads allocates, which can move the streams.
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let [source, a, b] = [source, a, b].map(|id| super::state::Held::new(&scope, id));
+    for branch in [&a, &b] {
+        let branch = branch.id();
+        with_rs(RsRef(branch), |s| {
+            if s.state == ReadableState::Readable {
+                s.state = ReadableState::Closed;
             }
-        };
-        if queue_empty {
-            close_pending(branch);
+        });
+        if tee_branches_of(branch).is_some() {
+            // Its own branches discover the close as this one's just did.
+            tee_schedule_pull(branch);
+        } else {
+            super::controller::close_when_drained(branch);
         }
     }
-    settle_cancellations(a, b, &[]);
-    tee_unlink(source, a, b);
+    settle_cancellations(a.id(), b.id(), &[]);
+    tee_unlink(source.id(), a.id(), b.id());
 }
 
 /// The tee'd source errored — error both branches and drop the links.
@@ -114,11 +137,12 @@ pub(super) unsafe fn tee_error_branches(source: usize, reason_bits: u64) {
     let Some((a, b)) = tee_branches_of(source) else {
         return;
     };
+    let [source, a, b] = [source, a, b].map(|id| super::state::Held::new(&scope, id));
     // #6602: stamp the source itself terminal: nothing can drive it after the
     // unlink below, and a `Readable` source would leak its registry entry,
     // queued chunks and id.
     {
-        if let Some(s) = rs_rec(RsRef(source)).as_deref_mut() {
+        if let Some(s) = rs_rec(RsRef(source.id())).as_deref_mut() {
             if s.state == ReadableState::Readable {
                 s.state = ReadableState::Errored;
                 s.set_error_value(reason.get_nanbox_u64());
@@ -126,20 +150,20 @@ pub(super) unsafe fn tee_error_branches(source: usize, reason_bits: u64) {
             s.clear_chunks();
         }
     }
-    for branch in [a, b] {
-        {
-            if let Some(s) = rs_rec(RsRef(branch)).as_deref_mut() {
-                if s.state == ReadableState::Readable {
-                    s.state = ReadableState::Errored;
-                    s.set_error_value(reason.get_nanbox_u64());
-                    s.clear_chunks();
-                }
-            }
+    for branch in [&a, &b] {
+        let branch = branch.id();
+        let readable =
+            with_rs(RsRef(branch), |s| s.state == ReadableState::Readable).unwrap_or(false);
+        if tee_branches_of(branch).is_some() {
+            tee_error_branches(branch, reason.get_nanbox_u64());
+        } else if readable {
+            super::controller::error_readable_stream(branch, reason.get_nanbox_u64());
+        } else {
+            error_pending(branch, reason.get_nanbox_u64());
         }
-        error_pending(branch, reason.get_nanbox_u64());
     }
-    settle_cancellations(a, b, &[]);
-    tee_unlink(source, a, b);
+    settle_cancellations(a.id(), b.id(), &[]);
+    tee_unlink(source.id(), a.id(), b.id());
 }
 
 fn tee_unlink(source: usize, a: usize, b: usize) {
@@ -351,7 +375,7 @@ extern "C" fn tee_pull_microtask(
                 Some(s) => (
                     s.pop_chunk(),
                     s.state == ReadableState::Closed,
-                    s.pull_cb() != 0 || s.native_source.is_some(),
+                    s.pull_cb() != 0 || s.native_source.is_some() || s.tee_source().is_some(),
                     s.is_byte_stream,
                 ),
                 None => (None, true, false, false),
