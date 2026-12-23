@@ -251,6 +251,10 @@ fn scan_http_server_roots(visitor: &mut GcRootVisitor<'_>) {
             visitor.visit_nanbox_f64_slot(&mut sr.socket_value);
             visitor.visit_nanbox_f64_slot(&mut sr.header_values);
         }
+        // A late answer must not reach another client's session.
+        if let Some((turnloop_route::ResponseConnection::H2Session(session), _)) = sr.turnloop {
+            http2_server::session_payloads::name_session(session, visitor);
+        }
         scan_listener_roots(&mut sr.listeners, visitor);
         // #8163: `res.once(event, cb)` stores into a SECOND table that
         // `take_event_listeners` merges into every emit. It was never scanned,
@@ -269,7 +273,11 @@ fn scan_http_server_roots(visitor: &mut GcRootVisitor<'_>) {
             visitor.visit_i64_slot(cb);
         }
     });
-    iter_handles_of_mut::<Http2SessionHandle, _>(|session| {
+    // As a request's: `http2_server::session_payloads`.
+    perry_ffi::iter_handle_entries_of_mut::<Http2SessionHandle, _>(|id, session| {
+        if full_mark && !perry_ffi::handle_lifecycle::payload_edges_are_rooted(id) {
+            return;
+        }
         if session.owner_agent == perry_ffi::agent_post::current_agent() {
             visitor.visit_nanbox_f64_slot(&mut session.socket_value);
         }

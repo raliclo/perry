@@ -106,6 +106,7 @@ pub unsafe extern "C" fn js_ext_http2_stream_dispatch_property(
                 _ => undef,
             },
             "session" => get_handle::<Http2StreamHandle>(handle)
+                .filter(|s| s.session_handle != 0)
                 .map(|s| handle_to_pointer_f64(s.session_handle))
                 .unwrap_or(undef),
             "state" => empty_object_value(),

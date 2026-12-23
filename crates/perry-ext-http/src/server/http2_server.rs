@@ -47,6 +47,7 @@ pub(crate) mod dispatch;
 mod pump;
 pub(crate) mod server_stream;
 mod session;
+pub(crate) mod session_payloads;
 pub(crate) mod stream_state;
 mod turnloop_glue;
 mod turnloop_listen;
@@ -55,8 +56,8 @@ pub(crate) use controls::{
     numeric_value, queue_session_goaway, queue_session_ping, queue_session_settings,
 };
 pub(crate) use pump::{
-    emit_session_close, has_active_h2_clients, process_pending_h2, process_pending_h2_events,
-    try_recv_pending_h2_nonblocking,
+    emit_session_close, event_session, has_active_h2_clients, process_pending_h2,
+    process_pending_h2_events, try_recv_pending_h2_nonblocking,
 };
 #[cfg(test)]
 pub(crate) use session::tests::client_session as test_client_session;
@@ -106,6 +107,7 @@ pub(crate) fn scan_h2_pending_event_roots(visitor: &mut perry_ffi::GcRootVisitor
         visitor: &mut perry_ffi::GcRootVisitor<'_>,
     ) {
         for event in events {
+            session_payloads::name_session(event_session(event).unwrap_or(0), visitor);
             match event {
                 Http2PendingEvent::SessionSettingsCallback { callback, .. }
                 | Http2PendingEvent::SessionPingCallback { callback, .. } => {

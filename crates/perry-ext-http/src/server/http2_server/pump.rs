@@ -165,6 +165,7 @@ pub(super) fn emit_close_listeners(session_handle: i64) {
         }
         _ => return,
     };
+    super::session_payloads::park(session_handle);
     emit(handle_to_pointer_f64(session_handle), &listeners, || []);
 }
 
@@ -228,7 +229,7 @@ fn process_session_h2_events(session_handle: i64) {
 }
 
 /// The session an event belongs to.
-fn event_session(event: &Http2PendingEvent) -> Option<i64> {
+pub(crate) fn event_session(event: &Http2PendingEvent) -> Option<i64> {
     let stream_session =
         |stream: i64| get_handle::<Http2StreamHandle>(stream).map(|s| s.session_handle);
     match event {

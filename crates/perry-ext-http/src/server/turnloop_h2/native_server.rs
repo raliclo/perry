@@ -169,7 +169,7 @@ unsafe extern "C" fn accepted(closure: *const RawClosureHeader, _: JsThis, owner
             perry_ffi::set_closure_capture_f64(
                 callback.get() as *mut RawClosureHeader,
                 0,
-                session as f64,
+                session_word(session),
             );
             net::once(
                 socket.value(),
@@ -202,7 +202,7 @@ unsafe extern "C" fn accepted(closure: *const RawClosureHeader, _: JsThis, owner
         perry_ffi::set_closure_capture_f64(
             on_close.get() as *mut RawClosureHeader,
             0,
-            session as f64,
+            session_word(session),
         );
         net::once(
             socket.value(),
@@ -225,21 +225,21 @@ unsafe extern "C" fn accepted(closure: *const RawClosureHeader, _: JsThis, owner
     }
 }
 
+/// A session as a socket's callback captures it. A handle word keeps the id
+/// from being given to another session while the callback can still run.
+fn session_word(session: i64) -> f64 {
+    f64::from_bits(JsValue::from_handle(session as u64).bits())
+}
+
+unsafe fn captured_session(closure: *const RawClosureHeader) -> i64 {
+    let word = unsafe { perry_ffi::closure_capture_f64(closure, 0) };
+    (word.to_bits() & 0xFFFF_FFFF_FFFF) as i64
+}
+
 /// Node emits a server session's `'close'` from its socket's `'close'`.
-unsafe extern "C" fn socket_closed(closure: *const RawClosureHeader, this: JsThis) -> f64 {
-    use crate::server::http2_server::{emit_session_close, Http2SessionHandle};
-    unsafe {
-        let session = perry_ffi::closure_capture_f64(closure, 0) as i64;
-        let refused = perry_ffi::get_handle::<Http2SessionHandle>(session)
-            .is_some_and(|session| session.encrypted)
-            && net::handshake_failed(net::state(this.as_f64()));
-        emit_session_close(session);
-        if refused {
-            // It holds the socket, and no program ever saw it.
-            perry_ffi::drop_handle(session);
-        }
-        undefined()
-    }
+unsafe extern "C" fn socket_closed(closure: *const RawClosureHeader, _: JsThis) -> f64 {
+    crate::server::http2_server::emit_session_close(unsafe { captured_session(closure) });
+    undefined()
 }
 
 /// Node's `onSocketClose` and `onerror` of a TLS server: a client that never
@@ -262,7 +262,7 @@ unsafe extern "C" fn handshake_error(
 
 unsafe extern "C" fn secure_ready(closure: *const RawClosureHeader, _: JsThis) -> f64 {
     unsafe {
-        let session = perry_ffi::closure_capture_f64(closure, 0) as i64;
+        let session = captured_session(closure);
         let Some(socket) = Target::Session(session).socket() else {
             return undefined();
         };
@@ -427,31 +427,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_session_of_a_refused_client_is_dropped() {
+    fn a_closed_session_lets_go_of_its_socket() {
         crate::test_runtime::install();
-        for (secure, kept) in [(true, false), (false, true)] {
-            let scope = TransientRootScope::enter();
-            // No handshake ran on it.
-            let socket = scope.root_nanbox(net::new_socket(net::ROUTE, undefined()));
-            let session = crate::server::http2_server::register_turnloop_server_session(
-                0,
-                socket.get(),
-                0,
-                secure,
-                "h2",
-                Http2SettingsState::default(),
-            );
-            let on_close = scope.root_addr(perry_ffi::alloc_closure(
-                perry_ffi::js_function_info!(socket_closed, 0; with_flags(perry_ffi::FN_BUILTIN)),
-                1,
-            ) as i64);
-            let on_close = on_close.get() as *mut RawClosureHeader;
-            unsafe {
-                perry_ffi::set_closure_capture_f64(on_close, 0, session as f64);
-                socket_closed(on_close, JsThis::from_f64(socket.get()));
-            }
-            assert_eq!(perry_ffi::handle_exists(session), kept);
-            perry_ffi::drop_handle(session);
+        let scope = TransientRootScope::enter();
+        let socket = scope.root_nanbox(net::new_socket(net::ROUTE, undefined()));
+        let session = crate::server::http2_server::register_turnloop_server_session(
+            0,
+            socket.get(),
+            0,
+            true,
+            "h2",
+            Http2SettingsState::default(),
+        );
+        assert!(Target::Session(session).socket().is_some());
+        let on_close = scope.root_addr(perry_ffi::alloc_closure(
+            perry_ffi::js_function_info!(socket_closed, 0; with_flags(perry_ffi::FN_BUILTIN)),
+            1,
+        ) as i64);
+        let on_close = on_close.get() as *mut RawClosureHeader;
+        unsafe {
+            perry_ffi::set_closure_capture_f64(on_close, 0, session_word(session));
+            socket_closed(on_close, JsThis::from_f64(socket.get()));
         }
+        assert!(Target::Session(session).socket().is_none());
+        assert!(perry_ffi::handle_lifecycle::is_parked(session));
     }
 }

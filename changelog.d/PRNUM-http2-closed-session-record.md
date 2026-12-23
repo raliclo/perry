@@ -1,0 +1,1 @@
+An http2 server lets go of the record of a closed session, with what its listeners hold, once the program does. It kept every one, so its memory grew with the number of clients it ever had. `stream.session` is `undefined` once the session closed.
