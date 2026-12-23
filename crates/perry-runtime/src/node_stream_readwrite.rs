@@ -1704,6 +1704,14 @@ fn invoke_read_once_inner(stream: f64, emit_default_error: bool) {
         )
     });
     if let Err(error) = result {
+        // node's `read()` calls no `_read` on an errored stream. A push before
+        // the throw cleared this flag, and with `autoDestroy: false` nothing
+        // else would stop the next call.
+        set_hidden_value(
+            s.get_nanbox_f64(),
+            hidden_read_invoked_key(),
+            f64::from_bits(TAG_TRUE),
+        );
         super::proto_methods::error_or_destroy(s.get_nanbox_f64(), error);
     }
     set_hidden_value(

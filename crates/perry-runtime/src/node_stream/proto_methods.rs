@@ -611,8 +611,12 @@ extern "C" fn ns_undestroy0(_c: *const ClosureHeader, this: crate::closure::JsTh
 }
 
 /// node's `errorOrDestroy(stream, err)`: destroy the stream with the error, or
-/// only emit it when `autoDestroy` is off.
+/// only emit it when `autoDestroy` is off. A stream that is destroyed already
+/// keeps its first outcome.
 pub(super) fn error_or_destroy(stream: f64, err: f64) {
+    if stream_destroyed(stream) {
+        return;
+    }
     if stream_auto_destroy_enabled(stream) {
         destroy_stream(stream, err);
     } else {
