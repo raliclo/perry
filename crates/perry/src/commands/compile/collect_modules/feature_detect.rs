@@ -31,14 +31,24 @@ use module_scans::{
     performance_now_calls, stmts_any_expr,
 };
 use text_gates::{
-    debug_hir_uses_bun_serve, debug_hir_uses_get_builtin_module, debug_hir_uses_regex,
-    debug_hir_uses_string_normalization, debug_hir_uses_url_engine,
+    debug_hir_uses_bun, debug_hir_uses_bun_serve, debug_hir_uses_get_builtin_module,
+    debug_hir_uses_regex, debug_hir_uses_string_normalization, debug_hir_uses_url_engine,
     debug_hir_uses_web_compression_stream, debug_hir_uses_zlib_brotli, debug_hir_uses_zlib_zstd,
     module_hir_debug,
 };
 
 #[path = "feature_detect/computed_members.rs"]
 mod computed_members;
+
+/// Does this module use Bun: the `Bun` global, or a value import from `"bun"`
+/// or a `"bun:*"` module?
+pub(crate) fn module_uses_bun(module: &perry_hir::Module) -> bool {
+    module.imports.iter().any(|import| {
+        !import.type_only
+            && !import.runtime_erased
+            && (import.source == "bun" || import.source.starts_with("bun:"))
+    }) || debug_hir_uses_bun(&module_hir_debug(module))
+}
 
 /// Select features after CJS open arms have been resolved, retaining the full
 /// graph for the detector's imported-enum and other producer facts.
@@ -738,7 +748,7 @@ fn detect_optional_feature_usage_with_capabilities(
         // Bare `Bun.*` calls have no import declaration. Lowering gives them
         // the same `module: "bun"` marker as imported calls; retain it so the
         // optimized runtime includes #9600's utility backends.
-        if hir_debug.contains("module: \"bun\"") || hir_debug.contains("NativeModuleRef(\"bun\")") {
+        if debug_hir_uses_bun(&hir_debug) {
             ctx.native_module_imports.insert("bun".to_string());
         }
         // #16579: `Bun.serve` runs on perry-ext-http's node:http server, whose

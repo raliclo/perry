@@ -878,6 +878,7 @@ fn collect_module_one(
     }
     ctx.patched_builtins.namespace_pairs = super::program_facts::namespace_pairs_on();
     perry_hir::set_patched_builtins(std::sync::Arc::new(ctx.patched_builtins.clone()));
+    perry_hir::set_import_meta_bun_names(ctx.import_meta_bun_names);
     let lower_result = perry_hir::lower_module_full_with_browser_context(
         solid_module.as_ref().unwrap_or(ast_module),
         &module_name,
@@ -900,6 +901,7 @@ fn collect_module_one(
         collected: Some(ctx.native_modules.len() + ctx.js_modules.len()),
         ..Default::default()
     });
+    ctx.import_meta_bun_names_missed |= perry_hir::take_import_meta_bun_names_missed();
     ctx.patched_builtins_lowered_modules += 1;
     perry_hir::clear_patched_builtins();
     perry_hir::clear_compile_packages_override();

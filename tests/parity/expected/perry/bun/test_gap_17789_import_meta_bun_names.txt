@@ -1,0 +1,13 @@
+types: string string string
+dir: true
+path: true
+file: test_gap_17789_import_meta_bun_names.ts test_gap_17789_import_meta_bun_names.ts test_gap_17789_import_meta_bun_names.ts
+destructured: true test_gap_17789_import_meta_bun_names.ts true
+renamed: true object
+object: true true test_gap_17789_import_meta_bun_names.ts true
+in: true true true
+not in: false
+enumerated: 0
+imported: import_meta_owner.ts true fixtures
+imported object: true import_meta_owner.ts true
+bun: 2

@@ -1,5 +1,11 @@
 //! Feature gates that read the `Debug` text of a module's lowered HIR.
 
+/// A direct `Bun.*` use or an imported Bun member, which lowering gives the
+/// same marker.
+pub(super) fn debug_hir_uses_bun(hir_debug: &str) -> bool {
+    hir_debug.contains(r#"module: "bun""#) || hir_debug.contains(r#"NativeModuleRef("bun")"#)
+}
+
 /// `Bun.serve(...)`, or `serve(...)` imported from "bun" (#16579). The static
 /// call lowers to `NativeMethodCall { module: "bun", class_name: None,
 /// object: None, method: "serve", .. }`, verbatim from `--print-hir`.

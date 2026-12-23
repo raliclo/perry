@@ -80,6 +80,11 @@ Resolution does not execute the target module. Missing runtime targets throw
 an error with code `ERR_MODULE_NOT_FOUND`. Static URLs refer to the resolved
 files; deploy those files when the application reads their contents.
 
+Bun's `import.meta.dir`, `import.meta.file` and `import.meta.path` (the module's
+directory, base name and full path) exist in every module of a program that uses
+Bun: the `Bun` global, a value import from `"bun"` or a `"bun:*"` module, or
+`--platform bun`. In any other program they are `undefined`, as in Node.
+
 For OpenCode v1.18.30, after installing its dependencies, run:
 
 ```sh

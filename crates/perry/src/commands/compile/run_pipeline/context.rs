@@ -32,6 +32,8 @@ pub(super) fn create(
     let mut ctx = CompilationContext::new(project_root.clone());
     ctx.macro_import_stack = args.macro_import_stack.clone();
     ctx.bun_platform = args.platform == JavaScriptPlatform::Bun;
+    // The one decision of #17789: `true` here gives every program the names.
+    ctx.import_meta_bun_names = ctx.bun_platform;
     ctx.native_browser_code_type = args.native_browser_code_type.map(|goal| goal.hir());
     // #10281: the package `exports` / `imports` resolvers rank `bun` above
     // `node` for this target, so a package shipping both entries resolves the

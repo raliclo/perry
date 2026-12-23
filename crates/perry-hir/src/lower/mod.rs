@@ -102,6 +102,8 @@ pub(crate) use expr_member::{
     wrap_private_guard, PRIV_OP_READ, PRIV_OP_WRITE,
 };
 mod expr_misc;
+mod import_meta_bun_names;
+pub use import_meta_bun_names::{set_import_meta_bun_names, take_import_meta_bun_names_missed};
 /// The Web constructors exported by node:buffer and the argument index
 /// of their options dictionary. A bare global is a live property read,
 /// while a resolved module export holds the intrinsic.
