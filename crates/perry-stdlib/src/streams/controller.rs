@@ -89,6 +89,25 @@ pub unsafe extern "C" fn js_readable_stream_controller_enqueue(
     result
 }
 
+/// ReadableByteStreamControllerProcessReadRequestsUsingQueue: a read waits
+/// behind queued bytes only when they came from a released reader's request.
+unsafe fn serve_read_requests_from_queue(held: &state::Held<'_>) {
+    while let Some((chunk, promise)) = with_rs(RsRef(held.id()), |s| {
+        if s.chunks_empty() {
+            return None;
+        }
+        let promise = s.shift_read_request()?;
+        Some((s.pop_chunk()?, promise))
+    })
+    .flatten()
+    {
+        let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let promise = scope.root_raw_mut_ptr(promise);
+        let result = build_iter_result(chunk, false);
+        js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
+    }
+}
+
 /// `transfer` is false only for a fresh chunk no program holds (a native
 /// producer's), which a byte stream then queues as it is.
 pub(super) unsafe fn controller_enqueue(stream_handle: f64, chunk: f64, transfer: bool) -> f64 {
@@ -126,7 +145,7 @@ pub(super) unsafe fn controller_enqueue(stream_handle: f64, chunk: f64, transfer
     } else {
         chunk_bits
     };
-    let _chunk_root = scope.root_nanbox_u64(chunk_bits);
+    let chunk_root = scope.root_nanbox_u64(chunk_bits);
     let (id, chunk) = (held.id(), f64::from_bits(chunk_bits));
     // #5989 + Node tick parity: a tee'd source's enqueue stays in the SOURCE
     // queue; branches receive chunks only through the demand-driven pull
@@ -142,9 +161,14 @@ pub(super) unsafe fn controller_enqueue(stream_handle: f64, chunk: f64, transfer
     }
     // A pending BYOB read (byte streams only) takes the chunk before the
     // default-read queue: the bytes land directly in the caller's view.
-    if is_byte_stream && byob::service_pending_with_chunk(id, chunk_bits) {
-        return f64::from_bits(TAG_UNDEFINED);
+    if is_byte_stream {
+        if byob::service_pending_with_chunk(id, chunk_bits) {
+            return f64::from_bits(TAG_UNDEFINED);
+        }
+        serve_read_requests_from_queue(&held);
     }
+    let (id, chunk_bits) = (held.id(), chunk_root.get_nanbox_u64());
+    let chunk = f64::from_bits(chunk_bits);
     let (popped, strategy_size_cb) = {
         match rs_rec(RsRef(id)).as_deref_mut() {
             Some(s) if s.state == ReadableState::Readable => {

@@ -262,7 +262,7 @@ unsafe fn maybe_pull_inner(stream_id: usize, force: bool) {
 /// True marks the stream as pulling: the caller runs the pull, now or in a
 /// microtask, and the decision is not taken again there.
 fn begin_pull(stream_id: usize, force: bool) -> bool {
-    let has_byob_pending = byob::has_pending(stream_id);
+    let has_byob_pending = byob::has_waiting_read(stream_id);
     with_rs(RsRef(stream_id), |s| {
         if s.state != ReadableState::Readable {
             return false;

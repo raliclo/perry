@@ -83,7 +83,7 @@ unsafe fn tee_branch_demand(a: usize, b: usize) -> bool {
     }) {
         return true;
     }
-    byob::has_pending(a) || byob::has_pending(b)
+    byob::has_waiting_read(a) || byob::has_waiting_read(b)
 }
 
 /// The tee'd source closed — close both branches (each drains its queue first,

@@ -19,6 +19,7 @@ use perry_runtime::buffer::TransferAs;
 /// names the transferred buffer and the class of the result. `extent` alone
 /// says which bytes the read covers.
 pub(super) struct ByobPending {
+    /// Null once the reader was released.
     pub(super) promise: *mut Promise,
     pub(super) view_bits: u64,
     pub(super) extent: ByobExtent,
@@ -39,10 +40,19 @@ pub(super) struct ByobExtent {
 
 unsafe impl Send for ByobPending {}
 
-/// True while at least one `read(view)` is parked on this stream — feeds
-/// the ShouldCallPull check in `maybe_pull`.
+/// True while a pull-into is parked on this stream.
 pub(super) fn has_pending(stream_id: usize) -> bool {
     with_rs(RsRef(stream_id), |s| !s.byob_pending_is_empty()).unwrap_or(false)
+}
+
+/// True while at least one `read(view)` waits on this stream — feeds the
+/// ShouldCallPull check in `maybe_pull`. A pull-into whose reader was released
+/// asks for nothing.
+pub(super) fn has_waiting_read(stream_id: usize) -> bool {
+    with_rs(RsRef(stream_id), |s| {
+        s.byob_extents.len() > usize::from(s.byob_front_is_released())
+    })
+    .unwrap_or(false)
 }
 
 /// What a caller-supplied view IS, so the fulfilled value is a view of the
@@ -540,16 +550,22 @@ unsafe fn filled_value(
     let source = || f64::from_bits(view.get_nanbox_u64());
     let elem_size = view_class(view.get_nanbox_u64()).map_or(1, |(_, size)| size);
     let rest = filled % elem_size;
-    if rest > 0 {
-        let tail = perry_runtime::buffer::view_range(source(), offset + filled - rest, rest, None)
-            .and_then(|tail| read_bytes_from_chunk(tail.to_bits()));
-        if let Some(tail) = tail {
-            let tail = alloc_uint8array_from_bytes(&tail);
-            with_rs(RsRef(held.id()), |s| s.push_chunk(tail, rest as f64));
-        }
-    }
+    queue_copy(held, source(), offset + filled - rest, rest);
     perry_runtime::buffer::view_range(source(), offset, filled - rest, Some(source()))
         .map_or_else(|| empty_value(view.get_nanbox_u64()), f64::to_bits)
+}
+
+/// Queue a copy of `len` bytes at `offset` in the buffer of `view`.
+unsafe fn queue_copy(held: &state::Held<'_>, view: f64, offset: usize, len: usize) {
+    if len == 0 {
+        return;
+    }
+    let bytes = perry_runtime::buffer::view_range(view, offset, len, None)
+        .and_then(|part| read_bytes_from_chunk(part.to_bits()));
+    if let Some(bytes) = bytes {
+        let chunk = alloc_uint8array_from_bytes(&bytes);
+        with_rs(RsRef(held.id()), |s| s.push_chunk(chunk, len as f64));
+    }
 }
 
 /// Fulfill a popped read with the elements it holds in the buffer of `view`,
@@ -567,7 +583,8 @@ unsafe fn settle(
 
 /// ReadableByteStreamControllerRespondInReadableState for a popped read whose
 /// buffer holds `extent.filled` bytes: settle it and the reads its trailing
-/// bytes fill, or park it again when they make no whole element.
+/// bytes fill, or park it again when they make no whole element. The bytes of a
+/// read whose reader was released are the next reader's.
 unsafe fn settle_or_park(
     held: &state::Held<'_>,
     promise: &perry_runtime::gc::RuntimeHandle<'_>,
@@ -575,7 +592,11 @@ unsafe fn settle_or_park(
     extent: ByobExtent,
 ) {
     let elem_size = view_class(view.get_nanbox_u64()).map_or(1, |(_, size)| size);
-    if extent.filled < elem_size {
+    if promise.get_raw_mut_ptr::<Promise>().is_null() {
+        let view = f64::from_bits(view.get_nanbox_u64());
+        queue_copy(held, view, extent.offset, extent.filled);
+        process_pending_using_queue(held, false);
+    } else if extent.filled < elem_size {
         park(held, promise, view, extent, true);
     } else {
         settle(held, promise, view, extent);
@@ -756,7 +777,10 @@ pub(super) fn byob_request_respond_with_new_view(stream_id: usize, view: f64) ->
         .map_or_else(|| empty_value(class.get_nanbox_u64()), f64::to_bits);
         if stream_closed {
             let result = build_iter_result(view, true);
-            js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
+            let promise = promise.get_raw_mut_ptr::<Promise>();
+            if !promise.is_null() {
+                js_promise_resolve(promise, f64::from_bits(result));
+            }
             close_pending_byob(held.id(), true);
         } else {
             let view = scope.root_nanbox_u64(view);
@@ -782,6 +806,21 @@ pub(super) unsafe fn service_pending_with_chunk(stream_id: usize, chunk_bits: u6
     }
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let held = state::Held::new(&scope, stream_id);
+    let chunk = scope.root_nanbox_u64(chunk_bits);
+    let released = with_rs(RsRef(held.id()), |s| {
+        s.byob_front_is_released()
+            .then(|| s.byob_pop_front())
+            .flatten()
+    })
+    .flatten();
+    if let Some(released) = released {
+        let ByobExtent { offset, filled, .. } = released.extent;
+        queue_copy(&held, f64::from_bits(released.view_bits), offset, filled);
+        if !has_pending(held.id()) {
+            return false;
+        }
+    }
+    let chunk_bits = chunk.get_nanbox_u64();
     let size = live_byte_len(f64::from_bits(chunk_bits)) as f64;
     with_rs(RsRef(held.id()), |s| s.push_chunk(chunk_bits, size));
     process_pending_using_queue(&held, true);
@@ -810,23 +849,38 @@ pub(super) unsafe fn close_pending_byob(stream_id: usize, views: bool) {
         };
         let result = build_iter_result(value, true);
         // Read after the allocations: the promise may have moved.
-        js_promise_resolve(drained_pending_at(&drained, k).0, f64::from_bits(result));
+        let promise = drained_pending_at(&drained, k).0;
+        if !promise.is_null() {
+            js_promise_resolve(promise, f64::from_bits(result));
+        }
     }
 }
 
 /// Stream errored: outstanding BYOB reads reject with the stored reason.
 pub(super) unsafe fn error_pending_byob(stream_id: usize, reason_bits: u64) {
-    let Some((drained, _)) = with_rs(RsRef(stream_id), |s| s.take_byob_pending()) else {
-        return;
-    };
+    if let Some((drained, _)) = with_rs(RsRef(stream_id), |s| s.take_byob_pending()) {
+        reject_drained(drained, reason_bits);
+    }
+}
+
+/// `releaseLock()`: the parked BYOB reads reject with `reason_bits`.
+pub(super) unsafe fn release_pending_byob(stream_id: usize, reason_bits: u64) {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let reason = scope.root_nanbox_u64(reason_bits);
+    if let Some(drained) = with_rs(RsRef(stream_id), |s| s.release_byob_pending()) {
+        reject_drained(drained, reason.get_nanbox_u64());
+    }
+}
+
+unsafe fn reject_drained(drained: f64, reason_bits: u64) {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let drained = scope.root_nanbox_f64(drained);
     let reason = scope.root_nanbox_u64(reason_bits);
     for k in 0..drained_len(&drained) {
-        js_promise_reject(
-            drained_pending_at(&drained, k).0,
-            f64::from_bits(reason.get_nanbox_u64()),
-        );
+        let promise = drained_pending_at(&drained, k).0;
+        if !promise.is_null() {
+            js_promise_reject(promise, f64::from_bits(reason.get_nanbox_u64()));
+        }
     }
 }
 

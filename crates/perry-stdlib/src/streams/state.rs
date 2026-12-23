@@ -661,6 +661,26 @@ impl ReadableStreamData {
             extent: self.byob_extents.pop_front().unwrap_or_default(),
         })
     }
+    /// `releaseLock()`: detach the parked reads as [`Self::take_byob_pending`]
+    /// does, but keep the head pull-into, now without a promise. Its request
+    /// stays valid, and what the source answers goes to the queue.
+    pub(super) fn release_byob_pending(&mut self) -> f64 {
+        let Some(view) = self.byob_front_view() else {
+            return undefined();
+        };
+        let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let view = scope.root_nanbox_f64(f64::from_bits(view));
+        let taken = scope.root_nanbox_f64(objects::queue_take(self.obj(), rs_slot::BYOB_PENDING));
+        self.byob_extents.truncate(1);
+        objects::queue_push(self.obj(), rs_slot::BYOB_PENDING, undefined());
+        objects::queue_push(self.obj(), rs_slot::BYOB_PENDING, view.get_nanbox_f64());
+        taken.get_nanbox_f64()
+    }
+    /// The reader of the head pull-into was released.
+    pub(super) fn byob_front_is_released(&self) -> bool {
+        !self.byob_pending_is_empty()
+            && promise_of(objects::queue_get(self.obj(), rs_slot::BYOB_PENDING, 0)).is_null()
+    }
     pub(super) fn byob_front_view(&self) -> Option<u64> {
         let obj = self.obj();
         (objects::queue_len(obj, rs_slot::BYOB_PENDING) >= 2)
@@ -1348,6 +1368,12 @@ pub(super) fn detach_reader(r: ReaderRef) {
     if let Some((obj, _)) = reader_object(r) {
         objects::set_slot(obj, reader_slot::STREAM, undefined());
         objects::set_slot(obj, reader_slot::LOCKED, f64::from_bits(TAG_FALSE));
+    }
+}
+
+pub(super) fn set_reader_closed_promise(r: ReaderRef, promise: *mut Promise) {
+    if let Some((obj, _)) = reader_object(r) {
+        objects::set_slot(obj, reader_slot::CLOSED_PROMISE, promise_value(promise));
     }
 }
 

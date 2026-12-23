@@ -1,16 +1,18 @@
 //! `ReadableStreamDefaultReader`: `read()`, `releaseLock()`, `closed`, `cancel()`, and the async iterator over a readable stream.
 
 use super::{
-    box_promise, build_iter_result, close_pending, js_array_alloc, js_array_push, js_closure_alloc,
-    js_closure_get_capture_ptr, js_closure_set_capture_ptr, js_nanbox_get_pointer, js_object_alloc,
-    js_object_set_field, js_object_set_keys, js_promise_new, js_promise_reason, js_promise_reject,
+    box_promise, build_iter_result, byob, close_pending, js_array_alloc, js_array_push,
+    js_closure_alloc, js_closure_get_capture_ptr, js_closure_set_capture_ptr,
+    js_nanbox_get_pointer, js_object_alloc, js_object_set_field, js_object_set_keys,
+    js_promise_mark_internally_handled, js_promise_new, js_promise_reason, js_promise_reject,
     js_promise_resolve, js_promise_state, js_promise_then, js_promise_value,
     js_readable_stream_cancel_inner, js_readable_stream_get_reader, js_stream_unwrap_handle,
-    js_string_from_bytes, js_value_is_promise, maybe_pull, provider_js_ffi_root_get_nanbox,
-    provider_js_ffi_root_push_nanbox, provider_js_ffi_root_scope_enter,
-    provider_js_ffi_root_scope_exit, reader_rec, reject_type_error, rejected_type_error, rs_rec,
-    state, stream_id, stream_value, transform, ArrayHeader, ClosureHeader, JSValue, JsFunctionInfo,
-    ObjectHeader, Promise, ReadableState, ReaderRef, RsRef, POINTER_MASK, TAG_UNDEFINED,
+    js_string_from_bytes, js_value_is_promise, make_type_error_with_code, maybe_pull, objects,
+    provider_js_ffi_root_get_nanbox, provider_js_ffi_root_push_nanbox,
+    provider_js_ffi_root_scope_enter, provider_js_ffi_root_scope_exit, reader_rec,
+    reject_type_error, rejected_type_error_with_code, rs_rec, state, stream_id, stream_value,
+    transform, with_rs, ArrayHeader, ClosureHeader, JSValue, JsFunctionInfo, ObjectHeader, Promise,
+    ReadableState, ReaderRef, RsRef, POINTER_MASK, TAG_UNDEFINED,
 };
 
 pub(super) extern "C" fn readable_from_chunk_fulfilled(
@@ -43,6 +45,9 @@ pub(super) extern "C" fn readable_from_chunk_rejected(
     js_promise_reject(promise, reason);
     f64::from_bits(TAG_UNDEFINED)
 }
+
+const INVALID: &str = "ERR_INVALID_STATE";
+const NOT_ATTACHED: &str = "Invalid state: The reader is not attached to a stream";
 
 pub(super) unsafe fn resolve_reader_read_value(promise: *mut Promise, value_bits: u64) {
     if std::env::var("PERRY_JSON_PATH").as_deref() == Ok("1") {
@@ -121,15 +126,13 @@ pub unsafe extern "C" fn js_reader_read(reader_handle: f64) -> *mut Promise {
             eprintln!("[STREAM] reader_read reader_id={reader_id:#x}");
         }
     }
-    let stream_id = match reader_rec(ReaderRef(reader_id)).as_deref() {
-        Some(r) if r.locked => r.stream_handle,
-        Some(_) => {
-            reject_type_error(
-                promise.get_raw_mut_ptr(),
-                "Reader is no longer locked to a stream",
-            );
-            return promise.get_raw_mut_ptr();
-        }
+    // The record ends with this statement: a refusal allocates.
+    let locked_stream = reader_rec(ReaderRef(reader_id))
+        .as_deref()
+        .map(|r| r.locked.then_some(r.stream_handle));
+    let stream_id = match locked_stream {
+        Some(Some(stream_id)) => stream_id,
+        Some(None) => return rejected_type_error_with_code(NOT_ATTACHED, INVALID),
         None => {
             reject_type_error(promise.get_raw_mut_ptr(), "Invalid reader");
             return promise.get_raw_mut_ptr();
@@ -257,9 +260,9 @@ pub(super) extern "C" fn readable_stream_iterator_return(
 ) -> f64 {
     let reader = closure_capture_value_get(closure);
     if reader.to_bits() != TAG_UNDEFINED {
-        unsafe {
-            let _ = js_reader_release_lock(reader);
-        }
+        // A `next()` that still waits stays in the stream and gets the next
+        // chunk, as in Node, where `return()` waits for it.
+        detach_from_stream(reader);
     }
     resolved_done_promise()
 }
@@ -340,11 +343,56 @@ pub unsafe extern "C" fn js_readable_stream_values(stream_handle: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_reader_release_lock(reader_handle: f64) -> f64 {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let reader = scope.root_nanbox_f64(reader_handle);
+    let Some(stream) = detach_from_stream(reader.get_nanbox_f64()) else {
+        return f64::from_bits(TAG_UNDEFINED);
+    };
+    let stream = state::Held::new(&scope, stream);
+    // ReadableStreamReaderGenericRelease: a pending `closed` rejects, a settled
+    // one is replaced by a rejected promise. Neither is an unhandled rejection.
+    let error = scope.root_nanbox_u64(make_type_error_with_code(
+        "Invalid state: Reader released",
+        INVALID,
+    ));
+    let reader_ref = || ReaderRef(stream_id(reader.get_nanbox_f64()));
+    let mut closed = js_reader_closed(reader.get_nanbox_f64());
+    if js_promise_state(closed) != 0 {
+        closed = js_promise_new();
+        state::set_reader_closed_promise(reader_ref(), closed);
+    }
+    js_promise_mark_internally_handled(closed);
+    js_promise_reject(closed, error.get_nanbox_f64());
+    // The parked reads reject, so that the next chunk is the next reader's.
+    let parked = with_rs(RsRef(stream.id()), |s| {
+        s.read_request_count() > 0 || !s.byob_pending_is_empty()
+    });
+    if parked != Some(true) {
+        return f64::from_bits(TAG_UNDEFINED);
+    }
+    let error = scope.root_nanbox_u64(make_type_error_with_code(
+        "Invalid state: Releasing reader",
+        INVALID,
+    ));
+    let reads = scope.root_nanbox_f64(
+        with_rs(RsRef(stream.id()), |s| s.take_read_requests())
+            .unwrap_or(f64::from_bits(TAG_UNDEFINED)),
+    );
+    for k in 0..objects::array_len(reads.get_nanbox_f64()) {
+        let promise = state::promise_of(objects::array_get(reads.get_nanbox_f64(), k));
+        js_promise_reject(promise, error.get_nanbox_f64());
+    }
+    byob::release_pending_byob(stream.id(), error.get_nanbox_u64());
+    f64::from_bits(TAG_UNDEFINED)
+}
+
+/// Take the lock from a reader and return its stream; `None` when it had none.
+/// A released reader is detached and stays inert.
+fn detach_from_stream(reader_handle: f64) -> Option<usize> {
     let reader = ReaderRef(stream_id(reader_handle));
-    // A released reader is detached and stays inert.
     let stream_id = match reader_rec(reader).as_deref() {
         Some(r) if r.locked => r.stream_handle,
-        _ => return f64::from_bits(TAG_UNDEFINED),
+        _ => return None,
     };
     state::detach_reader(reader);
     if let Some(s) = rs_rec(RsRef(stream_id)).as_deref_mut() {
@@ -352,7 +400,7 @@ pub unsafe extern "C" fn js_reader_release_lock(reader_handle: f64) -> f64 {
             s.set_reader_handle(None);
         }
     }
-    f64::from_bits(TAG_UNDEFINED)
+    Some(stream_id)
 }
 
 #[unsafe(no_mangle)]
@@ -378,7 +426,7 @@ pub unsafe extern "C" fn js_reader_cancel(reader_handle: f64, reason: f64) -> *m
         .map(|r| r.locked.then_some(r.stream_handle));
     let stream_id = match locked_stream {
         Some(Some(stream_id)) => stream_id,
-        Some(None) => return rejected_type_error("Reader is no longer locked to a stream"),
+        Some(None) => return rejected_type_error_with_code(NOT_ATTACHED, INVALID),
         None => {
             let scope = perry_runtime::gc::RuntimeHandleScope::new();
             let p = scope.root_raw_mut_ptr(js_promise_new());

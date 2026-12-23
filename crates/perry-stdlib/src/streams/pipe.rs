@@ -63,6 +63,9 @@ fn release_pipe_reader(readable_id: usize, reader_id: usize) {
     if let Some(s) = rs_rec(RsRef(readable_id)).as_deref_mut() {
         if s.reader_handle() == Some(reader_id) {
             s.set_reader_handle(None);
+            // A read the pipe still waits for would take the next reader's
+            // chunk. Its handlers do nothing once the pipe has ended.
+            s.take_read_requests();
         }
     }
     // The pipe's reader is never handed to JS: unlocking the stream drops
