@@ -419,9 +419,21 @@ pub(super) fn constant(ts: &[Token<'_>]) -> Result<Value, String> {
             inner
         };
         let binding = path(inner)?;
-        if !["process.", "navigator.", "worker_threads."]
-            .iter()
-            .any(|p| binding.starts_with(p))
+        if ![
+            "process.",
+            "navigator.",
+            "worker_threads.",
+            "buffer.",
+            "cluster.",
+            "constants.",
+            "crypto.",
+            "domain.",
+            "fs.",
+            "inspector.",
+            "path.",
+        ]
+        .iter()
+        .any(|p| binding.starts_with(p))
         {
             return Err("unknown runtime value provider".into());
         }

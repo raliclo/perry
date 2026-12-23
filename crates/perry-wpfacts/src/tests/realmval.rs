@@ -115,7 +115,7 @@ fn realmval_every_host_member_has_a_value() {
         })
         .collect();
     assert!(mods.len() > 20, "{mods:?}");
-    let mut skipped = Vec::new();
+    let (mut skipped, mut undeclared) = (Vec::new(), Vec::new());
     for (i, md) in mods.iter().copied().enumerate() {
         prelude += &format!("import * as M{i} from {md:?};\n");
         for (j, key) in own_keys(md).into_iter().enumerate() {
@@ -148,6 +148,8 @@ fn realmval_every_host_member_has_a_value() {
         let entry = crate::builtins::members::realm_entry(md).expect("declared");
         if crate::builtins::members::members_unstated(entry) {
             skipped.push(md);
+        } else if crate::builtins::members::members_undeclared(entry) {
+            undeclared.push(md);
         } else {
             reads.push(format!("(M{i} as any)[k]"));
         }
@@ -155,6 +157,28 @@ fn realmval_every_host_member_has_a_value() {
     assert_eq!(
         skipped,
         ["node:streams"],
+        "a module declaration lost its members"
+    );
+    undeclared.sort_unstable();
+    assert_eq!(
+        undeclared,
+        [
+            "node:argon2",
+            "node:bcrypt",
+            "node:better-sqlite3",
+            "node:bun",
+            "node:bun-pty",
+            "node:bun:ffi",
+            "node:bun:jsc",
+            "node:bun:sqlite",
+            "node:ffi",
+            "node:node-fetch",
+            "node:node-pty",
+            "node:perry",
+            "node:punycode",
+            "node:sharp",
+            "node:sqlite",
+        ],
         "a module declaration lost its members"
     );
     assert!(crate::builtins::declared_any("process", "permission"));

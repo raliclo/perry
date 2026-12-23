@@ -1936,6 +1936,12 @@ pub(crate) fn members_unstated(e: &RealmEntry) -> bool {
     matches!(e.own, [p] if p.key == "__module__")
 }
 
+/// Does declaration `e` name a module and no member of it at all
+/// (`provider = native`: `node:sqlite`, `node:bun`)?
+pub(crate) fn members_undeclared(e: &RealmEntry) -> bool {
+    e.kind == RealmKind::Namespace && e.own.is_empty()
+}
+
 /// Does the realm declare `name` on namespace `ns` (MATHB1)?
 pub(crate) fn ns_declares(ns: BuiltinNs, name: &str) -> bool {
     matches!(ns_member(ns, name), Some(Some(_)))

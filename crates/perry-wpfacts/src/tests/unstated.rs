@@ -110,8 +110,10 @@ fn a_submodule_tag_and_process_permission_are_not_claimed_absent() {
 
 /// Mechanism D: `node:os.constants`, `node:fs.constants`,
 /// `node:crypto.constants` and `node:v8.startupSnapshot` declare only
-/// `__module__`; their members come from a runtime table. A member read, by
-/// name or under a computed key, is not `undefined`, so the branch it takes
+/// `__module__`, `node:sqlite` and `node:punycode` nothing; their members come
+/// from a runtime table. Others list an export whose value depends on the
+/// program. A member read, by name or under a computed key, is not
+/// `undefined`, so the branch it takes
 /// runs, and a value stored on `os.constants.errno` is read back.
 #[test]
 fn a_constant_table_member_is_not_claimed_absent() {
@@ -122,6 +124,10 @@ fn a_constant_table_member_is_not_claimed_absent() {
         ("v8", "startupSnapshot.isBuildingSnapshot"),
         ("os", "constants[process.argv[2]]"),
         ("fs", "constants[process.argv[2]]"),
+        ("sqlite", "DatabaseSync"),
+        ("punycode", "decode"),
+        ("inspector/promises", "url"),
+        ("process", "disconnect"),
     ] {
         let src = format!(
             r#"
@@ -134,6 +140,20 @@ fn a_constant_table_member_is_not_claimed_absent() {
         let l = site(&src, "yes");
         assert!(!l.contains("verdict=dead"), "{module}.{member}: {l}");
     }
+    // The same member through the default export, a named import and `require`,
+    // and a member of the global `Bun`.
+    for read in [
+        "import m from 'node:sqlite'; const c: any = m.DatabaseSync;",
+        "import { DatabaseSync } from 'node:sqlite'; const c: any = DatabaseSync;",
+        "const m = require('node:sqlite'); const c: any = m.DatabaseSync;",
+        "import m from 'node:constants'; const c: any = (m as any).RSA_SSLV23_PADDING;",
+        "const c: any = Bun.file;",
+    ] {
+        let src =
+            format!("{read}\nconst plain: any = {{ yes: 1 }};\nif (c) console.log(plain.yes);\n");
+        let l = site(&src, "yes");
+        assert!(!l.contains("verdict=dead"), "{read}: {l}");
+    }
     let src = r#"
         import * as os from "node:os";
         class C { ["a" + "bc"]() { const r: any = { inner: 1 }; return r.inner; } }
@@ -143,4 +163,19 @@ fn a_constant_table_member_is_not_claimed_absent() {
     "#;
     let l = site(src, "inner");
     assert!(!l.contains("verdict=dead"), "{l}");
+}
+
+/// A key that no view of a module has still reads `undefined`.
+#[test]
+fn a_member_no_view_of_a_module_has_stays_absent() {
+    for read in [
+        "import m from 'node:util'; const c: any = (m as any).notThere;",
+        "import * as m from 'node:zlib'; const c: any = (m as any).notThere;",
+        "const m = require('node:cluster'); const c: any = m.notThere;",
+    ] {
+        let src =
+            format!("{read}\nconst plain: any = {{ yes: 1 }};\nif (c) console.log(plain.yes);\n");
+        let l = site(&src, "yes");
+        assert!(l.contains("verdict=dead"), "{read}: {l}");
+    }
 }

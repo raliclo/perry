@@ -624,3 +624,77 @@ fn live_iterator_realm_declarations_match_runtime() {
         );
     }
 }
+
+/// R-UNSTATED for the node modules a declaration describes and the runtime
+/// serves from its export lists (`native_module_enumerable_keys`): each key
+/// of the list is declared, and not as `undefined`: whether it holds a value
+/// can depend on the program. wpfacts reads an undeclared key, and one declared
+/// `undefined`, as `undefined`. A key that the module's namespace declares and
+/// its default export or `process` lacks is not reported. A declaration that
+/// states no member (`members_unstated`) claims nothing and is skipped.
+#[test]
+fn every_listed_node_module_export_is_declared() {
+    let _gc = crate::gc::GcSuppressScope::new();
+    crate::object::js_create_native_module_namespace(b"path".as_ptr(), 4);
+    let realm: serde_json::Value =
+        serde_json::from_str(include_str!(concat!(env!("OUT_DIR"), "/realm-v1.json")))
+            .expect("realm-v1.json");
+    let mut compared = 0;
+    let mut wrong = Vec::new();
+    for decl in realm["declarations"].as_array().expect("declarations") {
+        let name = decl["name"].as_str().expect("name");
+        // `process` is the default export of `node:process`.
+        let Some(module) = name
+            .strip_prefix("node:")
+            .or((name == "process").then_some(name))
+        else {
+            continue;
+        };
+        if decl["kind"].as_str() != Some("namespace") {
+            continue;
+        }
+        let props = decl["properties"].as_array().cloned().unwrap_or_default();
+        if props.iter().all(|p| p["key"] == "__module__") {
+            continue;
+        }
+        let keys = crate::object::native_module::native_module_enumerable_keys;
+        let base = module.strip_suffix(".default").unwrap_or(module);
+        let Some(listed) = keys(module).or_else(|| keys(base)) else {
+            continue;
+        };
+        let beside = |key: &str| {
+            let base = format!("node:{base}");
+            base != name
+                && realm["declarations"].as_array().is_some_and(|all| {
+                    let decl = all.iter().find(|d| d["name"] == base.as_str());
+                    let props = decl.and_then(|d| d["properties"].as_array());
+                    props.is_some_and(|p| {
+                        p.iter()
+                            .any(|p| p["key"] == key && p["value"]["kind"] != "undefined")
+                    })
+                })
+        };
+        // A process with an IPC channel holds this function under the key.
+        let ipc = |key: &str| {
+            let ipc = format!("%ProcessIPC%.{key}");
+            name == "process"
+                && realm["declarations"]
+                    .as_array()
+                    .is_some_and(|all| all.iter().any(|d| d["name"] == ipc.as_str()))
+        };
+        compared += 1;
+        for key in listed {
+            let key = std::str::from_utf8(key).expect("key");
+            let export = format!("{name}.{key}");
+            match props.iter().find(|p| p["key"] == key) {
+                None if !beside(key) => wrong.push(format!("{export}: undeclared")),
+                Some(p) if p["value"]["kind"] == "undefined" && !ipc(key) => {
+                    wrong.push(format!("{export}: declared undefined"))
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(compared > 20, "compared {compared} declarations");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}

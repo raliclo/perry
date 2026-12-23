@@ -293,6 +293,21 @@ pub(super) fn require_coercion_member(m: &mut Model, t: Tok, key: Key, dst: Node
     true
 }
 
+/// May `key` name an export of module `owner`, whose declaration names none
+/// (`members::members_undeclared`)? Perry's API manifest lists them; any other
+/// key is absent, which keeps a read on what a computed `import()` may yield
+/// precise. `default` is not asked: every module may have one.
+fn undeclared_export(m: &Model, owner: &str, key: Key, name: Option<&str>) -> bool {
+    let module = owner.strip_prefix("node:").unwrap_or(owner);
+    match name {
+        Some("default") => false,
+        Some(n) => perry_api_manifest::module_has_public_named_export(module, n),
+        None => perry_api_manifest::API_MANIFEST
+            .iter()
+            .any(|x| x.module == module && x.name != "default" && m.key_may_name_str(key, x.name)),
+    }
+}
+
 /// HOSTVAL what-if: a member of a host object the
 /// runtime makes reads the value the runtime's realm declaration gives it
 /// (realm-v1.json, generated from the `realm_decl!` sites of the runtime
@@ -303,7 +318,8 @@ pub(super) fn require_coercion_member(m: &mut Model, t: Tok, key: Key, dst: Node
 /// no shape for (`process.stdout`, `Temporal.Now`), a key its declaration
 /// chain lacks reads `undefined` (10.1.8.1) and a computed key reads every
 /// declared key it may spell. An accessor without declared effects and a
-/// runtime-computed value (`target(process.arch)`) stay unknown.
+/// runtime-computed value (`target(process.arch)`) stay unknown, and so does
+/// an export of a module that declares no member (`undeclared_export`).
 pub(super) fn hostval_load(
     m: &mut Model,
     t: Tok,
@@ -319,8 +335,19 @@ pub(super) fn hostval_load(
         return false;
     };
     let shapeless = m.native_shape(t).is_none();
+    let module = matches!(m.toks[t as usize], TokKind::Builtin(BuiltinNs::Module(_)));
+    let unstated = shapeless
+        && module
+        && members::members_undeclared(e)
+        && undeclared_export(m, e.name, key, name);
     match key {
-        Key::Named(a) => hostval_member(m, t, e, a, name.expect("named"), shapeless, dst),
+        Key::Named(a) => {
+            let name = name.expect("named");
+            if unstated {
+                crate::unstated_value(m, dst, &format!("{owner}.{name}"));
+            }
+            hostval_member(m, t, e, a, name, shapeless, dst)
+        }
         Key::Any(_) if shapeless => {
             let mut keys = Vec::new();
             let mut at = Some(e);
@@ -335,6 +362,9 @@ pub(super) fn hostval_load(
             for k in keys {
                 let a = m.atom(k);
                 tok_load(m, t, Key::Named(a), dst);
+            }
+            if unstated {
+                crate::unstated_value(m, dst, &format!("{owner}[computed]"));
             }
             let star = m.atom(crate::STAR_KEY);
             if opaque_written(m, t, star, NativeMiss::Load(dst)) {
