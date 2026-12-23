@@ -35,12 +35,12 @@ console.log(outcome(() => (0, eval)("{")), outcome(() => (0, eval)("{ var q = 1;
 console.log(outcome(() => new Function("{")), outcome(() => new Function("var a b")), outcome(() => new Function("/* a")));
 
 // Sources that the parser also reports, but that JavaScript accepts.
-const accepted = ["{}", "{ 1 }", "if (1) function f() {} 5", "if (0) for (a() in {}) ;", "010", "/* a */ 2", "'}'"];
+const accepted = ["{}", "{ 1 } 2", "if (1) function f() {} 5", "if (0) for (a() in {}) ;", "010", "/* a */ 2", "'}'"];
 for (const text of accepted) {
   const source = hidden(text);
   console.log(JSON.stringify(text), outcome(() => (0, eval)(source)), outcome(() => vm.runInThisContext(source)), outcome(() => new Function(source)));
 }
-console.log(outcome(() => (0, eval)("if (0) for (a() in {}) ;")), outcome(() => (0, eval)("{ 3 }")));
+console.log(outcome(() => (0, eval)("if (0) for (a() in {}) ;")), outcome(() => (0, eval)("{ 3 } 4")));
 function target(): boolean {
   return eval("new.target") === undefined;
 }
