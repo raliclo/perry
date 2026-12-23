@@ -774,6 +774,8 @@ mod termination;
 pub use termination::abandon_drains_after_termination;
 
 mod empty;
+#[cfg(test)]
+mod job_error_tests;
 
 #[cfg(test)]
 pub(crate) fn empty_checkpoint_eligible_for_test() -> bool {
