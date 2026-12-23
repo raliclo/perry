@@ -167,7 +167,9 @@ fn pipe_cleanup_does_not_swallow_destination_error() {
     destroy_stream(destination, error);
     let _ = crate::promise::js_promise_run_microtasks();
 
-    UNCAUGHT_STREAM_ERROR_COUNT.with(|count| assert_eq!(*count.borrow(), 1));
+    // The destination's error, and the source's: `pipe()` reads it on the next
+    // tick, and it has no `_read`. Node reports both.
+    UNCAUGHT_STREAM_ERROR_COUNT.with(|count| assert_eq!(*count.borrow(), 2));
     crate::os::test_clear_process_event_listeners();
 }
 

@@ -340,7 +340,7 @@ pub(super) fn add_pipeline_callback_listeners(
 }
 
 pub(super) fn wire_pipeline_pair(src: f64, dest: f64, end_dest: bool) {
-    // The `'pipe'` and `'resume'` listeners can collect.
+    // The `'pipe'` listeners can collect.
     let scope = crate::gc::RuntimeHandleScope::new();
     let src = scope.root_nanbox_f64(src);
     let dest = scope.root_nanbox_f64(dest);
@@ -351,9 +351,6 @@ pub(super) fn wire_pipeline_pair(src: f64, dest: f64, end_dest: bool) {
     install_pipe_destination_listeners(src.get_nanbox_f64(), dest.get_nanbox_f64());
     let pipe = literal_string_value(b"pipe");
     let _ = emit_stream_event(dest.get_nanbox_f64(), pipe, &[src.get_nanbox_f64()]);
-    set_readable_flowing(src.get_nanbox_f64(), f64::from_bits(TAG_TRUE));
-    let resume = literal_string_value(b"resume");
-    let _ = emit_stream_event(src.get_nanbox_f64(), resume, &[]);
 }
 
 pub(super) fn pipeline_stage_has_next(value: f64) -> bool {
@@ -947,17 +944,11 @@ pub(super) fn start_pipeline_readable(stream: f64) {
     if get_hidden_value(stream, hidden_readable_flag_key()).is_none() {
         return;
     }
-    // Flushing runs `'data'` listeners and `_read`, both of which can collect.
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let stream = scope.root_nanbox_f64(stream);
-    set_readable_flowing(stream.get_nanbox_f64(), f64::from_bits(TAG_TRUE));
-    flush_pending_readable_chunks(stream.get_nanbox_f64());
-    invoke_read_once(stream.get_nanbox_f64());
-    schedule_readable_from_drain(stream.get_nanbox_f64());
-    if stream_hidden_ended(stream.get_nanbox_f64())
-        || has_truthy_hidden(stream.get_nanbox_f64(), hidden_end_emitted_key())
-    {
-        end_pipe_destinations(stream.get_nanbox_f64());
+    if has_truthy_hidden(stream, hidden_end_emitted_key()) {
+        // No 'end' is to come that would end the destinations.
+        end_pipe_destinations(stream);
+    } else {
+        start_piped_readable(stream);
     }
 }
 

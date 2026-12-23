@@ -391,6 +391,7 @@ extern "C" fn ns_readable_resume_tick(
         if stream_hidden_ended(stream)
             && pending_readable_chunk_count(stream) == 0
             && !readable_is_paused(stream)
+            && !stream_destroyed(stream)
         {
             schedule_readable_end(stream);
         }

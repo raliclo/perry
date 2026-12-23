@@ -520,7 +520,11 @@ pub(super) fn pause_readable_stream(stream: f64) -> f64 {
 }
 
 pub(super) fn pause_readable_stream_after_unpipe(stream: f64) -> f64 {
-    if !stream_hidden_ended(stream) && !has_truthy_hidden(stream, hidden_end_emitted_key()) {
+    // What an ended source still holds waits for its next destination.
+    let drained = stream_hidden_ended(stream)
+        && pending_readable_chunk_count(stream) == 0
+        && !readable_chunks_nonempty(stream);
+    if !drained && !has_truthy_hidden(stream, hidden_end_emitted_key()) {
         let _ = pause_readable_stream(stream);
     }
     stream
@@ -544,12 +548,13 @@ pub(super) fn resume_readable_stream(stream: f64) -> f64 {
 
 /// The program's `resume()`: the stream flows from the next tick on, so a
 /// `'data'` listener added right after the call still sees what is buffered.
+/// That tick drains the buffer too: a drain queued here would run before it
+/// and hand out the same chunks.
 pub(super) fn resume_readable_stream_later(stream: f64) -> f64 {
     if get_hidden_value(stream, hidden_readable_flag_key()).is_some() {
         set_readable_flowing(stream, f64::from_bits(TAG_TRUE));
         let scope = crate::gc::RuntimeHandleScope::new();
         let stream = scope.root_nanbox_f64(stream);
-        schedule_readable_from_drain(stream.get_nanbox_f64());
         schedule_readable_resume(stream.get_nanbox_f64());
         return stream.get_nanbox_f64();
     }
@@ -649,15 +654,24 @@ pub(super) fn pipe_stream_to_destination(stream: f64, dest: f64, end_dest: bool)
         literal_string_value(b"pipe"),
         &[stream.get_nanbox_f64()],
     );
-    set_readable_flowing(stream.get_nanbox_f64(), f64::from_bits(TAG_TRUE));
-    let _ = emit_stream_event(
-        stream.get_nanbox_f64(),
-        literal_string_value(b"resume"),
-        &[],
-    );
-    flush_pending_readable_chunks(stream.get_nanbox_f64());
-    schedule_readable_from_drain(stream.get_nanbox_f64());
+    start_piped_readable(stream.get_nanbox_f64());
     dest.get_nanbox_f64()
+}
+
+/// node's `pipe()` calls `resume()` on a source that does not flow yet, so the
+/// destination gets nothing before the caller has gone on: a listener added to
+/// it right after `pipe()` or `pipeline()` sees every chunk.
+pub(super) fn start_piped_readable(stream: f64) {
+    if get_hidden_value(stream, hidden_readable_flag_key()).is_none() {
+        schedule_readable_from_drain(stream);
+    } else if !readable_is_flowing(stream) {
+        resume_readable_stream_later(stream);
+    } else if pending_readable_chunk_count(stream) > 0 {
+        super::read_more::schedule_flow(stream);
+    } else {
+        // The items of `Readable.from()` wait in the buffer alone.
+        schedule_readable_from_drain(stream);
+    }
 }
 
 fn is_small_native_handle_destination(value: f64) -> bool {
