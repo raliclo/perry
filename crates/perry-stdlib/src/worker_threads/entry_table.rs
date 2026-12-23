@@ -152,7 +152,7 @@ extern "C" fn worker_eval_not_compiled() {
 /// directory.
 fn worker_path(filename: f64) -> PathBuf {
     let value = JSValue::from_bits(filename.to_bits());
-    if value.is_string() {
+    if value.is_any_string() {
         let text = string_value_to_string(filename).unwrap_or_default();
         let path = Path::new(&text);
         // `$perryfs/...` is the binary's own virtual file system (a
