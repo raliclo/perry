@@ -1161,8 +1161,32 @@ pub(crate) fn is_live_readable(stream: f64) -> bool {
 
 /// The async iterator of a live Readable. The chunks buffered now are not the
 /// stream: a consumer that takes them for it loses what comes later.
+///
+/// The source keeps an `'error'` listener from here on, as node's `eos()`
+/// leaves one: its error reaches whoever reads the iterator.
 pub(crate) fn live_readable_iterator(stream: f64) -> Option<f64> {
-    is_live_readable(stream).then(|| build_readable_async_iterator(stream, true))
+    if !is_live_readable(stream) {
+        return None;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let info = crate::fn_info!(live_source_error, 1; with_declared(1));
+    let listener = scope.root_raw_mut_ptr(js_closure_alloc(info, 0));
+    let event = scope.root_nanbox_f64(string_value(b"error"));
+    add_stream_listener_for_event(
+        stream.get_nanbox_f64(),
+        event.get_nanbox_f64(),
+        listener.with_mut_ptr(|closure: *mut ClosureHeader| box_pointer(closure as *const u8)),
+    );
+    Some(build_readable_async_iterator(stream.get_nanbox_f64(), true))
+}
+
+extern "C" fn live_source_error(
+    _closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    _reason: f64,
+) -> f64 {
+    f64::from_bits(TAG_UNDEFINED)
 }
 
 /// Install node:stream's async iterator on a readable that is *not* a node:stream

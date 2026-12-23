@@ -58,6 +58,11 @@ await attempt("text of a failing stream", () => {
 
 await attempt("from", () => join(Readable.from(late())));
 await attempt("from an array stream", () => join(Readable.from(Readable.from(["a", "bc"]))));
+await attempt("from a failing stream", () => {
+  const source = late();
+  setTimeout(() => source.destroy(new Error("boom")), 6);
+  return join(Readable.from(source));
+});
 await attempt("from an ended stream", () => {
   const source = new PassThrough();
   source.end("abc");
