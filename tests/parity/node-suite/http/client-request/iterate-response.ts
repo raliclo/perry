@@ -113,6 +113,48 @@ await attempt("the connection drops", async () => {
   }
   return text;
 });
+// A response that is over before the loop begins emits nothing more.
+const settled = (source: AsyncIterable<Buffer>) => {
+  const late = wait(3000).then(() => "never settles");
+  const outcome = collect(source).then(
+    (text) => `ends: ${text}`,
+    (error) => `throws ${error.code} ${error.message}`,
+  );
+  return Promise.race([outcome, late]);
+};
+await attempt("dropped before the loop", async () => {
+  const response = await respond("/fails");
+  await new Promise((resolve) => response.on("close", resolve));
+  return `${(response.errored as any)?.code}, ${await settled(response)}`;
+});
+await attempt("destroyed before the loop", async () => {
+  const response = await respond();
+  response.destroy();
+  await new Promise((resolve) => response.on("close", resolve));
+  return `${response.errored}, ${await settled(response)}`;
+});
+await attempt("destroyed with an error", async () => {
+  const response = await respond();
+  response.on("error", () => {});
+  response.req.on("error", () => {});
+  response.destroy(Object.assign(new Error("own"), { code: "EOWN" }));
+  await new Promise((resolve) => response.on("close", resolve));
+  return settled(response);
+});
+await attempt("destroyed in the same turn", async () => {
+  const response = await respond();
+  response.destroy();
+  return settled(response);
+});
+await attempt("again after break", async () => {
+  const response = await respond();
+  for await (const _ of response) break;
+  return `${await settled(response)}; ${await settled(response)}`;
+});
+await attempt("again after the end", async () => {
+  const response = await respond();
+  return `${await settled(response)}; ${await settled(response)}; ${response.errored}`;
+});
 await attempt("by hand", async () => {
   const response = await respond();
   const iterator = response[Symbol.asyncIterator]();

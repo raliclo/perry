@@ -293,6 +293,7 @@ unsafe fn handle_incoming_transport_abort(request_handle: Handle, incoming: Hand
             with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| im.read.destroyed);
         if destroyed != Some(true) {
             client_incoming_read::mark_destroyed(incoming);
+            client_incoming_read::set_errored(incoming, error);
             fire_incoming_event(incoming, "aborted", None);
             fire_incoming_event(incoming, "error", Some(error));
             fire_incoming_event(incoming, "close", None);
@@ -320,6 +321,7 @@ pub(crate) unsafe fn handle_response_destroyed_event(request_handle: Handle) {
         fire_request_close_once(request_handle);
         let error =
             perry_ffi::error_value_with_code("aborted", "ECONNRESET", perry_ffi::ErrorKind::Error);
+        client_incoming_read::set_errored(incoming, f64::from_bits(error.bits()));
         fire_incoming_event(incoming, "error", Some(f64::from_bits(error.bits())));
         fire_incoming_event(incoming, "close", None);
     }

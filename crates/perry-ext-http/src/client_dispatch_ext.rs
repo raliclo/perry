@@ -259,6 +259,7 @@ fn is_incoming_message_property(name: &str) -> bool {
                 | "readableEnded"
                 | "closed"
                 | "destroyed"
+                | "errored"
         )
 }
 
@@ -444,6 +445,7 @@ unsafe extern "C" fn http_client_property_dispatch_ext(
             "readable" | "readableEnded" | "closed" | "destroyed" => {
                 crate::client_incoming_read::state_property(handle, name)
             }
+            "errored" => crate::client_incoming_read::errored(handle),
             "statusCode" => im::js_http_status_code(handle),
             "statusMessage" => {
                 let ptr = im::js_http_status_message(handle);
@@ -470,6 +472,11 @@ unsafe extern "C" fn http_client_property_set_dispatch_ext(
 ) -> i32 {
     unsafe {
         let name = name_str(property_ptr, property_len);
+        // Written by the runtime: a loop that stopped early destroyed it.
+        if name == "errored" && crate::client_surface::js_http_is_incoming_message(handle) != 0 {
+            crate::client_incoming_read::set_errored(handle, value);
+            return 1;
+        }
         if !agent_has(handle, name, is_agent_writable) {
             return 0;
         }

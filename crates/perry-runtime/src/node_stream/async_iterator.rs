@@ -676,6 +676,10 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
         }
     }
 
+    if is_client_response(stream) && seed_from_client_response(iterator, stream) {
+        return;
+    }
+
     // Already-terminal-before-attach: no future event will reach our listeners,
     // so seed the terminal state directly.
     if !readable_chunks_nonempty(stream) {
@@ -699,6 +703,51 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     // Start flow: delivers any already-buffered chunks via `data` (on the
     // resume/drain microtask) and schedules `end` if the source is finite.
     resume_iterator_source(stream);
+}
+
+/// The end of a client response that was destroyed before the loop began: its
+/// events may be over. Returns whether there is nothing to wait for.
+fn seed_from_client_response(iterator: f64, stream: f64) -> bool {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iterator = scope.root_nanbox_f64(iterator);
+    let stream = scope.root_nanbox_f64(stream);
+    let read =
+        |key: crate::runtime_state_key::NamedStateKey| key.read_value(stream.get_nanbox_f64());
+    let errored = read(crate::runtime_state_key!(b"errored"));
+    if crate::value::js_is_truthy(errored) != 0 {
+        iterator_set_error(iterator.get_nanbox_f64(), errored);
+        return true;
+    }
+    if read(crate::runtime_state_key!(b"destroyed")).to_bits() != TAG_TRUE {
+        return false;
+    }
+    let ended = read(crate::runtime_state_key!(b"readableEnded")).to_bits() == TAG_TRUE;
+    if !ended && read(crate::runtime_state_key!(b"closed")).to_bits() == TAG_TRUE {
+        let reason = pipeline_premature_close_error();
+        iterator_set_error(iterator.get_nanbox_f64(), reason);
+    } else {
+        // Node reports no error for a destroy() that has not emitted 'close'.
+        iterator_set_stream_ended(iterator.get_nanbox_f64());
+    }
+    true
+}
+
+/// Node's `errored` of a client response a loop left early.
+fn mark_client_response_aborted(stream: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let ended = crate::runtime_state_key!(b"readableEnded").read_value(stream.get_nanbox_f64());
+    let Some(set) = crate::object::handle_property_set_dispatch() else {
+        return;
+    };
+    if ended.to_bits() == TAG_TRUE {
+        return;
+    }
+    let message = crate::string::js_string_from_bytes(b"aborted".as_ptr(), 7);
+    crate::node_submodules::register_error_code_pub(message, "ECONNRESET");
+    let error = box_pointer(crate::error::js_error_new_with_message(message) as *const u8);
+    let handle = (stream.get_nanbox_u64() & crate::value::POINTER_MASK) as i64;
+    unsafe { set(handle, b"errored".as_ptr(), 7, error) };
 }
 
 fn remove_iterator_listener(
@@ -987,6 +1036,9 @@ extern "C" fn ns_readable_iterator_return(
             };
             let reason = scope.root_nanbox_f64(reason);
             destroy_stream(stream.get_nanbox_f64(), reason.get_nanbox_f64());
+            if is_client_response(stream.get_nanbox_f64()) {
+                mark_client_response_aborted(stream.get_nanbox_f64());
+            }
         }
     }
     readable_iterator_done()

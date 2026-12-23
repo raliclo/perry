@@ -43,6 +43,8 @@ pub struct ReadState {
     pub request_error: bool,
     /// The request's `'close'` follows this message's.
     pub request_close: bool,
+    /// `res.errored`, NaN-boxed: why the message was destroyed; 0 is `null`.
+    pub errored: u64,
     /// `(wrapper, original)` for `once()` listeners so `removeListener(original)`
     /// finds the wrapper that was registered.
     pub once_targets: Vec<(i64, i64)>,
@@ -552,6 +554,7 @@ pub(crate) unsafe fn destroy(handle: Handle, error: Option<f64>) -> f64 {
         im.read.destroyed = true;
         im.read.close_pending = true;
         im.read.pending_error = error.map_or(0, f64::to_bits);
+        im.read.errored = im.read.pending_error;
         im.body.clear();
         let unread = !(im.complete && im.read.ended);
         im.read.request_close = unread && request.is_some();
@@ -570,6 +573,7 @@ pub(crate) unsafe fn destroy(handle: Handle, error: Option<f64>) -> f64 {
         if let Some(thrown) = thrown {
             with_handle_mut::<IncomingMessageHandle, _, _>(handle, |im| {
                 im.read.pending_error = thrown.to_bits();
+                im.read.errored = im.read.pending_error;
                 im.read.request_close = false;
             });
         } else if let Some(request) = request {
@@ -840,6 +844,19 @@ pub(crate) unsafe fn unshift(handle: Handle, args: &[f64]) -> f64 {
         queue_drain(handle);
     }
     bool_value(true)
+}
+
+/// Keep `error` as `res.errored`.
+pub(crate) fn set_errored(incoming: Handle, error: f64) {
+    with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
+        im.read.errored = error.to_bits();
+    });
+}
+
+pub(crate) fn errored(incoming: Handle) -> f64 {
+    with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| im.read.errored)
+        .filter(|error| *error != 0)
+        .map_or_else(null_value, f64::from_bits)
 }
 
 /// `res.readable`, `res.readableEnded`, `res.closed`, `res.destroyed`.
