@@ -1,0 +1,1 @@
+A program class named like a built-in (`Transform`, `Writable`, `Date`, `URLSearchParams`, `Uint8Array`, ...) stays the parent of a subclass that has no constructor of its own or calls `super(...args)`. Such a subclass was built as the built-in, which aborted, threw or left its fields unset.

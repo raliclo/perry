@@ -45,17 +45,20 @@ pub(super) fn emit_default_error_init(
         {
             return false;
         }
-        if matches!(
-            pname.as_str(),
-            "Error"
-                | "TypeError"
-                | "RangeError"
-                | "ReferenceError"
-                | "SyntaxError"
-                | "URIError"
-                | "EvalError"
-                | "AggregateError"
-        ) {
+        // A program class of that name is no Error, whatever it extends.
+        if !ctx.classes.contains_key(&pname)
+            && matches!(
+                pname.as_str(),
+                "Error"
+                    | "TypeError"
+                    | "RangeError"
+                    | "ReferenceError"
+                    | "SyntaxError"
+                    | "URIError"
+                    | "EvalError"
+                    | "AggregateError"
+            )
+        {
             error_kind = Some(pname);
             break;
         }

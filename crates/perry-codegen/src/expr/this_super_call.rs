@@ -469,7 +469,7 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
             let map_set_kind = ctx
                 .classes
                 .get(&current_class_name)
-                .and_then(|c| c.extends_name.as_deref())
+                .and_then(|c| crate::lower_call::builtin_parent_name(ctx, c))
                 .and_then(|p| match p {
                     "Map" => Some(0i32),
                     "Set" => Some(1i32),
@@ -508,7 +508,7 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
             let is_usp = ctx
                 .classes
                 .get(&current_class_name)
-                .and_then(|c| c.extends_name.as_deref())
+                .and_then(|c| crate::lower_call::builtin_parent_name(ctx, c))
                 .map(|p| p == "URLSearchParams")
                 .unwrap_or(false);
             if is_usp {
@@ -537,7 +537,7 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
             let is_dom_exception = ctx
                 .classes
                 .get(&current_class_name)
-                .and_then(|c| c.extends_name.as_deref())
+                .and_then(|c| crate::lower_call::builtin_parent_name(ctx, c))
                 .map(|p| p == "DOMException")
                 .unwrap_or(false);
             if is_dom_exception {
@@ -1741,17 +1741,20 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
                 let mut cur = Some(effective_parent_name.clone());
                 let mut depth = 0usize;
                 while let Some(pname) = cur {
-                    if matches!(
-                        pname.as_str(),
-                        "Error"
-                            | "TypeError"
-                            | "RangeError"
-                            | "ReferenceError"
-                            | "SyntaxError"
-                            | "URIError"
-                            | "EvalError"
-                            | "AggregateError"
-                    ) {
+                    // A program class of that name is no Error.
+                    if !ctx.classes.contains_key(&pname)
+                        && matches!(
+                            pname.as_str(),
+                            "Error"
+                                | "TypeError"
+                                | "RangeError"
+                                | "ReferenceError"
+                                | "SyntaxError"
+                                | "URIError"
+                                | "EvalError"
+                                | "AggregateError"
+                        )
+                    {
                         found = Some(pname);
                         break;
                     }

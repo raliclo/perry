@@ -84,8 +84,11 @@ fn publish_lowered_fn_artifacts(llmod: &mut LlModule, artifacts: LoweredFnArtifa
 
 /// The node-stream base a no-own-ctor class initializes through a runtime
 /// helper instead of a parent constructor symbol.
-fn builtin_stream_parent_runtime(class: &perry_hir::Class) -> Option<&'static str> {
-    match class.extends_name.as_deref() {
+fn builtin_stream_parent_runtime(
+    ctx: &FnCtx<'_>,
+    class: &perry_hir::Class,
+) -> Option<&'static str> {
+    match crate::lower_call::builtin_parent_name(ctx, class) {
         Some("Writable") => Some("js_node_stream_writable_subclass_init"),
         Some("Duplex") => Some("js_node_stream_duplex_subclass_init"),
         Some("Transform") => Some("js_node_stream_transform_subclass_init"),
@@ -100,7 +103,7 @@ fn builtin_stream_parent_runtime(class: &perry_hir::Class) -> Option<&'static st
 /// implicitly forwards to its own super), and stopping at a dynamic heritage
 /// edge or at a name that is not a local class.
 fn synthesized_super_parent(ctx: &FnCtx<'_>, class: &perry_hir::Class) -> Option<String> {
-    if builtin_stream_parent_runtime(class).is_some() {
+    if builtin_stream_parent_runtime(ctx, class).is_some() {
         return None;
     }
     let mut effective_parent: Option<&str> = class.extends_name.as_deref();
@@ -1254,11 +1257,9 @@ pub(super) fn compile_method(
         // `#field`); the classes after it are installed by the tail below.
         let local_parent_ctor = if class.constructor.is_none() && dynamic_parent_owner.is_none() {
             synthesized_super_parent(&ctx, class).filter(|parent| {
-                !matches!(parent.as_str(), "Readable" | "PassThrough")
-                    && ctx
-                        .classes
-                        .get(parent.as_str())
-                        .is_some_and(|pc| pc.constructor.is_some())
+                ctx.classes
+                    .get(parent.as_str())
+                    .is_some_and(|pc| pc.constructor.is_some())
             })
         } else {
             None
@@ -1311,7 +1312,7 @@ pub(super) fn compile_method(
             && !live_super
             && (class.extends_name.is_some() || class.extends_expr.is_some())
         {
-            let builtin_parent_runtime = builtin_stream_parent_runtime(class);
+            let builtin_parent_runtime = builtin_stream_parent_runtime(&ctx, class);
             let effective_parent_owned = synthesized_super_parent(&ctx, class);
             let effective_parent: Option<&str> = effective_parent_owned.as_deref();
             // Wall 51: a class with a DYNAMIC parent (`extends_expr`, e.g.

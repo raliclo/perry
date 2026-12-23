@@ -190,6 +190,16 @@ pub(crate) fn exotic_builtin_base_in_chain<'c>(
     })
 }
 
+/// The built-in class `class` extends, by name. A program class of the same
+/// name (`class Transform {}`) is the parent instead, unless lowering tagged
+/// the parent as the native export (`native_extends`).
+pub(crate) fn builtin_parent_name<'c>(ctx: &FnCtx<'c>, class: &'c Class) -> Option<&'c str> {
+    class.extends_name.as_deref().filter(|name| {
+        class.native_extends.is_some()
+            || (class.extends.is_none() && !ctx.classes.contains_key(*name))
+    })
+}
+
 /// The non-class name the ctor-less `extends_name` walk from `class` ends at,
 /// or `None` when an ancestor owns construction (see
 /// [`native_instance_base_in_chain`]).
