@@ -1,0 +1,1 @@
+`pipeline()` takes an http response, a client request or any stream it knows by its methods as a stage: `pipeline(fs.createReadStream(file), response)` threw ERR_INVALID_ARG_TYPE, which ended a server whose handler did not catch it.

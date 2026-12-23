@@ -95,6 +95,46 @@ pub(super) fn is_pipeline_stream(value: f64) -> bool {
         || is_fs_write_stream(value)
 }
 
+/// A stream without node:stream's state: an http response or client request,
+/// a socket, a stream of another library. It is what node's `isNodeStream`
+/// takes by its methods, and is driven through them.
+pub(super) fn is_method_stream(value: f64) -> bool {
+    let bits = value.to_bits();
+    let handle = bits & crate::value::TAG_MASK == crate::value::HANDLE_TAG;
+    if is_pipeline_stream(value)
+        || !(handle || JSValue::from_bits(bits).is_pointer())
+        || is_callable_value(value)
+        || is_array_like_value(value)
+    {
+        return false;
+    }
+    // Reading a handle's method allocates its bound function.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(value);
+    let has = |name: crate::runtime_state_key::NamedStateKey| {
+        is_callable_value(name.read_value(stream.get_nanbox_f64()))
+    };
+    has(crate::runtime_state_key!(b"on"))
+        && (has(crate::runtime_state_key!(b"write")) || has(crate::runtime_state_key!(b"pipe")))
+}
+
+/// Destroy a pipeline's stage; a [`is_method_stream`] one through its own
+/// `destroy(err)`.
+fn destroy_pipeline_stage(stage: f64, err: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stage = scope.root_nanbox_f64(stage);
+    let err = scope.root_nanbox_f64(err);
+    if !is_method_stream(stage.get_nanbox_f64()) {
+        destroy_stream(stage.get_nanbox_f64(), err.get_nanbox_f64());
+        return;
+    }
+    let destroy = crate::runtime_state_key!(b"destroy");
+    if is_callable_value(destroy.read_value(stage.get_nanbox_f64())) {
+        let args = [err.get_nanbox_f64()];
+        unsafe { destroy.call_value(stage.get_nanbox_f64(), args.as_ptr(), args.len()) };
+    }
+}
+
 /// A non-source pipeline stage node's `Duplex.from` rejects with
 /// `ERR_INVALID_ARG_TYPE`: a non-string primitive, or an object with none of
 /// the stream, iterator, promise, web-stream or `{ readable, writable }`
@@ -165,20 +205,31 @@ pub(super) fn is_fs_write_stream(value: f64) -> bool {
     crate::fs_hook_slots::is_fs_stream_instance_value(value, "WriteStream")
 }
 
-/// Register a pipeline completion listener. An fs write stream keeps its
-/// listeners in the fs registry, reached only through its own `on`.
+/// Register a pipeline completion listener. An fs write stream and a
+/// [`is_method_stream`] one keep their listeners themselves, reached only
+/// through their own `on`.
 fn add_pipeline_listener(stage: f64, event: &'static [u8], event_value: f64, listener: f64) {
-    if is_fs_write_stream(stage) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stage = scope.root_nanbox_f64(stage);
+    let event_value = scope.root_nanbox_f64(event_value);
+    let listener = scope.root_nanbox_f64(listener);
+    let own =
+        is_fs_write_stream(stage.get_nanbox_f64()) || is_method_stream(stage.get_nanbox_f64());
+    let (stage, listener) = (stage.get_nanbox_f64(), listener.get_nanbox_f64());
+    if own {
         destination_listener(stage, event, listener, false);
     } else {
-        add_stream_listener_for_event(stage, event_value, listener);
+        add_stream_listener_for_event(stage, event_value.get_nanbox_f64(), listener);
     }
 }
 
 pub(super) fn is_pipeline_options_arg(value: f64) -> bool {
-    object_ptr_from_value(value).is_some()
-        && !is_pipeline_stream(value)
-        && !is_array_like_value(value)
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let value = scope.root_nanbox_f64(value);
+    object_ptr_from_value(value.get_nanbox_f64()).is_some()
+        && !is_pipeline_stream(value.get_nanbox_f64())
+        && !is_array_like_value(value.get_nanbox_f64())
+        && !is_method_stream(value.get_nanbox_f64())
 }
 
 pub(super) fn pipe_options_end(value: f64) -> bool {
@@ -243,7 +294,7 @@ pub(super) fn destroy_pipeline_stages(stages: f64, err: f64) {
     let stages = scope.root_nanbox_f64(stages);
     let err = scope.root_nanbox_f64(err);
     for i in 0..rooted_array_len(&stages) {
-        destroy_stream(rooted_array_at(&stages, i), err.get_nanbox_f64());
+        destroy_pipeline_stage(rooted_array_at(&stages, i), err.get_nanbox_f64());
     }
 }
 
@@ -361,7 +412,8 @@ pub(super) fn add_pipeline_callback_listeners(
     let success_stage = scope.root_nanbox_f64(rooted_array_at(stages, success_index));
     let writable_success =
         get_hidden_value(success_stage.get_nanbox_f64(), hidden_writable_flag_key()).is_some()
-            || is_fs_write_stream(success_stage.get_nanbox_f64());
+            || is_fs_write_stream(success_stage.get_nanbox_f64())
+            || is_method_stream(success_stage.get_nanbox_f64());
     let (success_name, success_event): (&'static [u8], f64) =
         if writable_success && options.end_final && !ended_destination {
             (b"finish", literal_string_value(b"finish"))
@@ -722,9 +774,10 @@ pub(super) fn fail_collected_pipeline(
     let scope = crate::gc::RuntimeHandleScope::new();
     let err = scope.root_nanbox_f64(err);
     for i in 0..rooted_array_len(stages) {
-        let stage = rooted_array_at(stages, i);
-        if is_pipeline_stream(stage) {
-            destroy_stream(stage, err.get_nanbox_f64());
+        if is_pipeline_stream(rooted_array_at(stages, i))
+            || is_method_stream(rooted_array_at(stages, i))
+        {
+            destroy_pipeline_stage(rooted_array_at(stages, i), err.get_nanbox_f64());
         }
     }
     if is_callable_value(callback.get_nanbox_f64()) {
@@ -748,14 +801,17 @@ fn install_collected_pipeline_error_guards(stages: &crate::gc::RuntimeHandle<'_>
     let scope = crate::gc::RuntimeHandleScope::new();
     let error = scope.root_nanbox_f64(literal_string_value(b"error"));
     for i in 0..rooted_array_len(stages) {
-        if is_pipeline_stream(rooted_array_at(stages, i)) {
+        if is_pipeline_stream(rooted_array_at(stages, i))
+            || is_method_stream(rooted_array_at(stages, i))
+        {
             let listener = rooted_closure(
                 &scope,
                 crate::fn_info!(collected_pipeline_error_noop, 1; with_declared(1)),
                 &[],
             );
-            add_stream_listener_for_event(
+            add_pipeline_listener(
                 rooted_array_at(stages, i),
+                b"error",
                 error.get_nanbox_f64(),
                 listener.get_nanbox_f64(),
             );
@@ -779,7 +835,9 @@ pub(super) fn complete_collected_pipeline(callback: f64, value: f64) {
 fn pipeline_is_live(stages: &crate::gc::RuntimeHandle<'_>) -> bool {
     (1..rooted_array_len(stages)).all(|i| {
         let stage = rooted_array_at(stages, i);
-        is_callable_value(stage) || is_pipeline_stream(stage)
+        is_callable_value(stage)
+            || is_pipeline_stream(stage)
+            || is_method_stream(rooted_array_at(stages, i))
     })
 }
 
@@ -896,7 +954,7 @@ extern "C" fn live_pipeline_source_error(
         let scope = crate::gc::RuntimeHandleScope::new();
         let err = scope.root_nanbox_f64(err);
         let next = scope.root_nanbox_f64(js_closure_get_capture_f64(closure, 0));
-        destroy_stream(next.get_nanbox_f64(), err.get_nanbox_f64());
+        destroy_pipeline_stage(next.get_nanbox_f64(), err.get_nanbox_f64());
     }
     f64::from_bits(TAG_UNDEFINED)
 }
@@ -978,8 +1036,9 @@ fn run_live_pipeline(
                 crate::fn_info!(live_pipeline_source_error, 1; with_declared(1)),
                 &[&next],
             );
-            add_stream_listener_for_event(
+            add_pipeline_listener(
                 rooted_array_at(stages, i - 1),
+                b"error",
                 error.get_nanbox_f64(),
                 listener.get_nanbox_f64(),
             );
