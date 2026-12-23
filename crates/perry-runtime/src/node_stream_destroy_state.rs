@@ -75,7 +75,7 @@ fn queue_destroy_events(stream: f64, err: f64) {
 /// `this._destroy(err, cb)`: the method of a subclass, or one the program
 /// assigned at any time. A native body found there is not an override; the
 /// stream's constructor recorded the hook it needs.
-fn destroy_hook(stream: f64) -> Option<f64> {
+pub(super) fn destroy_hook(stream: f64) -> Option<f64> {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let visible = crate::runtime_state_key!(b"_destroy").read_value(stream.get_nanbox_f64());

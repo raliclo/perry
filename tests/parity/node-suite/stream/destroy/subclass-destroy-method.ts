@@ -54,6 +54,13 @@ async function main(): Promise<void> {
   console.log("autoDestroy");
   watch("out", new (own(Writable))()).end("a");
   await settle();
+  watch("option", new Writable({ write(_c, _e, cb) { cb(); }, destroy(err, cb) { console.log("  option", err); setTimeout(cb, 1); } })).end("a");
+  await settle();
+  const both = watch("duplex", new (own(Duplex))());
+  both.resume().end("a");
+  await settle();
+  both.push(null);
+  await settle();
   const Outer: any = class extends Writable {
     inner: any;
     constructor(inner: any) { super(); this.inner = inner; }
