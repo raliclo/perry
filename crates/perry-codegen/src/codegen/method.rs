@@ -1328,7 +1328,7 @@ pub(super) fn compile_method(
                 let pname_owned = pname.to_string();
                 let node_stream_kind = if matches!(pname_owned.as_str(), "Readable" | "PassThrough")
                 {
-                    node_stream_parent_kind(ctx.classes, class)
+                    node_stream_parent_kind(&ctx, class)
                 } else {
                     None
                 };

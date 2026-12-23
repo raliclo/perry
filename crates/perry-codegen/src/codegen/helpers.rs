@@ -745,26 +745,23 @@ pub(crate) fn unknown_func_wrapper_name(module_prefix: &str) -> String {
     format!("__perry_wrap_{}", unknown_func_name(module_prefix))
 }
 
-/// The node:stream base `class` inherits, walked by parent name. A parent
-/// resolved to a program class (`Class::extends`) is that class, whatever its
-/// name.
-pub(super) fn node_stream_parent_kind(
-    classes: &HashMap<String, &perry_hir::Class>,
-    class: &perry_hir::Class,
+/// The node:stream base `class` inherits, walked by parent name.
+/// `builtin_parent_name` decides whether a parent is the built-in.
+pub(super) fn node_stream_parent_kind<'c>(
+    ctx: &crate::expr::FnCtx<'c>,
+    class: &'c perry_hir::Class,
 ) -> Option<&'static str> {
     let mut cur = class;
     for _ in 0..=32 {
         let name = cur.extends_name.as_deref()?;
-        if cur.extends.is_none() {
-            match name {
-                "Readable" => return Some("readable"),
-                "Duplex" => return Some("duplex"),
-                "Transform" => return Some("transform"),
-                "PassThrough" => return Some("passthrough"),
-                _ => {}
-            }
+        match crate::lower_call::builtin_parent_name(ctx, cur) {
+            Some("Readable") => return Some("readable"),
+            Some("Duplex") => return Some("duplex"),
+            Some("Transform") => return Some("transform"),
+            Some("PassThrough") => return Some("passthrough"),
+            _ => {}
         }
-        cur = classes.get(name).copied()?;
+        cur = ctx.classes.get(name).copied()?;
     }
     None
 }
