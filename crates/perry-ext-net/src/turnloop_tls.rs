@@ -79,6 +79,8 @@ struct Buffers {
     /// back the same `EncodeTlsData` state and succeeds.
     grow_scratch: Option<usize>,
     failed: Option<String>,
+    /// The peer of a session that failed for the peer's name.
+    refused_name: Option<Box<crate::tls::RefusedName>>,
 }
 
 /// One step's outcome.
@@ -210,6 +212,7 @@ impl TlsSession {
                 peer_closed: false,
                 grow_scratch: None,
                 failed: None,
+                refused_name: None,
             },
             handshaking: true,
             handshake_reported: false,
@@ -302,6 +305,13 @@ impl TlsSession {
     /// code followed by rustls's own text.
     pub fn failure(&self) -> Option<&str> {
         self.buffers.failed.as_deref()
+    }
+
+    /// The host a failed session looked for in its peer's certificate, and
+    /// that peer.
+    pub(crate) fn take_refused_name(&mut self) -> Option<(String, Box<crate::tls::RefusedName>)> {
+        let host = self.server_name.as_ref()?.to_str().into_owned();
+        Some((host, self.buffers.refused_name.take()?))
     }
 
     /// Hand ciphertext that arrived on the socket to the session.
@@ -407,6 +417,9 @@ fn step<E: Endpoint>(tls: &mut E, b: &mut Buffers) -> Action {
                 Some(code) => format!("{code}: {error}"),
                 None => node_message(&error),
             });
+            if node_code(&error) == "ERR_TLS_CERT_ALTNAME_INVALID" {
+                b.refused_name = crate::tls::take_refused_name();
+            }
             Action::Blocked
         }
         Ok(ConnectionState::EncodeTlsData(mut encode)) => {

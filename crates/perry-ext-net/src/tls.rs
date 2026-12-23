@@ -339,6 +339,7 @@ mod rejection_tests;
 mod node_verifier;
 pub(crate) use node_verifier::node_cause;
 pub use node_verifier::{certificate_common_name, NodeVerifier};
+pub(crate) use node_verifier::{take_refused_name, RefusedName};
 mod openssl_chain;
 pub(crate) mod permissive;
 pub use permissive::AcceptAnyChain;

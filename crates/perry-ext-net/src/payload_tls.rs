@@ -39,6 +39,9 @@ impl p::TlsSessionOps for crate::turnloop_tls::TlsSession {
     fn failure(&self) -> Option<&str> {
         Self::failure(self)
     }
+    fn take_refused_name(&mut self) -> Option<(String, Box<crate::tls::RefusedName>)> {
+        Self::take_refused_name(self)
+    }
     fn handshake_facts(
         &self,
         servername: &str,
@@ -653,12 +656,14 @@ fn drive(owner: f64) {
                 layer.session.take_plaintext(),
                 progress.peer_closed,
                 layer.session.failure().map(str::to_owned),
+                layer.session.take_refused_name(),
                 layer.closing,
                 layer.verify,
             ))
         })
     };
-    let Some((output, end, facts, server, plain, eof, failure, closing, verify)) = driven else {
+    let Some((output, end, facts, server, plain, eof, failure, refused, closing, verify)) = driven
+    else {
         return;
     };
     if (!output.is_empty() || end.is_some())
@@ -667,6 +672,11 @@ fn drive(owner: f64) {
         return;
     }
     if let Some(message) = failure {
+        if let Some((host, peer)) = refused.filter(|_| !closing) {
+            if fail_for_name(owner.get(), &message, &host, &peer) {
+                return;
+            }
+        }
         fail(owner.get(), &message, closing);
         return;
     }
@@ -814,19 +824,31 @@ fn publish(owner: f64, facts: &crate::tls::HandshakeFacts) {
             .authorization_error
             .map_or_else(|| f64::from_bits(JsValue::NULL.bits()), events::string),
     );
+    publish_peer(state.get(), &facts.peer, &facts.issuers, facts.authorized);
+    let own = JsValue::from_object_ptr(perry_ffi::alloc_buffer(&facts.own_certificate));
+    p::record_set(state.get(), "ownCertificateDer", f64::from_bits(own.bits()));
+    p::record_set(
+        state.get(),
+        "sessionReused",
+        f64::from_bits(JsValue::from_bool(facts.resumed).bits()),
+    );
+}
+
+/// What `getPeerCertificate` reads.
+fn publish_peer(state: f64, peer: &[u8], issuers: &crate::tls::PeerIssuers, authorized: bool) {
+    let scope = TransientRootScope::enter();
+    let state = scope.root_nanbox(state);
     for (key, der) in [
-        ("peerCertificateDer", &facts.peer),
-        ("sentIssuersDer", &facts.issuers.sent),
-        ("trustedIssuersDer", &facts.issuers.trusted),
-        ("ownCertificateDer", &facts.own_certificate),
+        ("peerCertificateDer", peer),
+        ("sentIssuersDer", &issuers.sent),
+        ("trustedIssuersDer", &issuers.trusted),
     ] {
         let buffer = JsValue::from_object_ptr(perry_ffi::alloc_buffer(der));
         p::record_set(state.get(), key, f64::from_bits(buffer.bits()));
     }
     for (key, value) in [
-        ("trustsDefaultRoots", facts.issuers.trusts_default_roots),
-        ("chainAuthorized", facts.authorized),
-        ("sessionReused", facts.resumed),
+        ("trustsDefaultRoots", issuers.trusts_default_roots),
+        ("chainAuthorized", authorized),
     ] {
         p::record_set(
             state.get(),
@@ -898,4 +920,25 @@ fn fail(owner: f64, message: &str, closing: bool) {
         socket::error(code, &text)
     };
     socket::destroy(owner.get(), error);
+}
+
+/// [`fail`] with the error of `tls.checkServerIdentity(host, peer)`, which has
+/// Node's `reason`, `host` and `cert`. False when that has no error for them.
+fn fail_for_name(owner: f64, message: &str, host: &str, peer: &crate::tls::RefusedName) -> bool {
+    unsafe extern "C" {
+        fn js_tls_client_altname_error(owner: i64, host: f64) -> f64;
+    }
+    let scope = TransientRootScope::enter();
+    let owner = scope.root_nanbox(owner);
+    let state = scope.root_nanbox(socket::state(owner.get()));
+    publish_peer(state.get(), &peer.certificate, &peer.issuers, true);
+    let host = scope.root_nanbox(events::string(host));
+    let error = scope
+        .root_nanbox(unsafe { js_tls_client_altname_error(p::raw_owner(owner.get()), host.get()) });
+    if !JsValue::from_bits(error.get().to_bits()).is_pointer() {
+        return false;
+    }
+    settle_upgrade(owner.get(), Some(message));
+    socket::destroy(owner.get(), error.get());
+    true
 }

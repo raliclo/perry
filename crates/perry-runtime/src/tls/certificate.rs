@@ -115,6 +115,24 @@ pub fn certificate_object(der: &[u8]) -> f64 {
     }
 }
 
+/// The error `checkServerIdentity(host, cert)` gives for the peer certificate a
+/// TLS client refused, or undefined.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_tls_client_altname_error(owner: i64, host: f64) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let host = scope.root_nanbox_f64(host);
+    let detailed = f64::from_bits(JSValue::bool(true).bits());
+    let certificate = scope.root_nanbox_f64(super::js_tls_client_certificate(owner, 0, detailed));
+    let names = super::object_ptr(certificate.get_nanbox_f64()).and_then(|certificate| {
+        super::value_to_string(super::get_field(certificate, "subjectaltname"))
+    });
+    // The check throws for names it cannot read.
+    if super::alternative_names(&names.unwrap_or_default()).is_none() {
+        return f64::from_bits(TAG_UNDEFINED);
+    }
+    super::js_tls_check_server_identity(host.get_nanbox_f64(), certificate.get_nanbox_f64())
+}
+
 /// `getPeerCertificate(true)`: each `issuerCertificate` is taken from what the
 /// peer `sent` after `der`, then from what the client trusts. A self-signed
 /// certificate is its own issuer; one whose issuer is unknown has none.

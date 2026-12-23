@@ -1,0 +1,1 @@
+**The error of a server certificate for another host has Node's `reason`, `host` and `cert`** (`ERR_TLS_CERT_ALTNAME_INVALID`), in `tls.connect` and `https`. Before, only a `checkServerIdentity` callback gave them.

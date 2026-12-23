@@ -4456,6 +4456,7 @@ js_timer_tick_if_refed	i32s
 js_timer_unref	void	i64
 js_timer_validate_callback	i64	f64,i32s
 js_tls_check_server_identity	f64	f64,f64
+js_tls_client_altname_error	f64	i64,f64
 js_tls_client_attach_socket_prototype	void	i64
 js_tls_client_certificate	f64	i64,i32s,f64
 js_tls_client_check_identity	f64	i64,f64,ptr

@@ -64,6 +64,22 @@ fn untrusted_self_signed_leaf_keeps_rejection_and_cause() {
     }
 }
 
+#[test]
+fn a_refused_name_keeps_the_peer_for_the_error() {
+    let _serial = crate::test_serial();
+    let leaf = self_signed_leaf();
+    let verifier = NodeVerifier::new(root_store(&leaf), &[], false);
+    take_refused_name();
+    assert!(verify(&verifier, &leaf, "localhost").is_ok());
+    assert!(take_refused_name().is_none());
+    assert!(verify(&verifier, &leaf, "example.com").is_err());
+    assert!(take_refused_name().is_some_and(|peer| peer.certificate == leaf));
+    // An untrusted chain is refused before its name is looked at.
+    let untrusted = NodeVerifier::new(root_store(ISSUER), &[], false);
+    assert!(verify(&untrusted, &leaf, "example.com").is_err());
+    assert!(take_refused_name().is_none());
+}
+
 // Like Node, which does not check the signature a root puts on itself.
 #[test]
 fn self_signed_is_told_by_the_names_alone() {

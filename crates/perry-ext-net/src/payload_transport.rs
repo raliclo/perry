@@ -127,6 +127,7 @@ pub(crate) trait TlsSessionOps {
     fn take_output(&mut self) -> Vec<u8>;
     fn take_plaintext(&mut self) -> Vec<u8>;
     fn failure(&self) -> Option<&str>;
+    fn take_refused_name(&mut self) -> Option<(String, Box<crate::tls::RefusedName>)>;
     fn handshake_facts(
         &self,
         servername: &str,

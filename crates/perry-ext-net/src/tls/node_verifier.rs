@@ -14,6 +14,24 @@ use x509_cert::ext::pkix::name::DirectoryString;
 use super::openssl_chain::{self as chain, Cause, Certificate, Purpose, RawCertificate, Trusted};
 use super::{permissive, signature_algorithms};
 
+thread_local! {
+    /// The peer whose name the last [`NodeVerifier`] of this thread refused.
+    /// rustls keeps no certificate of a handshake that failed.
+    static REFUSED_NAME: std::cell::RefCell<Option<Box<RefusedName>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A peer with a trusted chain and a certificate for another host.
+pub(crate) struct RefusedName {
+    pub(crate) certificate: Vec<u8>,
+    pub(crate) issuers: super::PeerIssuers,
+}
+
+/// The peer of a handshake that has just failed for its name.
+pub(crate) fn take_refused_name() -> Option<Box<RefusedName>> {
+    REFUSED_NAME.take()
+}
+
 /// Accepts the chain when webpki and OpenSSL's rules both do. OpenSSL's alone
 /// are enough for two shapes that webpki refuses unseen, a leaf that is also a
 /// CA and a version 1 leaf, for a leaf trusted without its issuer, and for an
@@ -171,7 +189,16 @@ impl ServerCertVerifier for NodeVerifier {
     ) -> Result<ServerCertVerified, Error> {
         self.verify_chain(end_entity, intermediates, now)?;
         if !self.skip_hostname {
-            self.verify_name(end_entity, server_name)?;
+            self.verify_name(end_entity, server_name).inspect_err(|_| {
+                let chain: Vec<_> = std::iter::once(end_entity)
+                    .chain(intermediates)
+                    .map(|der| der.to_vec())
+                    .collect();
+                REFUSED_NAME.set(Some(Box::new(RefusedName {
+                    issuers: super::PeerIssuers::of(&chain, Some(self)),
+                    certificate: end_entity.to_vec(),
+                })));
+            })?;
         }
         Ok(ServerCertVerified::assertion())
     }
