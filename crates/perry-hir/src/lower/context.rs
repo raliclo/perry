@@ -229,8 +229,11 @@ impl LoweringContext {
         // is known to codegen by its binding name, so a scoped class kept
         // under that plain name took the import's constructor, fields and
         // methods (and the import took the scoped class's layout).
+        // An import of a `node:` module (`import { Readable } from
+        // "node:stream"`) is known by its binding name as well.
         if self.lookup_class(name).is_none()
             && self.lookup_imported_func(name).is_none()
+            && !self.native_modules_index.contains_key(name)
             && !super::expr_new_builtins::is_reified_global_builtin_constructor(name)
         {
             return None;
@@ -1389,7 +1392,10 @@ impl LoweringContext {
         // unimplemented-API gate fires (Next.js app-page-turbo: 88× `url.push`,
         // 84× `util.destroy`, the `url.o` render throw). Mirrors the scope-aware
         // `native_instances` shadowing (shadow_native_instance / truncate).
-        if self.module_shadow_stack.iter().any(|n| n == name) {
+        // A class declared in an open scope shadows it the same way (#17725).
+        if self.module_shadow_stack.iter().any(|n| n == name)
+            || self.class_renames.contains_key(name)
+        {
             return None;
         }
         self.native_modules_index.get(name).map(|&idx| {

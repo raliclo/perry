@@ -141,6 +141,7 @@ fn an_imported_fetch_result_keeps_userland_method_dispatch() {
     );
 }
 
+mod block_class_shadows_import;
 mod buffer_static_values;
 mod class_decl_self_binding;
 mod fresh_class_extends_renamed;
