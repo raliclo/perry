@@ -30,10 +30,18 @@ impl<'a> Gen<'a> {
     /// A copied closure can run while the canonical creator stays inert.
     /// Register the capture destinations that span frames as shared cells
     /// before a creator can claim them. Its own rules still wait for it.
+    /// A variable declared in the closure's body keeps its id in every copy,
+    /// so equal ids span frames too once the closure has two creators.
     pub(crate) fn register_shared_captures(&mut self, mi: u32) {
         if self.shared_closures.bodies[mi as usize].is_empty() {
             return;
         }
+        let mut creators: FxHashMap<u32, u32> = FxHashMap::default();
+        self.walked(mi as usize).each_expr(&mut |e| {
+            if let Expr::Closure { func_id, .. } = e {
+                *creators.entry(*func_id).or_default() += 1;
+            }
+        });
         self.walked(mi as usize).each_expr(&mut |e| {
             let Expr::Closure {
                 func_id, captures, ..
@@ -48,8 +56,9 @@ impl<'a> Gen<'a> {
             else {
                 return;
             };
+            let copied = creators.get(func_id).is_some_and(|&n| n > 1);
             for (&src, &dst) in captures.iter().zip(canonical) {
-                if src != dst {
+                if src != dst || copied {
                     self.local(mi, dst);
                 }
             }

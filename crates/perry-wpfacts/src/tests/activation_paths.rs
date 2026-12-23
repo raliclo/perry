@@ -687,3 +687,27 @@ fn a_local_function_of_a_generic_step_function_runs() {
         );
     }
 }
+
+/// A variable an async function declares before its first suspension lives in
+/// the step closure's body, under one id in the generic function and in every
+/// specialization. The generic one never runs; the binding must not be its.
+#[test]
+fn a_specialized_async_function_returns_its_own_variable() {
+    use crate::model::prim::NUM;
+    let src = r#"
+async function run<T>(x: T): Promise<any> { let r: any = x; await null; return r; }
+run<number>(5).then((v) => { const got: any = v; console.log(got); });
+"#;
+    let ast = perry_parser::parse_typescript(src, "t.ts").unwrap();
+    let mut hir = perry_hir::lower_module(&ast, "t", "t.ts").unwrap();
+    perry_transform::transform_async_to_generator(&mut hir);
+    perry_transform::transform_generators(&mut hir);
+    perry_hir::monomorphize_module(&mut hir);
+    let text = format!("{hir:?}");
+    let head = &text[..text.find(", name: \"got\"").expect("got")];
+    let got: u32 = head[head.rfind("id: ").unwrap() + 4..].parse().unwrap();
+    let pf = crate::compute(&[("t.ts".into(), &hir)], &FactsConfig::default());
+    let mb = pf.bindings_for("t.ts").unwrap();
+    let facts = &mb.locals.iter().find(|(i, _)| *i == got).expect("facts").1;
+    assert!(facts.top || facts.prims & NUM != 0, "{facts:?}");
+}
