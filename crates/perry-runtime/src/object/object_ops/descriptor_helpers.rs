@@ -983,37 +983,27 @@ pub(crate) unsafe fn define_property_force_store_value(
     obj = obj_reloaded;
     let keys_view = crate::object::object_keys(obj);
     let keys = keys_view.arr();
-    if !keys.is_null() {
-        let count = (keys_view.count() as usize) as usize;
-        let (slots, slot_len) = keys_view.dense_slots();
-        for i in 0..count.min(slot_len) {
-            let stored = JSValue::from_bits((*slots.add(i)).to_bits());
-            if crate::string::js_string_key_matches(stored, key_str)
-                && !crate::object::key_attrs::entry_is_private(
-                    crate::object::key_attrs::keys_entry(keys, i as u32),
-                )
-            {
-                // By key position, never by slot number: with an ordered
-                // overflow `keys` is its table, whose entry order is the key
-                // order and not the slot order.
-                let current =
-                    crate::object::field_get_set::js_object_get_key_field(obj, i as u32).bits();
-                if crate::object::arguments_store_through_cell(
-                    obj,
-                    current,
-                    value_handle.get_nanbox_f64(),
-                ) {
-                    // A mapped arguments key keeps its cell.
-                } else {
-                    crate::object::field_get_set::store_object_key_field(
-                        obj,
-                        keys,
-                        i as u32,
-                        JSValue::from_bits(value_handle.get_nanbox_f64().to_bits()),
-                    );
-                }
-                break;
-            }
+    // The indexed lookup the reads use, not a walk of the key list: an object
+    // that gains n keys through here would compare n * n / 2 of them.
+    let position = if keys.is_null() {
+        None
+    } else {
+        crate::object::keys_find_property_slot_by_key_ptr(keys_view, keys_view.count(), key_str)
+    };
+    if let Some(position) = position {
+        // By key position, never by slot number: with an ordered overflow
+        // `keys` is its table, whose entry order is the key order and not the
+        // slot order.
+        let current = crate::object::field_get_set::js_object_get_key_field(obj, position).bits();
+        // A mapped arguments key keeps its cell.
+        if !crate::object::arguments_store_through_cell(obj, current, value_handle.get_nanbox_f64())
+        {
+            crate::object::field_get_set::store_object_key_field(
+                obj,
+                keys,
+                position,
+                JSValue::from_bits(value_handle.get_nanbox_f64().to_bits()),
+            );
         }
     }
     // Re-fetch after a possible evacuation, then restore the immutability bits.

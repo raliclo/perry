@@ -95,22 +95,29 @@ fn large_presized_array_grows_its_dense_frontier() {
 }
 
 #[test]
-fn existing_sparse_indices_prevent_dense_growth_from_hiding_them() {
+fn dense_growth_takes_in_the_sparse_indices_it_covers() {
     unsafe {
         let mut arr = js_array_constructor_single(1_000_001.0);
         arr = js_array_set_f64_extend(arr, 500_000, 7.0);
         let capacity = (*arr).capacity;
         assert!(500_000 >= capacity, "fixture must take sparse storage");
 
+        // The next slot is a dense store, whatever lies far behind it.
         arr = js_array_set_f64_extend(arr, capacity, 9.0);
-
-        assert_eq!(
-            (*arr).capacity,
-            capacity,
-            "growth must not cover an existing sparse numeric property"
-        );
+        assert!((*arr).capacity > capacity);
+        assert!(array_has_sparse_index_properties_resolved(arr));
         assert_eq!(js_array_get_f64(arr, capacity), 9.0);
         assert_eq!(js_array_get_f64(arr, 500_000), 7.0);
+
+        // The growth that covers the far element moves it into its slot.
+        for index in capacity + 1..500_000 {
+            arr = js_array_set_f64_extend(arr, index, 1.0);
+        }
+        assert!((*arr).capacity >= 500_000);
+        arr = js_array_set_f64_extend(arr, 500_001, 2.0);
+        assert!(!array_has_sparse_index_properties_resolved(arr));
+        assert_eq!(js_array_get_f64(arr, 500_000), 7.0);
+        assert_eq!((*arr).length, 1_000_001);
     }
 }
 
@@ -164,5 +171,28 @@ fn fill_range_grows_to_its_end_and_goes_sparse_for_a_far_short_range() {
         assert_eq!(js_array_get_f64(far, 1_000_009), 5.0);
         assert_eq!(js_array_get_f64(far, 2), 3.0);
         assert_eq!((*far).length, LENGTH);
+    }
+}
+
+/// A far element used to send every later in-length write to the named layout,
+/// after a search of all of its keys. With the store growing, a full fill makes
+/// no named element at all.
+#[test]
+fn a_far_element_does_not_make_the_rest_of_the_fill_sparse() {
+    unsafe {
+        const LENGTH: u32 = 1_200_000;
+        let mut arr = js_array_constructor_single(LENGTH as f64);
+        arr = js_array_set_f64_extend(arr, LENGTH, -1.0);
+        assert!(array_has_sparse_index_properties_resolved(arr));
+        for index in 0..LENGTH {
+            arr = js_array_set_f64_extend(arr, index, index as f64);
+        }
+        assert_eq!((*arr).length, LENGTH + 1);
+        assert!((*arr).capacity > LENGTH);
+        assert!(!array_has_named_properties_resolved(arr));
+        for index in [0, 1, 999_999, 1_000_000, LENGTH - 1] {
+            assert_eq!(js_array_get_f64(arr, index), index as f64);
+        }
+        assert_eq!(js_array_get_f64(arr, LENGTH), -1.0);
     }
 }
