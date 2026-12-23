@@ -107,7 +107,7 @@ pub(super) fn region_bits(ctx: &FnCtx<'_>, fid: u32, args: &[Expr]) -> Option<u3
 }
 
 /// `e` lowers through the i32 chain and its value is that int32.
-fn is_exact_int32(ctx: &FnCtx<'_>, e: &Expr) -> bool {
+pub(crate) fn is_exact_int32(ctx: &FnCtx<'_>, e: &Expr) -> bool {
     let Some(bits) = super::region_i32_chain_bits(ctx, e) else {
         return false;
     };

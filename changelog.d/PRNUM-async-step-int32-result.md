@@ -1,0 +1,1 @@
+An async function that returns or awaits an integer sum, difference or product after an `await` keeps its value past 2^31: `async function f(x) { await null; return (x | 0) + 1; }` gave -2147483648 for 2147483647.

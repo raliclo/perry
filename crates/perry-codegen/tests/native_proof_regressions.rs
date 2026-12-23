@@ -8639,6 +8639,37 @@ fn compiler_private_async_iter_result_annotated_numeric_payload_stays_generic() 
     );
 }
 
+/// An i32 lowering is ToInt32 of the value: a sum or a product of int32s has
+/// one and may pass 2^31, so the async step must not keep it as an int32.
+#[test]
+fn compiler_private_async_iter_result_wide_sum_is_no_i32_payload() {
+    let int32 = || {
+        Box::new(Expr::MathImul(
+            Box::new(Expr::Integer(65535)),
+            Box::new(Expr::Integer(65535)),
+        ))
+    };
+    for op in [BinaryOp::Add, BinaryOp::Sub, BinaryOp::Mul] {
+        let value = Expr::Binary {
+            byte_offset: 0,
+            op,
+            left: int32(),
+            right: int32(),
+        };
+        let ir = compile_ir(
+            "compiler_private_async_iter_result_wide_sum.ts",
+            vec![
+                Stmt::Expr(Expr::IterResultSet(Box::new(value), false)),
+                Stmt::Return(Some(Expr::IterResultGetValue), 0),
+            ],
+        );
+        assert!(
+            !ir.contains("call double @js_iter_result_set_i32"),
+            "{op:?}:\n{ir}"
+        );
+    }
+}
+
 #[test]
 fn compiler_private_async_iter_result_annotated_boolean_payload_stays_generic() {
     let ir = compile_ir_for_module_with_opts(

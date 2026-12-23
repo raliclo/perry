@@ -5,8 +5,9 @@
 //! `lower_expr`'s outer dispatch.
 
 use anyhow::Result;
-use perry_hir::{Expr, UnaryOp};
+use perry_hir::{BinaryOp, Expr, UnaryOp};
 
+use super::i32_fast_path;
 use crate::nanbox::double_literal;
 use crate::native_value::{ExpectedNativeRep, LoweredValue, MaterializationReason, NativeRep};
 use crate::rooting;
@@ -129,11 +130,46 @@ fn lower_iter_result_i1_payload(ctx: &mut FnCtx<'_>, value: &Expr) -> Result<Opt
     Ok(matches!(lowered.rep, NativeRep::I1).then_some(lowered))
 }
 
+/// Does `e` lower as an i32 that is its value? An i32 lowering alone is only
+/// ToInt32 of the value: `(x | 0) + 1` may be 2^31, a `Uint32Array` element
+/// 2^32 - 1, and a product -0.
+fn i32_lowering_is_the_value(ctx: &FnCtx<'_>, e: &Expr) -> bool {
+    match e {
+        Expr::Conditional {
+            then_expr,
+            else_expr,
+            ..
+        } => i32_lowering_is_the_value(ctx, then_expr) && i32_lowering_is_the_value(ctx, else_expr),
+        Expr::Binary {
+            op: BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul,
+            ..
+        } => {
+            i32_fast_path::clamp_calls::is_exact_int32(ctx, e)
+                && i32_fast_path::exact::never_neg_zero(ctx, e)
+        }
+        Expr::Integer(_)
+        | Expr::LocalGet(_)
+        | Expr::Binary { .. }
+        | Expr::Unary {
+            op: UnaryOp::BitNot,
+            ..
+        }
+        | Expr::MathImul(..)
+        | Expr::MathClz32(_)
+        | Expr::IndexGet { .. }
+        | Expr::Uint8ArrayGet { .. }
+        | Expr::BufferIndexGet { .. } => i32_fast_path::clamp_calls::is_exact_int32(ctx, e),
+        _ => false,
+    }
+}
+
 fn lower_iter_result_i32_payload(
     ctx: &mut FnCtx<'_>,
     value: &Expr,
 ) -> Result<Option<LoweredValue>> {
-    if !super::can_lower_expr_as_i32_in_current_region(ctx, value) {
+    if !super::can_lower_expr_as_i32_in_current_region(ctx, value)
+        || !i32_lowering_is_the_value(ctx, value)
+    {
         return Ok(None);
     }
     let lowered = lower_expr_native(ctx, value, ExpectedNativeRep::I32)?;
