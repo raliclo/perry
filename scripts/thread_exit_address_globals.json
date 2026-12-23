@@ -1245,6 +1245,14 @@
    "why": "LazyLock<NapiNodeVersion> of u32 major/minor/patch parsed from CARGO_PKG_VERSION plus `release` pointing at the c\"perry\" .rodata literal; no heap address."
   },
   {
+   "file": "crates/perry-stdlib/src/crypto/dh_groups.rs",
+   "names": [
+    "GROUPS"
+   ],
+   "verdict": "no_heap_address",
+   "why": "Immutable const-built table of the MODP groups: a &'static str name in .rodata and integers per row. Nothing writes it, and no field can hold a heap address."
+  },
+  {
    "file": "crates/perry-runtime/src/object/field_get_set/ic_miss/private_guard_fast.rs",
    "names": [
     "PERRY_PRIVATE_TEMPLATE_EVALUATED"
