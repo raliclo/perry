@@ -401,7 +401,11 @@ fn error_buffer(stream: f64) {
     let s = scope.root_nanbox_f64(stream);
     let error = |operation: &str| {
         let st = s.get_nanbox_f64();
-        readable_hidden_error(st).unwrap_or_else(|| stream_destroyed_error(operation))
+        // `destroy(err)` sets node's `errored` at once, before its event.
+        write_error(st)
+            .or_else(|| get_hidden_value(st, Slot::DestroyError))
+            .or_else(|| readable_hidden_error(st))
+            .unwrap_or_else(|| stream_destroyed_error(operation))
     };
     while buffered_record_count(s.get_nanbox_f64()) > 0 {
         let scope = crate::gc::RuntimeHandleScope::new();
