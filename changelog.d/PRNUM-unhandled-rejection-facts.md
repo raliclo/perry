@@ -1,0 +1,1 @@
+What an `unhandledRejection` listener stores is seen when the rejection comes from an error the runtime raises (`undefined.x` in an async function). The compiler took the listener for code that never runs and folded reads of the stored field to its initial value.

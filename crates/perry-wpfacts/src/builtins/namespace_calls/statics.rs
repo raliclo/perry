@@ -206,17 +206,18 @@ fn process_host_args(m: &mut Model, call: CallId, event: Option<&str>) -> Vec<No
     }
     let (h, hp, pe) = (m.host_report, m.host_promises, m.process_event);
     let mut len = 0;
-    if is("uncaughtException") {
+    if is("uncaughtException") || is("unhandledRejection") {
         m.edge(h, a0);
         // Any code can fail in the runtime (a stack overflow, a read of
         // `undefined`), and no throw site feeds those errors to `h`.
         let error = m.runtime_error();
         m.add_tok(a0, error);
+    }
+    if is("uncaughtException") {
         m.add_prim(a1, prim::STR | prim::UNDEF);
         len = 2;
     }
     if is("unhandledRejection") {
-        m.edge(h, a0);
         m.edge(hp, a1);
         len = 2;
     }

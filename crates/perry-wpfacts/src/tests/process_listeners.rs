@@ -131,19 +131,30 @@ fn an_uncaught_exception_listener_reads_the_error_exactly() {
 }
 
 /// An error the runtime raises reaches an `uncaughtException` listener from any
-/// code, so what the listener stores is seen though the program throws nothing.
+/// code, and an `unhandledRejection` listener from any async code, so what the
+/// listener stores is seen though the program throws nothing.
 #[test]
-fn an_uncaught_exception_listener_runs_for_a_runtime_error() {
-    for fail in [
-        "const o: any = process.argv.length > 100 ? {} : undefined; o.x;",
-        "const f = (n: number): number => f(n + 1) + 1; f(0);",
-        "JSON.parse(process.argv[2]);",
-    ] {
+fn an_error_listener_runs_for_a_runtime_error() {
+    const READ: &str = "const o: any = process.argv.length > 100 ? {} : undefined; o.x;";
+    const DEEP: &str = "const f = (n: number): number => f(n + 1) + 1; f(0);";
+    const PARSE: &str = "JSON.parse(process.argv[2]);";
+    let mut cases = Vec::new();
+    for fail in [READ, DEEP, PARSE] {
+        cases.push(("uncaughtException", fail.to_string()));
+        for fail in [
+            format!("async function run() {{ {fail} }} run();"),
+            format!("Promise.resolve().then(() => {{ {fail} }});"),
+            format!("new Promise(() => {{ {fail} }});"),
+        ] {
+            cases.push(("unhandledRejection", fail));
+        }
+    }
+    for (event, fail) in cases {
         let pf = facts(&format!(
             r#"
             class Seen {{ v: any = 1; }}
             const seen = new Seen();
-            process.on("uncaughtException", (e: any) => {{ seen.v = "s" + e.name; }});
+            process.on("{event}", (e: any) => {{ seen.v = "s" + e.name; }});
             setTimeout(() => console.log(seen.v), 1);
             {fail}
         "#
@@ -151,7 +162,7 @@ fn an_uncaught_exception_listener_runs_for_a_runtime_error() {
         let kind = &field(tmpl(&pf, "Seen"), "v").kind;
         assert!(
             kind.top || kind.prims & crate::model::prim::STR != 0,
-            "{fail}: {kind:?}\n{}",
+            "{event}: {fail}: {kind:?}\n{}",
             pf.dump_text()
         );
     }
