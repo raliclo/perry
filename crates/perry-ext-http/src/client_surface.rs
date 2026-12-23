@@ -329,8 +329,13 @@ pub extern "C" fn js_http_response_complete(handle: Handle) -> f64 {
     if let Some(v) = crate::server::request_payload::get(handle, b"complete") {
         return v;
     }
+    // The end of a destroyed message is dropped; whether it had arrived stays.
+    let arrived = get_handle::<IncomingMessageHandle>(handle)
+        .filter(|res| res.read.destroyed)
+        .and_then(|res| get_handle::<ClientRequestHandle>(res.request_handle))
+        .is_some_and(|request| request.answered);
     if let Some(v) = with_handle_mut::<IncomingMessageHandle, _, _>(handle, |res| {
-        if res.complete {
+        if res.complete || arrived {
             TAG_TRUE
         } else {
             TAG_FALSE

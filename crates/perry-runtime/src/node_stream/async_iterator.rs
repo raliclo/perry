@@ -721,8 +721,9 @@ fn seed_from_client_response(iterator: f64, stream: f64) -> bool {
     if read(crate::runtime_state_key!(b"destroyed")).to_bits() != TAG_TRUE {
         return false;
     }
-    let ended = read(crate::runtime_state_key!(b"readableEnded")).to_bits() == TAG_TRUE;
-    if !ended && read(crate::runtime_state_key!(b"closed")).to_bits() == TAG_TRUE {
+    let whole = read(crate::runtime_state_key!(b"readableEnded")).to_bits() == TAG_TRUE
+        || read(crate::runtime_state_key!(b"complete")).to_bits() == TAG_TRUE;
+    if !whole && read(crate::runtime_state_key!(b"closed")).to_bits() == TAG_TRUE {
         let reason = pipeline_premature_close_error();
         iterator_set_error(iterator.get_nanbox_f64(), reason);
     } else {
@@ -732,15 +733,18 @@ fn seed_from_client_response(iterator: f64, stream: f64) -> bool {
     true
 }
 
-/// Node's `errored` of a client response a loop left early.
+/// Node's `errored` of a client response a loop left before all of it arrived.
 fn mark_client_response_aborted(stream: f64) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
-    let ended = crate::runtime_state_key!(b"readableEnded").read_value(stream.get_nanbox_f64());
+    let read =
+        |key: crate::runtime_state_key::NamedStateKey| key.read_value(stream.get_nanbox_f64());
+    let whole = read(crate::runtime_state_key!(b"readableEnded")).to_bits() == TAG_TRUE
+        || read(crate::runtime_state_key!(b"complete")).to_bits() == TAG_TRUE;
     let Some(set) = crate::object::handle_property_set_dispatch() else {
         return;
     };
-    if ended.to_bits() == TAG_TRUE {
+    if whole {
         return;
     }
     let message = crate::string::js_string_from_bytes(b"aborted".as_ptr(), 7);

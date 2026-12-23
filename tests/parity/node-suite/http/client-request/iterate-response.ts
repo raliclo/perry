@@ -14,6 +14,7 @@ const answer = async (request: http.IncomingMessage, response: http.ServerRespon
     return response.destroy();
   }
   if (request.url === "/empty") return response.end();
+  if (request.url === "/whole") return response.end("abc");
   for (const part of ["one ", "two ", "é three"]) {
     response.write(part);
     await wait(4);
@@ -150,6 +151,16 @@ await attempt("again after break", async () => {
   const response = await respond();
   for await (const _ of response) break;
   return `${await settled(response)}; ${await settled(response)}`;
+});
+await attempt("again after break from a whole response", async () => {
+  const outcomes: string[] = [];
+  for (const late of [false, true]) {
+    const response = await respond("/whole");
+    for await (const _ of response) break;
+    if (late) await wait(10);
+    outcomes.push(`${await settled(response)}, ${response.errored}`);
+  }
+  return outcomes.join("; ");
 });
 await attempt("again after the end", async () => {
   const response = await respond();
