@@ -61,13 +61,13 @@ fn an_async_generator_with_a_recorded_parent_reads_its_own_prototype() {
 /// `C.#g` is the declared function, not a stub that calls it by name (#17593).
 #[test]
 fn a_private_static_generator_value_is_its_declared_function() {
-    const CLASS_ID: u32 = 0x0075_9300;
+    const PRIVATE_GENERATOR_CLASS_ID: u32 = 0x0075_9300;
     let name = b"#g";
     let info = crate::fn_info!(body, 0; with_flags(super::FN_GENERATOR));
     unsafe {
         use crate::object::parent_static as statics;
-        crate::object::js_register_class_id(CLASS_ID);
-        let (id, len) = (i64::from(CLASS_ID), name.len() as i64);
+        crate::object::js_register_class_id(PRIVATE_GENERATOR_CLASS_ID);
+        let (id, len) = (i64::from(PRIVATE_GENERATOR_CLASS_ID), name.len() as i64);
         statics::js_register_class_static_method(
             id,
             name.as_ptr(),
@@ -79,9 +79,11 @@ fn a_private_static_generator_value_is_its_declared_function() {
         statics::js_register_class_static_method_entry(id, name.as_ptr(), len, info as i64);
     }
     let value = || {
-        let class = crate::object::class_value::class_value(CLASS_ID);
+        let class = crate::object::class_value::class_value(PRIVATE_GENERATOR_CLASS_ID);
         crate::object::native_module::class_private_static_method_value_for_name(
-            CLASS_ID, "#g", class,
+            PRIVATE_GENERATOR_CLASS_ID,
+            "#g",
+            class,
         )
     };
     check(|| {
