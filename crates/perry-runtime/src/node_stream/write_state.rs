@@ -193,7 +193,7 @@ fn reject_write_after_end(stream: f64, callback: f64) {
     if is_callable_value(callback.get_nanbox_f64()) {
         // The queue the destroy events use, so the callback comes first from
         // synchronous code and from a promise reaction alike.
-        crate::builtins::js_queue_microtask(write_error_closure(
+        crate::builtins::js_queue_next_tick(write_error_closure(
             crate::fn_info!(ns_write_error_tick, 0),
             callback.get_nanbox_f64(),
             err.get_nanbox_f64(),
@@ -207,7 +207,7 @@ fn reject_write_after_end(stream: f64, callback: f64) {
         destroy_stream(s.get_nanbox_f64(), err.get_nanbox_f64());
     } else if errored_value(s.get_nanbox_f64()).is_none() {
         set_hidden_value(s.get_nanbox_f64(), Slot::DestroyError, err.get_nanbox_f64());
-        crate::builtins::js_queue_microtask(write_error_closure(
+        crate::builtins::js_queue_next_tick(write_error_closure(
             crate::fn_info!(ns_emit_error_tick, 0),
             s.get_nanbox_f64(),
             err.get_nanbox_f64(),
@@ -238,7 +238,7 @@ pub(super) fn queue_error_buffer(stream: f64) {
     let stream = scope.root_nanbox_f64(stream);
     let closure = js_closure_alloc(crate::fn_info!(ns_error_buffer_tick, 0), 1);
     js_closure_set_capture_f64(closure, 0, stream.get_nanbox_f64());
-    crate::builtins::js_queue_microtask(closure as i64);
+    crate::builtins::js_queue_next_tick(closure as i64);
 }
 
 extern "C" fn ns_error_buffer_tick(

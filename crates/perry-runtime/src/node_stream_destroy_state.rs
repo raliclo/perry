@@ -73,7 +73,9 @@ fn queue_destroy_events(stream: f64, err: f64) {
         );
         return;
     }
-    crate::builtins::js_queue_microtask(closure as i64);
+    // node: `process.nextTick(emitErrorCloseNT)`. What was pushed before
+    // `destroy()` flows on an earlier tick and arrives first.
+    crate::builtins::js_queue_next_tick(closure as i64);
 }
 
 /// The `_destroy` that `stream.destroy()` runs. node calls
