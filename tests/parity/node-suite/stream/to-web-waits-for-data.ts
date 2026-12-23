@@ -187,6 +187,22 @@ await attempt("cancel without a listener", async () => {
   await wait(5);
   return source.destroyed;
 });
+await attempt("cancel returns the source iterator once", async () => {
+  let returned = 0;
+  const iterator = {
+    next: () => new Promise(() => {}),
+    return: () => {
+      returned++;
+      return { done: true };
+    },
+    [Symbol.asyncIterator]() {
+      return this;
+    },
+  };
+  await Readable.toWeb(Readable.from(iterator as any)).cancel();
+  await wait(5);
+  return returned;
+});
 await attempt("back pressure", async () => {
   let reads = 0;
   const source = new Readable({

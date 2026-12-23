@@ -488,7 +488,6 @@ extern "C" fn node_to_web_readable_cancel(
         let scope = crate::gc::RuntimeHandleScope::new();
         let stream = scope.root_nanbox_f64(js_closure_get_capture_f64(closure, 1));
         let reason = scope.root_nanbox_f64(reason);
-        async_iterator::call_source_iterator_return(stream.get_nanbox_f64());
         destroy_foreign_readable(stream.get_nanbox_f64(), reason.get_nanbox_f64());
     }
     f64::from_bits(TAG_UNDEFINED)
