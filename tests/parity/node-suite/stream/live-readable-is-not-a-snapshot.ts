@@ -1,6 +1,7 @@
 // A source whose data comes later than the call: Readable.from(), the stream
 // consumers and a pipeline() with function stages see all of it.
 import http from "node:http";
+import net from "node:net";
 import { PassThrough, Readable, Transform } from "node:stream";
 import { arrayBuffer, buffer, json, text } from "node:stream/consumers";
 import { pipeline } from "node:stream/promises";
@@ -143,18 +144,20 @@ for (const path of Object.keys(readers))
 
 // A client that leaves in the middle of its upload: the handler sees the error,
 // and the server goes on.
+let settled: () => void;
+const outcome = new Promise<void>((resolve) => (settled = resolve));
 const uploads = http.createServer(async (request, response) => {
   if (request.url === "/") return void response.end("alive");
   await join(Readable.from(request)).catch((error) => console.log("upload", error.code));
+  settled();
 });
 await new Promise<void>((resolve) => uploads.listen(0, "127.0.0.1", resolve));
 const uploadsPort = (uploads.address() as any).port;
-const upload = http.request({ host: "127.0.0.1", port: uploadsPort, path: "/upload", method: "POST" });
-upload.on("error", () => {});
-upload.write("part");
-await wait(20);
-upload.destroy();
-await wait(50);
+const upload = net.connect(uploadsPort, "127.0.0.1", () => {
+  upload.write("POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: 1000\r\n\r\npart");
+  setTimeout(() => upload.destroy(), 20);
+});
+await outcome;
 console.log(await (await fetch(`http://127.0.0.1:${uploadsPort}/`)).text());
 uploads.close();
 server.close();
