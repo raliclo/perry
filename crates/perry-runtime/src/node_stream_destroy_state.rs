@@ -37,6 +37,11 @@ extern "C" fn ns_destroy_option_done(
     if closure.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
+    // node's `called`: the first outcome counts, a later call does nothing.
+    if js_closure_get_capture_f64(closure, 1).to_bits() == TAG_TRUE {
+        return f64::from_bits(TAG_UNDEFINED);
+    }
+    js_closure_set_capture_f64(closure as *mut ClosureHeader, 1, f64::from_bits(TAG_TRUE));
     let stream = js_closure_get_capture_f64(closure, 0);
     // node's `onDestroy(err)`: the error `_destroy` hands its callback is
     // the outcome; `cb()` destroys without an error, whatever `destroy(err)`
@@ -126,20 +131,31 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
             let destroy = destroy.get_nanbox_f64();
             let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
             js_closure_set_capture_f64(cb, 0, stream);
-            js_closure_set_capture_f64(cb, 1, err);
+            js_closure_set_capture_f64(cb, 1, f64::from_bits(TAG_FALSE));
             let cb_value = f64::from_bits(JSValue::pointer(cb as *const u8).bits());
             let destroy_arg = if err.to_bits() == TAG_UNDEFINED {
                 f64::from_bits(TAG_NULL)
             } else {
                 err
             };
+            let done = scope.root_nanbox_f64(cb_value);
             let args = [destroy_arg, cb_value];
-            unsafe {
-                let _ = crate::closure::native_call_value_this(
+            let ran = crate::exception::catch_js_throw(|| unsafe {
+                crate::closure::native_call_value_this(
                     destroy,
                     crate::closure::JsThis::from_f64(stream),
                     args.as_ptr(),
                     args.len(),
+                )
+            });
+            // node: what `_destroy` throws is its outcome, unless it has
+            // called back already.
+            if let Err(thrown) = ran {
+                let done = super::raw_ptr_from_value(done.get_nanbox_f64());
+                ns_destroy_option_done(
+                    done as *const ClosureHeader,
+                    crate::closure::JsThis::from_f64(f64::from_bits(TAG_UNDEFINED)),
+                    thrown,
                 );
             }
             return;

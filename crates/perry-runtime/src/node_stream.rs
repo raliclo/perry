@@ -505,15 +505,17 @@ extern "C" fn ns_writable_finish_microtask(
             hidden_finish_emitted_key(),
             f64::from_bits(TAG_TRUE),
         );
-        mark_writable_finished(stream);
-        if is_callable_value(callback) {
-            call_listener_args(stream, callback, &[]);
-        }
         let scope = crate::gc::RuntimeHandleScope::new();
         let rooted = scope.root_nanbox_f64(stream);
-        emit_stream_event_via_method(stream, literal_string_value(b"finish"));
-        // `destroy()` has queued its own `close`.
-        if destroyed {
+        let callback = scope.root_nanbox_f64(callback);
+        mark_writable_finished(stream);
+        if is_callable_value(callback.get_nanbox_f64()) {
+            call_listener_args(rooted.get_nanbox_f64(), callback.get_nanbox_f64(), &[]);
+        }
+        let finish = literal_string_value(b"finish");
+        emit_stream_event_via_method(rooted.get_nanbox_f64(), finish);
+        // `destroy()`, by a listener too, has queued its own `close`.
+        if stream_destroyed(rooted.get_nanbox_f64()) {
             return f64::from_bits(TAG_UNDEFINED);
         }
         let stream = rooted.get_nanbox_f64();

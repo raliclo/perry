@@ -49,6 +49,39 @@ async function main(): Promise<void> {
     await settle();
   }
 
+  // A throw is the outcome, unless the callback has run; only its first call
+  // counts.
+  const boom = (): never => { throw new Error("boom"); };
+  const outcomes: Record<string, (err: any, cb: any) => void> = {
+    throws: () => boom(),
+    "calls back, then throws": (_err, cb) => { cb(new Error("first")); boom(); },
+    "calls back twice": (_err, cb) => { cb(new Error("first")); cb(new Error("second")); },
+    "calls back twice, no error first": (_err, cb) => { cb(); cb(new Error("second")); },
+  };
+  for (const [how, _destroy] of Object.entries(outcomes)) {
+    for (const [name, Base] of Object.entries(kinds) as any) {
+      console.log(name, how);
+      const s = watch(name, new Base({ read() {}, write(_c: any, _e: any, cb: any) { cb(); } }));
+      s._destroy = _destroy;
+      try {
+        console.log("  returned", s.destroy() === s);
+      } catch (e: any) {
+        console.log("  thrown to the caller", e.message);
+      }
+      await settle();
+    }
+    console.log("autoDestroy", how);
+    watch("out", new Writable({ write(_c, _e, cb) { cb(); }, destroy: _destroy })).end("a");
+    await settle();
+  }
+  for (const destroy of [undefined, (err: any, cb: any) => cb(err)]) {
+    console.log("destroy(err) in a finish listener", !!destroy);
+    const late = new Writable({ write(_c, _e, cb) { cb(); }, destroy });
+    late.on("finish", () => late.destroy(new Error("late")));
+    watch("out", late).end("a", () => console.log("  end callback"));
+    await settle();
+  }
+
   // autoDestroy, and a stream that destroys another one from its own hook, as
   // busboy does when a form ends inside a file.
   console.log("autoDestroy");
