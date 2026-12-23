@@ -1,5 +1,6 @@
 use perry_ffi::get_handle;
 
+use crate::server::http2_server::client_stream::is_client_stream;
 use crate::server::http2_server::{
     bind_handle_method, bool_value, empty_object_value, pairs_to_js_object, Http2StreamHandle,
 };
@@ -53,6 +54,7 @@ pub unsafe extern "C" fn js_ext_http2_stream_dispatch_property(
             }
             "respond" => bind_handle_method(handle, b"respond"),
             "end" => bind_handle_method(handle, b"end"),
+            "write" if is_client_stream(handle) => bind_handle_method(handle, b"write"),
             "close" => bind_handle_method(handle, b"close"),
             "setTimeout" => bind_handle_method(handle, b"setTimeout"),
             "priority" => bind_handle_method(handle, b"priority"),

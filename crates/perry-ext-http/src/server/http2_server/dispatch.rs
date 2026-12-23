@@ -74,6 +74,7 @@ pub unsafe extern "C" fn js_ext_http2_session_dispatch_method(
                     state: None,
                     request_started: false,
                     close_queued: false,
+                    written: Vec::new(),
                 });
                 if end_stream {
                     start_client_request(stream_handle, Vec::new());
@@ -280,6 +281,9 @@ pub unsafe extern "C" fn js_ext_http2_stream_dispatch_method(
             return value;
         }
         let self_ref = handle_to_pointer_f64(handle);
+        if let Some(value) = super::client_stream::dispatch(handle, &method, args) {
+            return value;
+        }
         match method.as_str() {
             "on" | "addListener" if args.len() >= 2 => {
                 if let Some(event) = raw_event_name(args[0]) {

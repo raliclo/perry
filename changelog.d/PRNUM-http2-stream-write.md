@@ -1,0 +1,1 @@
+`write()` works on an http2 client request. It did nothing, so `request.write(body); request.end()` sent an empty body without an error. `write()` and `end()` take an encoding and a callback; `end(callback)` crashed. The body still goes out when `end()` runs, not chunk by chunk.

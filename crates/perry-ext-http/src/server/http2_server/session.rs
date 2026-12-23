@@ -804,6 +804,7 @@ pub(crate) mod tests {
             state: None,
             request_started: true,
             close_queued: false,
+            written: Vec::new(),
         });
         crate::server::http2_server::queue_turnloop_stream_cancel(stream_handle, "ECONNREFUSED");
         let events = H2_PENDING_EVENTS
@@ -883,6 +884,7 @@ pub(crate) mod tests {
             state: None,
             request_started: true,
             close_queued: false,
+            written: Vec::new(),
         })
     }
 
@@ -935,6 +937,7 @@ pub(crate) mod tests {
             state: None,
             request_started: false,
             close_queued: false,
+            written: Vec::new(),
         });
         assert!(
             super::super::turnloop_conn_of_session(session_handle).is_none(),

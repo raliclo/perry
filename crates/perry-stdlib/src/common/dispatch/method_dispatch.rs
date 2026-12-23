@@ -697,6 +697,7 @@ unsafe fn arm_http_server(handle: i64, method_name: &str, args: &[f64]) -> Optio
             "on" | "addListener"
                 | "setEncoding"
                 | "respond"
+                | "write"
                 | "end"
                 | "close"
                 | "setTimeout"

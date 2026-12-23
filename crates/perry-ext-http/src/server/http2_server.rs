@@ -42,6 +42,7 @@ unsafe extern "C" {
 }
 
 pub(crate) mod async_iterator;
+pub(crate) mod client_stream;
 mod controls;
 pub(crate) mod dispatch;
 mod pump;
@@ -232,6 +233,9 @@ pub struct Http2StreamHandle {
     /// The stream's `'close'` is queued; it fires once, after whichever
     /// terminal event (`'end'`, `'error'`, a reset) retired the stream.
     pub close_queued: bool,
+    /// The bytes a client stream's `write()` took. The body goes out whole when
+    /// `end()` runs.
+    pub written: Vec<u8>,
 }
 
 pub(crate) enum Http2PendingEvent {

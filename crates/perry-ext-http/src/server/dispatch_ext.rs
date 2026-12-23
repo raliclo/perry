@@ -320,6 +320,7 @@ fn is_h2_stream_member(name: &str) -> bool {
             | "setEncoding"
             | "pushAllowed"
             | "respond"
+            | "write"
             | "end"
             | "close"
             | "setTimeout"

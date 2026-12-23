@@ -370,6 +370,7 @@ unsafe fn prop_http_server(handle: i64, property_name: &str) -> Option<f64> {
             "on" | "addListener"
                 | "setEncoding"
                 | "respond"
+                | "write"
                 | "end"
                 | "close"
                 | "setTimeout"

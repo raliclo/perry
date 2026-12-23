@@ -274,6 +274,7 @@ pub(crate) fn register_turnloop_stream_handle(
         state: Some(super::stream_state::StreamState::new()),
         request_started: false,
         close_queued: false,
+        written: Vec::new(),
     })
 }
 
