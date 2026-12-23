@@ -14,6 +14,9 @@ const listen = () =>
 const monitor = () =>
   process.on("uncaughtExceptionMonitor", (e: any, origin: any) => log("monitor", text(e), origin));
 const proc = process as any;
+class Seen { value: any = 1; }
+const seen = [new Seen(), new Seen(), new Seen()];
+const missing: any = at < -1 ? {} : undefined;
 
 const roles: Record<string, () => void> = {
   origin() { listen(); late(new Error("x")); late("text", 2); late(undefined, 3); },
@@ -32,6 +35,16 @@ const roles: Record<string, () => void> = {
   monitor() { monitor(); late(new Error("x")); },
   "monitor and listener"() { monitor(); listen(); late(new Error("x")); },
   "monitor of a rejection"() { monitor(); Promise.reject(new Error("x")); },
+  "what the callbacks store"() {
+    process.on("uncaughtExceptionMonitor", (e: any) => { seen[0].value = "monitor " + e.name; });
+    process.on("uncaughtException", (e: any) => { seen[1].value = "listener " + e.name; });
+    setTimeout(() => {
+      process.setUncaughtExceptionCaptureCallback((e: any) => { seen[2].value = "capture " + e.name; });
+      setTimeout(() => missing.x, 1);
+    }, 5);
+    setTimeout(() => missing.x, 1);
+    process.on("exit", () => { for (const s of seen) log(s.value + 1); });
+  },
   "monitor throws"() {
     process.on("uncaughtExceptionMonitor", () => { throw new Error("from the monitor"); });
     listen();
