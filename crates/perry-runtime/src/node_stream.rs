@@ -366,10 +366,12 @@ extern "C" fn ns_readable_resume_tick(
         hidden_readable_resume_scheduled_key(),
         f64::from_bits(TAG_FALSE),
     );
-    if readable_is_flowing(stream.get_nanbox_f64()) && !stream_destroyed(stream.get_nanbox_f64()) {
+    if readable_is_flowing(stream.get_nanbox_f64()) {
         // node's `resume_`: `read(0)` unless a `_read` is in flight, then
-        // 'resume', the flow, and `read(0)` again while flowing.
-        let hook = has_read_hook(stream.get_nanbox_f64());
+        // 'resume', the flow, and `read(0)` again while flowing. A destroyed
+        // stream reads no more; what it has buffered still flows.
+        let hook =
+            !stream_destroyed(stream.get_nanbox_f64()) && has_read_hook(stream.get_nanbox_f64());
         if hook && !read_in_flight(stream.get_nanbox_f64()) {
             invoke_read_once(stream.get_nanbox_f64());
         }
@@ -380,9 +382,10 @@ extern "C" fn ns_readable_resume_tick(
         );
         flush_pending_readable_chunks(stream.get_nanbox_f64());
         schedule_readable_from_drain(stream.get_nanbox_f64());
-        if !hook
-            || (readable_is_flowing(stream.get_nanbox_f64())
-                && !read_in_flight(stream.get_nanbox_f64()))
+        if !stream_destroyed(stream.get_nanbox_f64())
+            && (!hook
+                || (readable_is_flowing(stream.get_nanbox_f64())
+                    && !read_in_flight(stream.get_nanbox_f64())))
         {
             invoke_read_once(stream.get_nanbox_f64());
         }

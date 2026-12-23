@@ -377,8 +377,9 @@ pub(super) fn pending_readable_chunk_count(stream: f64) -> u32 {
     crate::array::js_array_length(arr)
 }
 
+/// node's `read()` reports a chunk until 'close' was emitted, `destroy()` or not.
 pub(super) fn emit_readable_data(stream: f64, chunk: f64) {
-    if stream_destroyed(stream) {
+    if has_truthy_hidden(stream, super::state_view::STREAM_CLOSE_EMITTED_KEY) {
         return;
     }
     emit_readable_data_unchecked(stream, chunk);
@@ -410,14 +411,17 @@ pub(super) fn flush_pending_readable_chunks(stream: f64) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let s = &stream;
-    if !readable_is_flowing(s.get_nanbox_f64()) || stream_destroyed(s.get_nanbox_f64()) {
+    if !readable_is_flowing(s.get_nanbox_f64()) {
         return;
     }
     // node's `flow()`: each `read()` first lets a `_read` hook read ahead
     // (a chunk it pushes synchronously queues behind the head), then hands
     // out the head chunk. Chunks pushed by listeners queue behind too.
+    // `destroy()` stops the reading ahead, not what is buffered.
     let mut hook = None;
-    let mut has_hook = |stream: f64| *hook.get_or_insert_with(|| has_read_hook(stream));
+    let mut has_hook = |stream: f64| {
+        !stream_destroyed(stream) && *hook.get_or_insert_with(|| has_read_hook(stream))
+    };
     let pending = || {
         raw_ptr_from_value(ensure_hidden_array(
             s.get_nanbox_f64(),
@@ -425,7 +429,7 @@ pub(super) fn flush_pending_readable_chunks(stream: f64) {
         )) as *mut crate::array::ArrayHeader
     };
     let chunk = scope.root_nanbox_f64(f64::from_bits(TAG_UNDEFINED));
-    while readable_is_flowing(s.get_nanbox_f64()) && !stream_destroyed(s.get_nanbox_f64()) {
+    while readable_is_flowing(s.get_nanbox_f64()) {
         if pending_readable_chunk_count(s.get_nanbox_f64()) == 0 {
             // node's `read()` never calls `_read` after EOF: an ended stream
             // does not even look its hook up.
@@ -450,7 +454,7 @@ pub(super) fn flush_pending_readable_chunks(stream: f64) {
                 s.get_nanbox_f64(),
                 super::read_more::chunk_units(s.get_nanbox_f64(), head),
             );
-            if !readable_is_flowing(s.get_nanbox_f64()) || stream_destroyed(s.get_nanbox_f64()) {
+            if !readable_is_flowing(s.get_nanbox_f64()) {
                 break;
             }
         }
@@ -459,7 +463,7 @@ pub(super) fn flush_pending_readable_chunks(stream: f64) {
             s.get_nanbox_f64(),
             chunk.get_nanbox_f64(),
         );
-        emit_readable_data_unchecked(s.get_nanbox_f64(), chunk.get_nanbox_f64());
+        emit_readable_data(s.get_nanbox_f64(), chunk.get_nanbox_f64());
     }
     if stream_hidden_ended(s.get_nanbox_f64())
         && pending_readable_chunk_count(s.get_nanbox_f64()) == 0
