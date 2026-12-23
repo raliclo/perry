@@ -1,0 +1,1 @@
+A call of a method that a Node module value (`fs.nope()`, `path.nope()`, `console.nope()`) or a native handle does not have throws a TypeError instead of returning `undefined`. The handles are `http.Agent`, `Sign`, `Verify`, `ECDH`, `X509Certificate`, `Request`, `Response`, `Blob`, `FormData` and `StringDecoder`. A method that returns `undefined` still does (#17631).

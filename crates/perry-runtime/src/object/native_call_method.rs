@@ -41,6 +41,8 @@ mod invalid_utf8_method_tests;
 #[cfg(test)]
 mod missing_member_tests;
 #[cfg(test)]
+mod namespace_dispatch_names_tests;
+#[cfg(test)]
 mod probe_dispatch_tests;
 #[cfg(test)]
 /// #8139: `toLocaleString` on an array / typed-array / buffer receiver.
@@ -1073,6 +1075,93 @@ fn throw_member_not_a_function(key: &class_holder::MethodKey<'_>, kind: &str, na
     )
 }
 
+/// Names a Node module's dispatch table answers that its value does not list,
+/// or lists only for some imports of it: a call of one is never a missing
+/// method, whatever it returns.
+const DISPATCHED_BUT_UNLISTED: &[(&str, &[&str])] = &[
+    ("bigint", &["asIntN", "asUintN"]),
+    (
+        "cluster",
+        &[
+            "addListener",
+            "emit",
+            "eventNames",
+            "getMaxListeners",
+            "listenerCount",
+            "listeners",
+            "off",
+            "on",
+            "once",
+            "prependListener",
+            "prependOnceListener",
+            "rawListeners",
+            "removeAllListeners",
+            "removeListener",
+            "setMaxListeners",
+        ],
+    ),
+    ("fs", &["isDirectory"]),
+    ("os", &["eol"]),
+    // `send` and `disconnect` exist only in a process with an IPC channel.
+    (
+        "process",
+        &["disconnect", "hrtime.bigint", "loadEnvFile", "send"],
+    ),
+    // The `util.types` predicates, which `util` itself also answers.
+    (
+        "util",
+        &[
+            "isAnyArrayBuffer",
+            "isArrayBuffer",
+            "isArrayBufferView",
+            "isFloat32Array",
+            "isFloat64Array",
+            "isInt16Array",
+            "isInt32Array",
+            "isInt8Array",
+            "isMap",
+            "isPromise",
+            "isSet",
+            "isSharedArrayBuffer",
+            "isTypedArray",
+            "isUint16Array",
+            "isUint32Array",
+            "isUint8Array",
+            "isUint8ClampedArray",
+        ],
+    ),
+];
+
+/// Is `name` no member of the Node module value `namespace`? Asked after its
+/// by-name dispatch gave `undefined`, which a method may do too (#17631).
+/// Every name a Node module's dispatch table answers reads as a member or is
+/// in [`DISPATCHED_BUT_UNLISTED`]: `namespace_dispatch_names_tests` compares
+/// the tables with the reads. A module of Perry's own may dispatch a name it
+/// does not list.
+unsafe fn namespace_lacks_method(namespace: f64, name: &str) -> bool {
+    use crate::object::native_module::read_native_module_name;
+    let object = JSValue::from_bits(namespace.to_bits()).as_pointer::<ObjectHeader>();
+    let Some(module) = read_native_module_name(object) else {
+        return false;
+    };
+    let module = module.strip_prefix("node:").unwrap_or(&module);
+    let module = module.strip_suffix(".default").unwrap_or(module);
+    let perrys_own = ["bun", "perry", "node-pty"]
+        .iter()
+        .any(|prefix| module.starts_with(prefix));
+    let unlisted = DISPATCHED_BUT_UNLISTED
+        .iter()
+        .any(|(owner, names)| *owner == module && names.contains(&name));
+    if perrys_own || unlisted {
+        return false;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let namespace = scope.root_nanbox_f64(namespace);
+    let key = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+    let object = JSValue::from_bits(namespace.get_nanbox_u64()).as_pointer::<ObjectHeader>();
+    crate::object::js_object_get_field_by_name(object, key).is_undefined()
+}
+
 fn throw_object_to_string_not_function() -> ! {
     crate::error::js_throw_type_error_not_a_function(
         std::ptr::null(),
@@ -1850,12 +1939,18 @@ unsafe fn native_call_method_tower_keyed(
             // namespace object).
             let ns_ptr = jsval().as_pointer::<ObjectHeader>();
             let ns_args = refreshed_args();
-            return crate::object::dispatch_native_module_method(
+            let result = crate::object::dispatch_native_module_method(
                 ns_ptr as *const ObjectHeader,
                 method_name,
                 ns_args.as_ptr(),
                 ns_args.len(),
             );
+            if result.to_bits() == crate::value::TAG_UNDEFINED
+                && namespace_lacks_method(object(), method_name)
+            {
+                throw_member_not_a_function(&key, "", method_name);
+            }
+            return result;
         }
     }
 

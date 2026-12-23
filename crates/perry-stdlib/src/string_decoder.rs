@@ -949,6 +949,21 @@ pub unsafe fn dispatch_string_decoder_property(handle: i64, property: &str) -> f
 mod tests {
     use super::*;
 
+    /// The runtime asks after a call gave `undefined`: only a name the
+    /// decoder does not have is a missing method (#17631).
+    #[test]
+    fn a_missing_method_is_told_from_one_that_returns_undefined() {
+        let missing = |handle: i64, name: &str| unsafe {
+            crate::common::dispatch::js_handle_method_missing(handle, name.as_ptr(), name.len())
+        };
+        let decoder = unsafe { js_string_decoder_new(0) };
+        assert_eq!(missing(decoder, "nope"), 1);
+        assert_eq!(missing(decoder, "write"), 0);
+        assert_eq!(missing(decoder, "end"), 0);
+        // A handle of no listed kind answers nothing.
+        assert_eq!(missing(i64::MAX, "nope"), 0);
+    }
+
     #[test]
     fn utf16le_end_emits_lone_high_surrogate_as_wtf8() {
         // Issue #1182: a high surrogate fed in with no matching low must be

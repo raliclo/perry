@@ -92,10 +92,13 @@ unsafe fn is_missing_ui_method(handle_id: usize, method_name: &str) -> bool {
 
 /// The native method `method_name` of the handle `raw_ptr` (the method its
 /// prototype supplies), never an own property of the handle.
+/// `callee_text` is `None` for a method VALUE: it was read as a function, so it
+/// is no missing method, whatever internal spelling it calls by.
 unsafe fn dispatch_handle_native_method(
     raw_ptr: usize,
     object: f64,
     method_name: &str,
+    callee_text: Option<*const std::ffi::c_char>,
     args_ptr: *const f64,
     args_len: usize,
 ) -> f64 {
@@ -123,7 +126,16 @@ unsafe fn dispatch_handle_native_method(
             {
                 return v;
             }
-            if is_missing_ui_method(raw_ptr, method_name) {
+            if is_missing_ui_method(raw_ptr, method_name)
+                || callee_text.is_some()
+                    && crate::object::class_handles::handle_lacks_method(
+                        raw_ptr as i64,
+                        method_name,
+                    )
+            {
+                if let Some(text) = callee_text.filter(|text| !text.is_null()) {
+                    crate::closure::throw_not_callable_named(text);
+                }
                 crate::error::js_throw_type_error_not_a_function(
                     std::ptr::null(),
                     0,
@@ -169,7 +181,7 @@ pub(crate) unsafe fn try_dispatch_handle_method_value(
     .ok()?;
     let raw_ptr = (jsval.bits() & crate::value::POINTER_MASK) as usize;
     Some(dispatch_handle_native_method(
-        raw_ptr, receiver, name, args_ptr, args_len,
+        raw_ptr, receiver, name, None, args_ptr, args_len,
     ))
 }
 
@@ -221,6 +233,7 @@ pub(super) unsafe fn dispatch_handle(
                 raw_ptr,
                 object,
                 method_name,
+                Some(callee_text),
                 args_ptr,
                 args_len,
             ));

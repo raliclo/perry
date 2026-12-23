@@ -494,6 +494,28 @@ pub fn handle_prototype_dispatch() -> Option<HandlePrototypeDispatchFn> {
     }
 }
 
+/// Is a name no method of a native handle? `probe(handle, name)` answers for
+/// the kinds whose complete method list it knows, and `0` for any other.
+pub type HandleMethodMissingFn = unsafe extern "C" fn(i64, *const u8, usize) -> i32;
+static HANDLE_METHOD_MISSING_PTR: AtomicPtr<()> = AtomicPtr::new(ptr::null_mut());
+
+/// Register the stdlib's [`HandleMethodMissingFn`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js_register_handle_method_missing_probe(f: HandleMethodMissingFn) {
+    HANDLE_METHOD_MISSING_PTR.store(f as *mut (), Ordering::Release);
+}
+
+/// Does the registered probe say `handle` has no method `name`? `false` when
+/// it cannot tell.
+pub(crate) unsafe fn handle_lacks_method(handle: i64, name: &str) -> bool {
+    let p = HANDLE_METHOD_MISSING_PTR.load(Ordering::Acquire);
+    if p.is_null() {
+        return false;
+    }
+    let probe = std::mem::transmute::<*mut (), HandleMethodMissingFn>(p);
+    probe(handle, name.as_ptr(), name.len()) != 0
+}
+
 /// Register a function to handle method calls on handle-based objects.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_register_handle_method_dispatch(f: HandleMethodDispatchFn) {
