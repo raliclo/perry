@@ -3,14 +3,14 @@
 use super::{
     box_promise, build_iter_result, close_pending, js_array_alloc, js_array_push, js_closure_alloc,
     js_closure_get_capture_ptr, js_closure_set_capture_ptr, js_object_alloc, js_object_set_field,
-    js_object_set_keys, js_promise_new, js_promise_reject, js_promise_resolve, js_promise_then,
-    js_readable_stream_cancel_inner, js_readable_stream_get_reader, js_stream_unwrap_handle,
-    js_string_from_bytes, maybe_pull, provider_js_ffi_root_get_nanbox,
-    provider_js_ffi_root_push_nanbox, provider_js_ffi_root_scope_enter,
-    provider_js_ffi_root_scope_exit, reader_rec, reject_type_error, rejected_type_error, rs_rec,
-    state, stream_id, stream_object_field, stream_value, transform, ArrayHeader, ClosureHeader,
-    JSValue, JsFunctionInfo, ObjectHeader, Promise, ReadableState, ReaderRef, RsRef, POINTER_MASK,
-    TAG_UNDEFINED,
+    js_object_set_keys, js_promise_new, js_promise_reject, js_promise_resolve, js_promise_state,
+    js_promise_then, js_promise_value, js_readable_stream_cancel_inner,
+    js_readable_stream_get_reader, js_stream_unwrap_handle, js_string_from_bytes, maybe_pull,
+    provider_js_ffi_root_get_nanbox, provider_js_ffi_root_push_nanbox,
+    provider_js_ffi_root_scope_enter, provider_js_ffi_root_scope_exit, reader_rec,
+    reject_type_error, rejected_type_error, rs_rec, state, stream_id, stream_object_field,
+    stream_value, transform, ArrayHeader, ClosureHeader, JSValue, JsFunctionInfo, ObjectHeader,
+    Promise, ReadableState, ReaderRef, RsRef, POINTER_MASK, TAG_TRUE, TAG_UNDEFINED,
 };
 
 pub(super) unsafe fn resolve_reader_read_value(promise: *mut Promise, value_bits: u64) {
@@ -168,10 +168,76 @@ pub(super) extern "C" fn readable_stream_iterator_next(
     if !iterator_holds_lock(reader) {
         return resolved_done_promise(f64::from_bits(TAG_UNDEFINED));
     }
-    unsafe { box_promise(js_reader_read(reader)) }
+    unsafe { box_promise(read_and_release_at_end(reader)) }
 }
 
-/// The iterator's reader is released by `return()` only, which ends it.
+/// The iterator's `read()`. A read that finds the end or the error of the
+/// stream releases the reader before the loop goes on.
+unsafe fn read_and_release_at_end(reader: f64) -> *mut Promise {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let reader = scope.root_nanbox_f64(reader);
+    let stream = reader_rec(ReaderRef(stream_id(reader.get_nanbox_f64())))
+        .as_deref()
+        .map(|r| RsRef(r.stream_handle));
+    let has_chunk =
+        stream.is_some_and(|stream| rs_rec(stream).as_deref().is_some_and(|s| !s.chunks_empty()));
+    let read = scope.root_raw_mut_ptr(js_reader_read(reader.get_nanbox_f64()));
+    if has_chunk {
+        return read.get_raw_mut_ptr();
+    }
+    match js_promise_state(read.get_raw_mut_ptr()) {
+        PENDING => {
+            let reader = reader.get_nanbox_f64();
+            let settled = scope.root_raw_mut_ptr(closure_capture_value(
+                perry_runtime::fn_info!(iterator_read_fulfilled, 1; with_declared(1)),
+                reader,
+            ));
+            let failed = closure_capture_value(
+                perry_runtime::fn_info!(iterator_read_rejected, 1; with_declared(1)),
+                closure_capture_value_get(settled.get_raw_mut_ptr()),
+            );
+            js_promise_then(read.get_raw_mut_ptr(), settled.get_raw_mut_ptr(), failed);
+        }
+        FULFILLED => {
+            let result = js_promise_value(read.get_raw_mut_ptr());
+            release_when_done(reader.get_nanbox_f64(), result);
+        }
+        _ => {
+            js_reader_release_lock(reader.get_nanbox_f64());
+        }
+    }
+    read.get_raw_mut_ptr()
+}
+
+const PENDING: i32 = 0;
+const FULFILLED: i32 = 1;
+
+unsafe fn release_when_done(reader: f64, result: f64) {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let reader = scope.root_nanbox_f64(reader);
+    if stream_object_field(result, b"done").to_bits() == TAG_TRUE {
+        js_reader_release_lock(reader.get_nanbox_f64());
+    }
+}
+
+extern "C" fn iterator_read_fulfilled(
+    closure: *const ClosureHeader,
+    _this: perry_runtime::closure::JsThis,
+    result: f64,
+) -> f64 {
+    unsafe { release_when_done(closure_capture_value_get(closure), result) };
+    f64::from_bits(TAG_UNDEFINED)
+}
+
+extern "C" fn iterator_read_rejected(
+    closure: *const ClosureHeader,
+    _this: perry_runtime::closure::JsThis,
+    _reason: f64,
+) -> f64 {
+    unsafe { js_reader_release_lock(closure_capture_value_get(closure)) }
+}
+
+/// The iterator's reader is released by its end, an error or `return()`.
 fn iterator_holds_lock(reader: f64) -> bool {
     reader_rec(ReaderRef(stream_id(reader)))
         .as_deref()
