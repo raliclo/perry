@@ -82,7 +82,8 @@ mod de {
     pub(super) fn validate_module_source(source: &str) -> bool {
         {
             crate::snap_funnel!(Parse);
-            perry_parser::parse_typescript(source, "perry-vm-module.mjs").is_ok()
+            perry_parser::parse_dynamic_source(source, "perry-vm-module.mjs")
+                .is_ok_and(|parsed| parsed.early_error.is_none())
         }
     }
 }

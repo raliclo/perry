@@ -284,6 +284,7 @@ pub(crate) fn try_const_fold_function_construct_kind(
     if fn_ctor_kind_param_early_error(fn_expr, kind)
         || fn_ctor_strict_param_early_error(fn_expr)
         || fn_body_has_stray_private_name(fn_expr)
+        || has_early_error(&synth, false)
     {
         return synth_function_syntax_error(ctx, surface, span).map(Some);
     }
@@ -753,6 +754,14 @@ pub(crate) fn try_indirect_eval_general(
         super::eval_super_scan::check_eval_illegal_abrupt(&body_stmts, call.span.lo.0)
     {
         return Ok(Some(throw));
+    }
+    if has_early_error(&body_src, false) {
+        return Ok(Some(
+            super::eval_super_scan::throw_eval_syntax_error_public(
+                "Invalid or unexpected token",
+                call.span.lo.0,
+            ),
+        ));
     }
     // Indirect eval runs as *global* code: its body sees only the global
     // environment, never any enclosing module/function bindings. A completion-
@@ -1581,7 +1590,9 @@ fn try_const_fold_eval(
     // strict eval source with an explicit directive and surface those deferred
     // diagnostics at the eval call. Modern `0o` literals remain valid, and the
     // parser keeps comment/string contents out of the diagnostic stream.
-    if eval_strict && strict_eval_has_legacy_numeric_literal(&body_src) {
+    if has_early_error(&body_src, eval_strict)
+        || eval_strict && strict_eval_has_legacy_numeric_literal(&body_src)
+    {
         return synth_function_syntax_error(ctx, EvalSurface::Eval, span).map(Some);
     }
 
@@ -1620,6 +1631,15 @@ fn try_const_fold_eval(
     }
 
     build_eval_completion_iife(ctx, body_stmts, eval_strict, span)
+}
+
+/// Does constant code of an eval or Function call have an early error that the
+/// parser recovers from? A source it refuses is the caller's own case: a direct
+/// eval may hold `super`, which no script does.
+fn has_early_error(source: &str, strict: bool) -> bool {
+    let directive = if strict { "\"use strict\";\n" } else { "" };
+    perry_parser::parse_dynamic_source(&format!("{directive}{source}"), "<eval body>.cjs")
+        .is_ok_and(|parsed| parsed.early_error.is_some())
 }
 
 fn strict_eval_has_legacy_numeric_literal(source: &str) -> bool {

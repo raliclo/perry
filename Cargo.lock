@@ -5657,7 +5657,6 @@ dependencies = [
  "perry-api-manifest",
  "perry-base64",
  "perry-component-io",
- "perry-diagnostics",
  "perry-dispatch",
  "perry-hex",
  "perry-intl-data",

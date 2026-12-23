@@ -690,14 +690,10 @@ fn script_statements(script: &InterpFn) -> &[ast::Stmt] {
 
 fn parse_script_statements(source: &str) -> Vec<ast::Stmt> {
     crate::snap_funnel!(Parse);
-    let mut cache = perry_diagnostics_cache();
-    let parsed =
-        perry_parser::parse_typescript_with_cache(source, "perry-vm-script.cjs", &mut cache)
-            .unwrap_or_else(|e| {
-                bridge::throw_syntax_error(&format!("invalid node:vm script source: {e}"))
-            });
+    let parsed = parse_source(source, "perry-vm-script.cjs").unwrap_or_else(|e| {
+        bridge::throw_syntax_error(&format!("invalid node:vm script source: {e}"))
+    });
     parsed
-        .module
         .body
         .into_iter()
         .map(|item| match item {
@@ -779,16 +775,13 @@ fn prepare_source(source: &str) -> f64 {
     // `.cjs` pins script (sloppy, non-module) parsing: generated bodies rely
     // on sloppy semantics (find-my-way assigns the undeclared `value`), and
     // module auto-detection must not kick in on `import(`-looking substrings.
-    let mut cache = perry_diagnostics_cache();
     crate::snap_funnel!(Parse);
-    let parsed =
-        match perry_parser::parse_typescript_with_cache(source, "perry-dyn-fn.cjs", &mut cache) {
-            Ok(p) => p,
-            Err(e) => bridge::throw_syntax_error(&format!(
-                "invalid or unsupported source in runtime `new Function` body: {e}"
-            )),
-        };
-    let func = match extract_wrapper_fn(parsed.module) {
+    let parsed = parse_source(source, "perry-dyn-fn.cjs").unwrap_or_else(|e| {
+        bridge::throw_syntax_error(&format!(
+            "invalid or unsupported source in runtime `new Function` body: {e}"
+        ))
+    });
+    let func = match extract_wrapper_fn(parsed) {
         Some(f) => f,
         None => bridge::throw_syntax_error(
             "runtime `new Function` source did not parse to a single function",
@@ -807,8 +800,11 @@ fn prepare_source(source: &str) -> f64 {
     register_fn(interp_fn)
 }
 
-fn perry_diagnostics_cache() -> perry_diagnostics::SourceCache {
-    perry_diagnostics::SourceCache::new()
+/// The module `source` parses to, or why it is a SyntaxError. An early error
+/// the parser recovers from counts: the rest of its tree is a guess.
+fn parse_source(source: &str, filename: &str) -> Result<ast::Module, String> {
+    let parsed = perry_parser::parse_dynamic_source(source, filename).map_err(|e| e.to_string())?;
+    parsed.early_error.map_or(Ok(parsed.module), Err)
 }
 
 /// Unwrap `(function anonymous(…) {…})` from the parsed module.

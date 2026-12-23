@@ -1,0 +1,1 @@
+- `eval`, `Function` and `node:vm` throw a `SyntaxError` for a source with an early error that the parser recovers from: `(0, eval)("{")` returned `undefined`, and `eval("for (;;) {")` never returned. A file that ends inside a block, string or comment is a compile error instead of a warning.

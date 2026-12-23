@@ -10,7 +10,11 @@ use perry_diagnostics::{Diagnostic, DiagnosticCode, Diagnostics, FileId, SourceC
 use std::path::Path;
 use swc_common::{input::StringInput, sync::Lrc, BytePos, FileName, SourceMap};
 use swc_ecma_ast::{Module, ModuleItem, Program, Script};
-use swc_ecma_parser::{lexer::Lexer, EsSyntax, Parser, Syntax, TsSyntax};
+use swc_ecma_parser::{
+    error::{Error as SwcError, SyntaxError},
+    lexer::Lexer,
+    EsSyntax, Parser, Syntax, TsSyntax,
+};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 pub mod defines;
@@ -84,6 +88,9 @@ pub fn parse_typescript_with_cache(
     normalized.remap_module_spans(&mut module, source_file.start_pos);
     // Collect recoverable errors as warnings
     for error in parser.take_errors() {
+        if is_unterminated(&error) {
+            anyhow::bail!("Parse error: {}", error.kind().msg());
+        }
         let span = normalized.perry_span(error.span(), source_file.start_pos, file_id);
         diagnostics.push(
             Diagnostic::warning(
@@ -123,6 +130,67 @@ pub fn parse_typescript_with_warnings(
     filename: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Module> {
+    let (module, errors) = parse_with_recovered_errors(source, filename)?;
+    for (error, _) in errors {
+        if is_unterminated(&error) {
+            anyhow::bail!("Parse error: {error:?}");
+        }
+        warnings.push(format!("Parse warning: {error:?}"));
+    }
+    Ok(module)
+}
+
+/// Does `error` say that the source ends inside a block, string or comment?
+/// SWC closes it and goes on, so `for (;;) {` would run as an endless loop. No
+/// valid program has one; its other recovered errors also stand for syntax
+/// that a file may use, such as a top-level `return` in CommonJS.
+fn is_unterminated(error: &SwcError) -> bool {
+    match error.kind() {
+        SyntaxError::Expected(_, got) => got == "<eof>",
+        SyntaxError::UnterminatedStrLit | SyntaxError::UnterminatedBlockComment => true,
+        _ => false,
+    }
+}
+
+/// JavaScript that a program hands to `eval`, `Function` or `node:vm`.
+pub struct DynamicSource {
+    pub module: Module,
+    /// The first early error SWC recovered from. The source is a SyntaxError.
+    pub early_error: Option<String>,
+}
+
+/// Parse JavaScript that a program evaluates. Unlike a file, it is exactly
+/// what JavaScript accepts, so every recovered error counts except these:
+/// - a function declaration as the body of an `if` (Annex B.3.3);
+/// - a call as an assignment target, which throws when it runs;
+/// - `new.target`, which a direct eval inside a function may use.
+pub fn parse_dynamic_source(source: &str, filename: &str) -> Result<DynamicSource> {
+    let (module, errors) = parse_with_recovered_errors(source, filename)?;
+    let early_error = errors
+        .iter()
+        .find(|(error, text)| match error.kind() {
+            SyntaxError::DeclNotAllowed => !text.starts_with("function"),
+            SyntaxError::TS2406 => !is_call_text(text),
+            SyntaxError::InvalidNewTarget => false,
+            _ => true,
+        })
+        .map(|(error, _)| error.kind().msg().into_owned());
+    Ok(DynamicSource {
+        module,
+        early_error,
+    })
+}
+
+/// Is the assignment target `text` a call, or one in parentheses?
+fn is_call_text(text: &str) -> bool {
+    text.ends_with(')') && (!text.starts_with('(') || text[1..].contains('('))
+}
+
+/// The module, and each error SWC recovered from with the text it points at.
+fn parse_with_recovered_errors(
+    source: &str,
+    filename: &str,
+) -> Result<(Module, Vec<(SwcError, String)>)> {
     let unicode_source = normalize_unicode_identifier_escapes_with_metadata(source);
     let class_source = normalize_swc_class_syntax_with_metadata(&unicode_source.source);
     let normalized = unicode_source.then(class_source);
@@ -137,12 +205,19 @@ pub fn parse_typescript_with_warnings(
         parse_source_file_with_typescript_fallback(&source_file, filename, &source_file.src)
             .map_err(|e| anyhow::anyhow!("Parse error: {:?}", e))?;
     normalized.remap_module_spans(&mut module, source_file.start_pos);
-    // Check for recoverable errors
-    for error in parser.take_errors() {
-        warnings.push(format!("Parse warning: {:?}", error));
-    }
+    let errors = parser
+        .take_errors()
+        .into_iter()
+        .map(|error| {
+            let span = error.span();
+            let at = |pos: BytePos| pos.0.saturating_sub(source_file.start_pos.0) as usize;
+            let text = parse_source.get(at(span.lo)..at(span.hi)).unwrap_or("");
+            let text = text.to_string();
+            (error, text)
+        })
+        .collect();
 
-    Ok(module)
+    Ok((module, errors))
 }
 
 fn parser_for_source_file_with_syntax<'a>(
@@ -963,6 +1038,65 @@ pub fn swc_span_to_span(swc_span: swc_common::Span, file_id: FileId) -> Span {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_that_ends_inside_a_block_string_or_comment_is_an_error() {
+        for source in ["{", "for (;;) {", "function f() {", "const s = 'a", "/* a"] {
+            for name in ["a.ts", "a.mjs", "a.cjs"] {
+                assert!(parse_typescript(source, name).is_err(), "{name}: {source}");
+                let mut cache = SourceCache::new();
+                let cached = parse_typescript_with_cache(source, name, &mut cache);
+                assert!(cached.is_err(), "{name}: {source}");
+            }
+        }
+        let mut warnings = Vec::new();
+        parse_typescript_with_warnings("return;", "a.cjs", &mut warnings).expect("CommonJS");
+        assert_eq!(warnings.len(), 1);
+    }
+
+    #[test]
+    fn dynamic_source_counts_the_recovered_errors_javascript_has() {
+        let early = |source: &str| {
+            parse_dynamic_source(source, "a.cjs")
+                .map(|parsed| parsed.early_error)
+                .unwrap_or(Some(String::new()))
+                .is_some()
+        };
+        for source in [
+            "{",
+            "for (;;) {",
+            "'a",
+            "/* a",
+            "const a;",
+            "var a b",
+            "return",
+            "break",
+            "1++",
+            "(a, b) = 1",
+            "({ a = 1 })",
+            "if (1) class A {}",
+            "a ?? b || c",
+            "/a/gg",
+            "'use strict'; with (a) {}",
+        ] {
+            assert!(early(source), "{source}");
+        }
+        for source in [
+            "",
+            "{}",
+            "with (a) {}",
+            "010",
+            "if (1) function f() {}",
+            "for (a() in {}) ;",
+            "a()++",
+            "((f)())++",
+            "new.target",
+            "var let = 1",
+            "<!-- a",
+        ] {
+            assert!(!early(source), "{source}");
+        }
+    }
 
     /// The gates in front of the two normalizer scans must only skip sources
     /// the scans would leave untouched: running the scan itself on each of
