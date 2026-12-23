@@ -1563,10 +1563,15 @@ fn finish_stream_after_eof(stream: f64, unpaired: bool, callback: Option<f64>) {
 
 fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
     let (chunk, encoding, callback) = normalize_end_args(chunk, encoding, cb);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let rooted = scope.root_nanbox_f64(stream);
+    let callback = callback.map(|callback| scope.root_nanbox_f64(callback));
     if has_end_chunk(chunk) {
-        check_write_arguments(stream, chunk, encoding);
-        let _ = write_writable_chunk(stream, chunk, encoding, f64::from_bits(TAG_UNDEFINED));
+        let undefined = f64::from_bits(TAG_UNDEFINED);
+        let _ = write_program_chunk(stream, chunk, encoding, undefined);
     }
+    let stream = rooted.get_nanbox_f64();
+    let callback = callback.map(|callback| callback.get_nanbox_f64());
     flush_writable_buffered(stream);
     // G2: a transform's flush (or a native stream's Final step) runs only once
     // every write has completed, as node's prefinish does.

@@ -106,7 +106,7 @@ pub(super) fn write_program_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) ->
 
 /// Throws what node's `_write` throws for a chunk or an encoding it refuses.
 /// `null` has an error of its own ([`write_writable_chunk`]).
-pub(super) fn check_write_arguments(stream: f64, chunk: f64, enc: f64) {
+fn check_write_arguments(stream: f64, chunk: f64, enc: f64) {
     let value = JSValue::from_bits(chunk.to_bits());
     if value.is_null() || has_truthy_hidden(stream, hidden_writable_object_mode_key()) {
         return;
