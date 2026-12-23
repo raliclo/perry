@@ -1,4 +1,4 @@
-import { Readable, Writable } from "node:stream";
+import { PassThrough, Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 // destroy(err) sets `errored` at once, but whoever consumes the stream waits
 // for the 'error' event. Giving up before it would leave the event unhandled.
@@ -89,5 +89,37 @@ async function main(): Promise<void> {
     console.log("errored", s.errored?.message, s._readableState.errorEmitted);
     return s.toArray();
   });
+  // The events are over, and there is still data that nobody read. A listener
+  // that throws keeps 'close' from being emitted.
+  const listeners: [string, ((e: Error) => void) | undefined][] = [
+    ["no listener", undefined],
+    ["a listener", () => {}],
+    ["a listener that throws", () => { throw new Error("listener"); }],
+  ];
+  const kinds: [string, () => any][] = [
+    ["buffered", source],
+    ["empty", () => new Readable({ read() {} })],
+    ["emitClose: false", () => { const s = new Readable({ read() {}, emitClose: false }); s.push("a"); return s; }],
+    ["PassThrough", () => { const s = new PassThrough(); s.write("a"); return s; }],
+  ];
+  for (const [kind, make] of kinds) {
+    for (const [name, listener] of listeners) {
+      const s = make();
+      if (listener) s.on("error", listener);
+      s.destroy(new Error("x"));
+      await settle();
+      for (const how of ["loop", "next", "toArray"]) {
+        await report(`${kind}, ${name}, later ${how}`, async () => {
+          const late = new Promise((r) => setTimeout(r, 50, "still waits"));
+          const use = async () => {
+            if (how === "toArray") return s.toArray();
+            if (how === "next") return s[Symbol.asyncIterator]().next();
+            for await (const c of s) console.log("chunk", String(c));
+          };
+          return Promise.race([use(), late]);
+        });
+      }
+    }
+  }
 }
 main();

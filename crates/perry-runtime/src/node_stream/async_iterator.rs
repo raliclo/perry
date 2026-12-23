@@ -651,8 +651,9 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     }
 
     // Already-terminal-before-attach: no future event will reach our listeners,
-    // so seed the terminal state directly.
-    if !readable_chunks_nonempty(stream) {
+    // so seed the terminal state directly. A destroyed stream hands out no more
+    // chunks, and a listener that threw may have kept 'close' from being emitted.
+    if stream_destroyed(stream) || !readable_chunks_nonempty(stream) {
         if let Some(err) = readable_hidden_error(stream) {
             iterator_set_error(iterator, err);
             return;
