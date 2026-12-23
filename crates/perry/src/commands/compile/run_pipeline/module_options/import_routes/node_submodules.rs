@@ -44,8 +44,10 @@ pub(super) fn add(hir_module: &perry_hir::Module, routes: &mut ImportRoutes) {
                     // would drop varargs — only the `import * as`
                     // namespace shape uses the submodule. `promises` has
                     // no global to fall back on: it is the
-                    // `node:timers/promises` object (#16344).
-                    if let Some(route) = timers_named_route(&submod_key, imported) {
+                    // `node:timers/promises` object (#16344). Nor has an
+                    // aliased import: `import { setTimeout as st }` binds no
+                    // global called `st`.
+                    if let Some(route) = timers_named_route(&submod_key, imported, local) {
                         import_function_node_submodule.insert(local.clone(), route);
                     } else if submod_key != "timers" {
                         // Register ONLY the local binding. For an
@@ -85,9 +87,14 @@ pub(super) fn add(hir_module: &perry_hir::Module, routes: &mut ImportRoutes) {
 
 /// The submodule export a named import from `node:timers` binds to, when it
 /// does not keep the global timer fast-path.
-fn timers_named_route(submod_key: &str, imported: &str) -> Option<(String, String)> {
-    (submod_key == "timers" && imported == "promises")
-        .then(|| ("timers_promises".to_string(), "default".to_string()))
+fn timers_named_route(submod_key: &str, imported: &str, local: &str) -> Option<(String, String)> {
+    if submod_key != "timers" {
+        return None;
+    }
+    if imported == "promises" {
+        return Some(("timers_promises".to_string(), "default".to_string()));
+    }
+    (imported != local).then(|| ("timers".to_string(), imported.to_string()))
 }
 
 #[cfg(test)]
@@ -97,12 +104,32 @@ mod tests {
     #[test]
     fn timers_promises_binds_the_timers_promises_object() {
         assert_eq!(
-            timers_named_route("timers", "promises"),
+            timers_named_route("timers", "promises", "promises"),
             Some(("timers_promises".to_string(), "default".to_string()))
         );
         for imported in ["setTimeout", "setImmediate", "clearTimeout"] {
-            assert_eq!(timers_named_route("timers", imported), None);
+            assert_eq!(timers_named_route("timers", imported, imported), None);
         }
-        assert_eq!(timers_named_route("timers_promises", "promises"), None);
+        assert_eq!(
+            timers_named_route("timers_promises", "promises", "promises"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_aliased_timers_import_binds_the_module_export() {
+        assert_eq!(
+            timers_named_route("timers", "setTimeout", "st"),
+            Some(("timers".to_string(), "setTimeout".to_string()))
+        );
+        // The alias shadows a different timer global.
+        assert_eq!(
+            timers_named_route("timers", "setTimeout", "setInterval"),
+            Some(("timers".to_string(), "setTimeout".to_string()))
+        );
+        assert_eq!(
+            timers_named_route("timers_promises", "setTimeout", "st"),
+            None
+        );
     }
 }

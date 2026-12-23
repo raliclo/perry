@@ -261,9 +261,9 @@ pub(in crate::commands::compile) fn known_node_submodule_key(source: &str) -> Op
     }
     let normalized = source.strip_prefix("node:").unwrap_or(source);
     match normalized {
-        // node:timers — only the `import * as timers` namespace shape routes
-        // through the submodule namespace; named imports keep the global
-        // fast-path (gated in compile.rs). (#1213)
+        // node:timers — the `import * as timers` namespace shape and aliased
+        // named imports route through the submodule; a named import that keeps
+        // its name takes the global fast-path (`timers_named_route`). (#1213)
         "timers" => Some("timers"),
         "vm" => Some("vm"),
         "timers/promises" => Some("timers_promises"),

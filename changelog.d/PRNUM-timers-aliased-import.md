@@ -1,0 +1,1 @@
+**`import { setTimeout as x } from "node:timers"` works.** An aliased timer import failed to link when it was called and was not a function when it was read as a value. The timer functions of `node:timers`, reached through an alias or as a value of the module, now also refuse a callback that is not a function, as Node does.
