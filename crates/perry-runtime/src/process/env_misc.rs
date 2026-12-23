@@ -13,9 +13,6 @@ use crate::string::{js_string_from_bytes, StringHeader};
 use crate::value::JSValue;
 #[cfg(windows)]
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static PROCESS_UNCAUGHT_CAPTURE_CALLBACK_SET: AtomicBool = AtomicBool::new(false);
 
 /// `process.ref(t)` / `process.unref(t)` for a `Timeout`/`Immediate` handle.
 ///
@@ -52,28 +49,41 @@ fn throw_uncaught_capture_callback_type_error(value: f64) -> ! {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_process_has_uncaught_exception_capture_callback() -> f64 {
-    bool_value(PROCESS_UNCAUGHT_CAPTURE_CALLBACK_SET.load(Ordering::SeqCst))
+    bool_value(crate::os::os_process_emitter::has_uncaught_capture())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_process_set_uncaught_exception_capture_callback(callback: f64) -> f64 {
     let jv = JSValue::from_bits(callback.to_bits());
     if jv.is_null() {
-        PROCESS_UNCAUGHT_CAPTURE_CALLBACK_SET.store(false, Ordering::SeqCst);
+        crate::os::os_process_emitter::set_uncaught_capture(std::ptr::null());
         return undefined_value();
     }
+    let callback = capture_callback(callback);
+    if crate::os::os_process_emitter::has_uncaught_capture() {
+        crate::validators::received::throw_error_with_code(
+            "`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active",
+            "ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET",
+        );
+    }
+    crate::os::os_process_emitter::set_uncaught_capture(callback);
+    undefined_value()
+}
+
+/// The callback of a capture setter. The process emitter, which calls it, may
+/// not be installed: these two are the only names of it the program uses.
+fn capture_callback(callback: f64) -> *const ClosureHeader {
     if !is_function_value(callback) {
         throw_uncaught_capture_callback_type_error(callback);
     }
-    PROCESS_UNCAUGHT_CAPTURE_CALLBACK_SET.store(true, Ordering::SeqCst);
-    undefined_value()
+    crate::os_hook_slots::install();
+    crate::os_hook_slots::register_installed_roots();
+    JSValue::from_bits(callback.to_bits()).as_pointer::<ClosureHeader>()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_process_add_uncaught_exception_capture_callback(callback: f64) -> f64 {
-    if !is_function_value(callback) {
-        throw_uncaught_capture_callback_type_error(callback);
-    }
+    crate::os::os_process_emitter::add_uncaught_capture(capture_callback(callback));
     undefined_value()
 }
 

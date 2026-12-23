@@ -423,18 +423,17 @@ fn emit_rejection_handled(promise: *mut Promise) {
 /// `uncaughtException` listeners see it, otherwise the process dies. Mirrors
 /// `exception::with_uncaught_trap`, which does the same for timer callbacks
 /// fired from the same drain.
-fn with_listener_uncaught_trap<F: FnOnce()>(f: F) {
-    // The body runs under the trap shim (`exception::trap`). The
-    // uncaught path below runs after the trap returned, so a throw out of
-    // the `uncaughtException` listener targets the OUTER handler.
+///
+/// Returns whether `f` completed. When it threw, that error took the place of
+/// the rejection, which is not reported again.
+fn with_listener_uncaught_trap<F: FnOnce()>(f: F) -> bool {
     if crate::exception::trap(f).is_some() {
-        return;
+        return true;
     }
     let exc = crate::exception::js_get_exception();
     crate::exception::js_clear_exception();
-    if !crate::os_hook_slots::emit_process_event("uncaughtException", &[exc]) {
-        crate::exception::exit_on_uncaught(exc);
-    }
+    crate::os_hook_slots::emit_process_uncaught_exception(exc);
+    false
 }
 
 /// Report one still-unhandled rejection, mirroring Node's default
@@ -455,14 +454,14 @@ fn report_unhandled(promise: *mut Promise) {
         scope.root_nanbox_f64(unsafe { (*promise_handle.get_raw_mut_ptr::<Promise>()).reason });
 
     let mut handled = false;
-    with_listener_uncaught_trap(|| {
+    let completed = with_listener_uncaught_trap(|| {
         let promise_value = box_promise_ptr(promise_handle.get_raw_mut_ptr::<Promise>());
         handled = crate::os_hook_slots::emit_process_event(
             "unhandledRejection",
             &[reason_handle.get_nanbox_f64(), promise_value],
         );
     });
-    if handled {
+    if handled || !completed {
         return;
     }
 
@@ -470,16 +469,10 @@ fn report_unhandled(promise: *mut Promise) {
     // exception (`triggerUncaughtException(err, fromPromise=true)`), which an
     // `uncaughtException` listener observes with `origin === 'unhandledRejection'`
     // — and which still suppresses the crash.
-    with_listener_uncaught_trap(|| {
-        let origin = b"unhandledRejection";
-        let origin_ptr = crate::string::js_string_from_bytes(origin.as_ptr(), origin.len() as u32);
-        let origin_value = crate::value::js_nanbox_string(origin_ptr as i64);
-        handled = crate::os_hook_slots::emit_process_event(
-            "uncaughtException",
-            &[reason_handle.get_nanbox_f64(), origin_value],
-        );
-    });
-    if handled {
+    if crate::os_hook_slots::raise_uncaught(
+        reason_handle.get_nanbox_f64(),
+        crate::os_hook_slots::UncaughtOrigin::Rejection,
+    ) {
         return;
     }
 

@@ -105,7 +105,7 @@ fn a_signal_listener_is_handed_the_name_and_the_number() {
 
 /// An `uncaughtException` listener reads the reported error exactly: the
 /// program's thrown class and the runtime's own Error, no ⊤, and the
-/// origin argument is a string or absent.
+/// origin argument is a string.
 #[test]
 fn an_uncaught_exception_listener_reads_the_error_exactly() {
     let src = r#"
@@ -195,8 +195,9 @@ fn the_rule_covers_every_event_the_runtime_emits_with_arguments() {
                 found.insert(name.to_string());
             }
         }
-        if s.contains("pub fn emit_process_uncaught_exception") {
-            assert!(s.contains("emit_process_event(\"uncaughtException\", &[error])"));
+        if s.contains("fn offer_uncaught") {
+            assert!(s.contains("[error.get_nanbox_f64(), origin.get_nanbox_f64()]"));
+            assert!(s.contains("emit_process_event(\"uncaughtException\", &args())"));
         }
     }
     let mut stdlib = Vec::new();

@@ -30,6 +30,27 @@ pub(crate) fn emit_process_event(event: &str, args: &[f64]) -> bool {
         .get()
         .map_or_else(|| false, |run| run(event, args))
 }
+/// What an uncaught error came from: the second argument of its listeners.
+#[derive(Clone, Copy)]
+pub(crate) enum UncaughtOrigin {
+    Exception,
+    Rejection,
+}
+impl UncaughtOrigin {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            UncaughtOrigin::Exception => "uncaughtException",
+            UncaughtOrigin::Rejection => "unhandledRejection",
+        }
+    }
+}
+static RAISE_UNCAUGHT: Hook<fn(f64, UncaughtOrigin) -> bool> = Hook::empty();
+/// Whether the program took `error` (`os_process_emitter::raise_uncaught`).
+pub(crate) fn raise_uncaught(error: f64, origin: UncaughtOrigin) -> bool {
+    RAISE_UNCAUGHT
+        .get()
+        .is_some_and(|raise| raise(error, origin))
+}
 static EMIT_PROCESS_UNCAUGHT_EXCEPTION: Hook<fn(f64) -> ()> = Hook::empty();
 pub(crate) fn emit_process_uncaught_exception(error: f64) -> () {
     EMIT_PROCESS_UNCAUGHT_EXCEPTION.get().map_or_else(
@@ -320,6 +341,7 @@ pub(crate) fn install() {
         ADD_INTERNAL_PROCESS_LISTENER
             .set(crate::os::os_process_emitter::add_internal_process_listener);
         EMIT_PROCESS_EVENT.set(crate::os::os_process_emitter::emit_process_event);
+        RAISE_UNCAUGHT.set(crate::os::os_process_emitter::raise_uncaught);
         EMIT_PROCESS_UNCAUGHT_EXCEPTION
             .set(crate::os::os_process_emitter::emit_process_uncaught_exception);
         JS_PROCESS_ADD_LISTENER.set(crate::os::os_process_emitter::js_process_add_listener);

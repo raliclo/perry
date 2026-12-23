@@ -14,6 +14,10 @@ struct ProcessEmitter {
     events: HashMap<String, Vec<ProcessListener>>,
     event_order: Vec<String>,
     max_listeners: f64,
+    /// `process.setUncaughtExceptionCaptureCallback(fn)`; null when unset.
+    capture: *const crate::closure::ClosureHeader,
+    /// `process.addUncaughtExceptionCaptureCallback(fn)`, in call order.
+    auxiliary_captures: Vec<*const crate::closure::ClosureHeader>,
 }
 
 impl ProcessEmitter {
@@ -22,6 +26,8 @@ impl ProcessEmitter {
             events: HashMap::new(),
             event_order: Vec::new(),
             max_listeners: 10.0,
+            capture: std::ptr::null(),
+            auxiliary_captures: Vec::new(),
         }
     }
 
@@ -62,6 +68,10 @@ pub(crate) fn process_emitter_root_scanner(visitor: &mut crate::gc::RuntimeRootV
                 visitor.visit_raw_const_ptr_slot(&mut listener.callback);
                 visitor.visit_raw_const_ptr_slot(&mut listener.raw_wrapper);
             }
+        }
+        visitor.visit_raw_const_ptr_slot(&mut emitter.capture);
+        for callback in emitter.auxiliary_captures.iter_mut() {
+            visitor.visit_raw_const_ptr_slot(callback);
         }
     });
 }
@@ -730,24 +740,76 @@ pub(crate) fn test_process_event_listener_root_snapshot() -> usize {
     })
 }
 
-/// Report `error` to 'uncaughtException' listeners; with none, end the
-/// process. A listener that throws ends it too (Node's `_fatalException`):
-/// its error never reaches the listeners, so a listener that always throws
-/// cannot loop.
+/// Report `error` as an uncaught exception; when nothing takes it, end the
+/// process.
 pub fn emit_process_uncaught_exception(error: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let error = scope.root_nanbox_f64(error);
+    if !raise_uncaught(error.get_nanbox_f64(), UncaughtOrigin::Exception) {
+        crate::exception::exit_on_uncaught(error.get_nanbox_f64());
+    }
+}
+
+/// Node's `process._fatalException`: whether the program took `error`. A throw
+/// out of the code asked ends the process: it never reaches the listeners, so
+/// one that always throws cannot loop.
+pub(crate) fn raise_uncaught(error: f64, origin: UncaughtOrigin) -> bool {
     let mut handled = false;
-    if crate::exception::trap(|| handled = emit_process_event("uncaughtException", &[error]))
-        .is_none()
-    {
+    if crate::exception::trap(|| handled = offer_uncaught(error, origin)).is_none() {
         let thrown = crate::exception::js_get_exception();
         crate::exception::js_clear_exception();
         crate::exception::exit_on_uncaught_listener_throw(thrown);
     }
-    if !handled {
-        crate::exception::exit_on_uncaught(error);
-    }
+    handled
 }
 
+/// The monitor listeners see every error. Then the capture callback takes it;
+/// without one, an auxiliary callback that returns `true`, the newest first;
+/// without that, the `uncaughtException` listeners.
+fn offer_uncaught(error: f64, origin: UncaughtOrigin) -> bool {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let error = scope.root_nanbox_f64(error);
+    let origin = origin.name().as_bytes();
+    let origin = crate::string::js_string_from_bytes(origin.as_ptr(), origin.len() as u32);
+    let origin = scope.root_nanbox_f64(crate::value::js_nanbox_string(origin as i64));
+    let args = || [error.get_nanbox_f64(), origin.get_nanbox_f64()];
+    emit_process_event("uncaughtExceptionMonitor", &args());
+    let call = |callback: *const crate::closure::ClosureHeader| unsafe {
+        let error = error.get_nanbox_f64();
+        let receiver = crate::closure::plain_call_receiver();
+        crate::closure::js_closure_call_array(callback as i64, receiver, &error, 1)
+    };
+    let capture = PROCESS_EMITTER.with(|emitter| emitter.borrow().capture);
+    if !capture.is_null() {
+        call(capture);
+        return true;
+    }
+    let mut next = PROCESS_EMITTER.with(|emitter| emitter.borrow().auxiliary_captures.len());
+    while next > 0 {
+        next -= 1;
+        let callback =
+            PROCESS_EMITTER.with(|emitter| emitter.borrow().auxiliary_captures.get(next).copied());
+        if callback.is_some_and(|callback| call(callback).to_bits() == crate::value::TAG_TRUE) {
+            return true;
+        }
+    }
+    emit_process_event("uncaughtException", &args())
+}
+
+pub(crate) fn has_uncaught_capture() -> bool {
+    PROCESS_EMITTER.with(|emitter| !emitter.borrow().capture.is_null())
+}
+
+/// Set the capture callback (null clears it).
+pub(crate) fn set_uncaught_capture(callback: *const crate::closure::ClosureHeader) {
+    PROCESS_EMITTER.with(|emitter| emitter.borrow_mut().capture = callback);
+}
+
+pub(crate) fn add_uncaught_capture(callback: *const crate::closure::ClosureHeader) {
+    PROCESS_EMITTER.with(|emitter| emitter.borrow_mut().auxiliary_captures.push(callback));
+}
+
+use crate::os_hook_slots::UncaughtOrigin;
 use crate::process::tick_args::collect_emit_args;
 pub use crate::process::tick_args::js_process_next_tick;
 
