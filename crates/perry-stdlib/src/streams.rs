@@ -319,11 +319,12 @@ pub(crate) fn internal_promise() -> *mut Promise {
     p
 }
 
-unsafe fn try_call_stream_action(callback: i64, reason: f64) -> Result<f64, u64> {
+/// `callback.call(receiver, reason)`, the source's `cancel` or the sink's `abort`.
+unsafe fn try_call_stream_action(callback: i64, receiver: f64, reason: f64) -> Result<f64, u64> {
     perry_runtime::exception::catch_js_throw(|| {
         js_closure_call1(
             callback as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(receiver),
             reason,
         )
     })
@@ -528,6 +529,7 @@ pub(super) fn transform_clear_algorithms(writable_id: usize) {
     with_ts(transform, |t| {
         t.transform_cb = 0;
         t.flush_cb = 0;
+        t.transformer = TAG_UNDEFINED;
     });
 }
 

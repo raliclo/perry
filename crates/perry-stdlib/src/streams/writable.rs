@@ -45,10 +45,12 @@ pub unsafe extern "C" fn js_writable_stream_new_with_sink_type(
     let callbacks =
         [start_bits, write_bits, close_bits, abort_bits].map(|bits| scope.root_nanbox_f64(bits));
     let (hwm, size) = strategy::writable_strategy(&scope, hwm);
-    start_writable(callbacks, hwm, size)
+    let no_sink = scope.root_nanbox_f64(f64::from_bits(TAG_UNDEFINED));
+    start_writable(no_sink, callbacks, hwm, size)
 }
 
 unsafe fn start_writable(
+    sink: perry_runtime::gc::RuntimeHandle<'_>,
     [start, write, close, abort]: [perry_runtime::gc::RuntimeHandle<'_>; 4],
     hwm: f64,
     size: perry_runtime::gc::RuntimeHandle<'_>,
@@ -66,11 +68,14 @@ unsafe fn start_writable(
     // Start owns the queue's first turn, with size zero. Its fulfillment
     // advances the same queue as a completed write, including a write
     // submitted by pipeTo before the constructor's reaction runs.
-    with_ws(WsRef(id), |s| s.in_flight = true);
+    with_ws(WsRef(id), |s| {
+        s.in_flight = true;
+        s.sink = sink.get_nanbox_u64();
+    });
     let result = if start_cb != 0 {
         js_closure_call1(
             start_cb as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(sink.get_nanbox_f64()),
             state::writable_controller_value(id),
         )
     } else {
@@ -108,7 +113,7 @@ pub unsafe extern "C" fn js_writable_stream_new_from_sink_object(sink: f64, hwm:
         field(b"close"),
         field(b"abort"),
     ];
-    start_writable(callbacks, hwm, size)
+    start_writable(sink, callbacks, hwm, size)
 }
 
 #[unsafe(no_mangle)]
@@ -255,6 +260,7 @@ pub(super) unsafe fn js_writable_stream_abort_inner(
     let held_closed = scope.root_raw_mut_ptr(closed_p);
     let held_close_request = scope.root_raw_mut_ptr(close_request);
     let held_cb = scope.root_raw_mut_ptr(cb as *mut ClosureHeader);
+    let held_sink = scope.root_nanbox_f64(sink_value(id));
     let held_controller = scope.root_nanbox_u64(abort_controller);
     #[cfg(test)]
     super::pipe_gc::collect_at(super::pipe_gc::Point::PromiseBirth);
@@ -277,7 +283,11 @@ pub(super) unsafe fn js_writable_stream_abort_inner(
     let reason = held_reason.get_nanbox_f64();
     let cb = held_cb.get_raw_mut_ptr::<ClosureHeader>() as i64;
     let called = if cb != 0 {
-        Some(try_call_stream_action(cb, reason))
+        Some(try_call_stream_action(
+            cb,
+            held_sink.get_nanbox_f64(),
+            reason,
+        ))
     } else {
         None
     };
@@ -516,12 +526,18 @@ unsafe fn attach_writable_handlers(
     );
 }
 
+/// The underlying sink, `this` of its methods.
+fn sink_value(stream_id: usize) -> f64 {
+    f64::from_bits(with_ws(WsRef(stream_id), |s| s.sink).unwrap_or(TAG_UNDEFINED))
+}
+
 /// The sink's `write(chunk, controller)`.
 unsafe fn try_call_writable_write(stream_id: usize, cb: i64, chunk: f64) -> Result<f64, u64> {
+    let sink = sink_value(stream_id);
     perry_runtime::exception::catch_js_throw(|| {
         js_closure_call2(
             cb as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(sink),
             chunk,
             state::writable_controller_value(stream_id),
         )
@@ -529,12 +545,10 @@ unsafe fn try_call_writable_write(stream_id: usize, cb: i64, chunk: f64) -> Resu
     .map_err(f64::to_bits)
 }
 
-unsafe fn try_call_writable_close(cb: i64) -> Result<f64, u64> {
+unsafe fn try_call_writable_close(stream_id: usize, cb: i64) -> Result<f64, u64> {
+    let sink = sink_value(stream_id);
     perry_runtime::exception::catch_js_throw(|| {
-        js_closure_call0(
-            cb as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
-        )
+        js_closure_call0(cb as *const ClosureHeader, JsThis::from_f64(sink))
     })
     .map_err(f64::to_bits)
 }
@@ -603,7 +617,7 @@ unsafe fn finish_writable_close(stream_id: usize) {
     // The sink's close() is JS: root the close request promise across it.
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let held_close = scope.root_raw_mut_ptr(close_promise);
-    let result = try_call_writable_close(cb);
+    let result = try_call_writable_close(stream_id, cb);
     writable_clear_algorithms(stream_id);
     let result = match result {
         Ok(result) => result,

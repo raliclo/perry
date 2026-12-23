@@ -26,7 +26,10 @@ pub unsafe extern "C" fn js_transform_stream_new(
         [start_bits, transform_bits, flush_bits].map(|bits| scope.root_nanbox_f64(bits));
     let writable = scope.root_nanbox_f64(writable_strategy);
     let readable = scope.root_nanbox_f64(readable_strategy);
-    new_transform_stream(&scope, start, writable, readable, || [transform, flush])
+    let no_transformer = scope.root_nanbox_f64(f64::from_bits(TAG_UNDEFINED));
+    new_transform_stream(&scope, no_transformer, start, writable, readable, || {
+        [transform, flush]
+    })
 }
 
 /// Node reads start, then the *readable* strategy (argument 3) before the
@@ -34,6 +37,7 @@ pub unsafe extern "C" fn js_transform_stream_new(
 /// strategy reads highWaterMark before size, unlike a standalone stream.
 unsafe fn new_transform_stream<'s>(
     scope: &'s perry_runtime::gc::RuntimeHandleScope,
+    transformer: perry_runtime::gc::RuntimeHandle<'s>,
     start: perry_runtime::gc::RuntimeHandle<'s>,
     writable: perry_runtime::gc::RuntimeHandle<'s>,
     readable: perry_runtime::gc::RuntimeHandle<'s>,
@@ -51,6 +55,7 @@ unsafe fn new_transform_stream<'s>(
     let [start_cb, transform_cb, flush_cb] =
         [start, transform, flush].map(|bits| closure_from_bits(bits.get_nanbox_f64().to_bits()));
     alloc_transform_stream_with_strategies(
+        transformer.get_nanbox_f64(),
         start_cb,
         transform_cb,
         flush_cb,
@@ -71,6 +76,7 @@ pub(super) unsafe fn alloc_transform_stream(
     hwm: f64,
 ) -> f64 {
     alloc_transform_stream_with_strategies(
+        f64::from_bits(TAG_UNDEFINED),
         start_cb,
         transform_cb,
         flush_cb,
@@ -81,6 +87,7 @@ pub(super) unsafe fn alloc_transform_stream(
 }
 
 unsafe fn alloc_transform_stream_with_strategies(
+    transformer: f64,
     start_cb: i64,
     transform_cb: i64,
     flush_cb: i64,
@@ -89,6 +96,7 @@ unsafe fn alloc_transform_stream_with_strategies(
     (r_hwm, r_size_cb): (f64, i64),
 ) -> f64 {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let transformer = scope.root_nanbox_f64(transformer);
     let [start, transform, flush, w_size, r_size] =
         [start_cb, transform_cb, flush_cb, w_size_cb, r_size_cb]
             .map(|cb| scope.root_raw_mut_ptr(cb as *mut ClosureHeader));
@@ -150,6 +158,7 @@ unsafe fn alloc_transform_stream_with_strategies(
             writable_handle: writable_id,
             transform_cb: transform.get_raw_mut_ptr::<ClosureHeader>() as i64,
             flush_cb: flush.get_raw_mut_ptr::<ClosureHeader>() as i64,
+            transformer: transformer.get_nanbox_u64(),
             native,
             backpressure: r_hwm <= 0.0,
             expando: Vec::new(),
@@ -180,7 +189,7 @@ unsafe fn alloc_transform_stream_with_strategies(
     if !start_cb.is_null() {
         js_closure_call1(
             start_cb,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(transformer.get_nanbox_f64()),
             controller_value(readable.id()),
         );
     }
@@ -206,7 +215,8 @@ pub unsafe extern "C" fn js_transform_stream_new_from_transformer_object(
     field(b"readableType");
     field(b"writableType");
     let start = field(b"start");
-    new_transform_stream(&scope, start, writable_strategy, readable_strategy, || {
+    let (writable, readable) = (writable_strategy, readable_strategy);
+    new_transform_stream(&scope, transformer, start, writable, readable, || {
         let transform = field(b"transform");
         let flush = field(b"flush");
         field(b"cancel");
@@ -257,6 +267,13 @@ fn transform_parts(
         ),
         None => (0, 0, None),
     }
+}
+
+/// The transformer of a writable side, `this` of its methods.
+fn transformer_of(writable_id: usize) -> f64 {
+    let transformer = transform_of_writable(WsRef(writable_id))
+        .and_then(|transform| with_ts(transform, |t| t.transformer));
+    f64::from_bits(transformer.unwrap_or(TAG_UNDEFINED))
 }
 
 extern "C" fn transform_pipe_started(
@@ -344,7 +361,7 @@ unsafe fn transform_write_inner<const PIPE: bool>(writable_id: usize, chunk: f64
         } else {
             perry_runtime::fn_info!(transform_write_job, 0; with_declared(0))
         },
-        5,
+        6,
     );
     let (readable_id, writable_id) = (held.id(), writable.id());
     let promise = promise_root.get_raw_mut_ptr::<Promise>();
@@ -357,6 +374,8 @@ unsafe fn transform_write_inner<const PIPE: bool>(writable_id: usize, chunk: f64
     );
     perry_runtime::closure::closure_set_capture_ref(job, 3, promise as i64);
     super::capture_stream(job, 4, writable_id);
+    let transformer = transformer_of(writable_id);
+    perry_runtime::closure::js_closure_set_capture_f64(job, 5, transformer);
     // #6607: a `writer.close()` in the same synchronous run must not close the
     // readable ahead of this queued job — count it so transform_close defers.
     with_ws(WsRef(writable_id), |s| s.transform_pending_writes += 1);
@@ -386,9 +405,9 @@ extern "C" fn transform_write_job(
     {
         let job = perry_runtime::closure::js_closure_alloc(
             perry_runtime::fn_info!(transform_write_job2, 0; with_declared(0)),
-            5,
+            6,
         );
-        for i in 0..5 {
+        for i in 0..6 {
             perry_runtime::closure::js_closure_set_capture_ptr(
                 job,
                 i,
@@ -419,7 +438,9 @@ extern "C" fn transform_write_job2(
         if transform_cb != 0 && readable_id != 0 {
             let ret = js_closure_call2(
                 transform_cb as *const ClosureHeader,
-                perry_runtime::closure::plain_call_receiver(),
+                JsThis::from_f64(perry_runtime::closure::js_closure_get_capture_f64(
+                    closure, 5,
+                )),
                 chunk,
                 controller_value(readable_id),
             );
@@ -824,7 +845,7 @@ unsafe fn perform_transform_close(writable_id: usize, promise: *mut Promise) {
     let flush_result = if !handled_native && flush_cb != 0 && readable_id != 0 {
         Some(js_closure_call1(
             flush_cb as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(transformer_of(writable_id)),
             controller_value(readable_id),
         ))
     } else {

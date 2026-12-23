@@ -487,6 +487,12 @@ impl ReadableStreamData {
     pub(super) fn strategy_size_cb(&self) -> i64 {
         closure_of(self.slot(rs_slot::SIZE))
     }
+    pub(super) fn source(&self) -> f64 {
+        self.slot(rs_slot::SOURCE)
+    }
+    pub(super) fn set_source(&self, source: f64) {
+        self.set_slot(rs_slot::SOURCE, source)
+    }
     /// ReadableStreamDefaultControllerClearAlgorithms /
     /// ReadableByteStreamControllerClearAlgorithms: drop the underlying
     /// source's algorithms and the strategy size so the source (and whatever
@@ -499,6 +505,7 @@ impl ReadableStreamData {
             rs_slot::PULL,
             rs_slot::CANCEL,
             rs_slot::SIZE,
+            rs_slot::SOURCE,
         ] {
             self.set_slot(i, undefined());
         }
@@ -715,6 +722,8 @@ pub(super) struct WritableStreamData {
     /// Custom `strategy.size(chunk)` callback (#4915). 0 when absent; each
     /// chunk then counts as 1 toward `desiredSize`.
     pub(super) strategy_size_cb: i64,
+    /// The underlying sink object (value bits), `this` of its methods.
+    pub(super) sink: u64,
     /// Backlog of writes while the sink's previous `write()` Promise is
     /// pending: `(chunk_bits, write_promise, strategy_size)`.
     pub(super) write_queue: VecDeque<(u64, *mut Promise, f64)>,
@@ -768,6 +777,7 @@ impl WritableStreamData {
             close_cb,
             abort_cb,
             strategy_size_cb,
+            sink: TAG_UNDEFINED,
             write_queue: VecDeque::new(),
             in_flight_size: 0.0,
             in_flight: false,
@@ -796,6 +806,7 @@ impl WritableStreamData {
         self.close_cb = 0;
         self.abort_cb = 0;
         self.strategy_size_cb = 0;
+        self.sink = TAG_UNDEFINED;
     }
 
     pub(super) fn trace<V: StreamRootVisitor>(&mut self, visitor: &mut V) {
@@ -806,6 +817,7 @@ impl WritableStreamData {
         visitor.visit_i64_slot(&mut self.close_cb);
         visitor.visit_i64_slot(&mut self.abort_cb);
         visitor.visit_i64_slot(&mut self.strategy_size_cb);
+        visitor.visit_nanbox_u64_slot(&mut self.sink);
         for (chunk, promise, _size) in self.write_queue.iter_mut() {
             visit_stream_value_slot(visitor, chunk);
             visitor.visit_raw_mut_ptr_slot(promise);
@@ -842,6 +854,7 @@ impl WritableStreamData {
                 .write_queue
                 .iter()
                 .any(|&(bits, p, _)| freed.holds_bits(bits) || promise(p))
+            || freed.holds_bits(self.sink)
             || freed.holds_bits(self.error_value)
             || promise(self.ready_promise)
             || promise(self.closed_promise)
@@ -857,6 +870,8 @@ pub(super) struct TransformStreamData {
     pub(super) writable_handle: usize,
     pub(super) transform_cb: i64,
     pub(super) flush_cb: i64,
+    /// The transformer object (value bits), `this` of its methods.
+    pub(super) transformer: u64,
     pub(super) native: Option<NativeTransformKind>,
     pub(super) backpressure: bool,
     pub(super) expando: Expandos,
@@ -878,6 +893,7 @@ impl TransformStreamData {
         visitor.visit_nanbox_u64_slot(&mut self.readable);
         visitor.visit_i64_slot(&mut self.transform_cb);
         visitor.visit_i64_slot(&mut self.flush_cb);
+        visitor.visit_nanbox_u64_slot(&mut self.transformer);
         trace_expandos(visitor, &mut self.expando);
         trace_expandos(visitor, &mut self.controller_expando);
     }
@@ -1529,6 +1545,7 @@ fn release_web_streams_in_freed_ranges(freed: &FreedRanges) {
             links.push((id, t.writable_handle));
             if freed.holds_i64(t.transform_cb)
                 || freed.holds_i64(t.flush_cb)
+                || freed.holds_bits(t.transformer)
                 || freed.holds_bits(t.readable)
             {
                 dead.insert(id);

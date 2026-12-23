@@ -9,6 +9,7 @@ use super::{
     ClosureHeader, JsFunctionInfo, Promise, ReadableState, RsRef, TAG_UNDEFINED,
 };
 use super::{capture_stream, captured_stream, objects, state, with_rs};
+use perry_runtime::closure::JsThis;
 use perry_runtime::promise::async_step::js_async_fn_result;
 
 /// Run the source's `start(controller)`; returns the stream's ref after it
@@ -17,13 +18,14 @@ use perry_runtime::promise::async_step::js_async_fn_result;
 pub(super) unsafe fn invoke_start(stream_id: usize) -> usize {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let held = state::Held::new(&scope, stream_id);
-    let cb = with_rs(RsRef(stream_id), |s| s.start_cb()).unwrap_or(0);
+    let (cb, source) = with_rs(RsRef(stream_id), |s| (s.start_cb(), s.source()))
+        .unwrap_or((0, f64::from_bits(TAG_UNDEFINED)));
     let result = if cb == 0 {
         f64::from_bits(TAG_UNDEFINED)
     } else {
         js_closure_call1(
             cb as *const ClosureHeader,
-            perry_runtime::closure::plain_call_receiver(),
+            JsThis::from_f64(source),
             controller_value(stream_id),
         )
     };
@@ -108,9 +110,10 @@ extern "C" fn readable_pull_microtask(
 unsafe fn run_pull(stream_id: usize) {
     let source = with_rs(RsRef(stream_id), |s| {
         s.pulling = s.pulling && s.state == ReadableState::Readable && s.pull_cb() != 0;
-        s.pulling.then(|| (s.pull_cb(), s.pull_returns_byte_chunk))
+        s.pulling
+            .then(|| (s.pull_cb(), s.source(), s.pull_returns_byte_chunk))
     });
-    let Some((cb, pull_returns_byte_chunk)) = source.flatten() else {
+    let Some((cb, source, pull_returns_byte_chunk)) = source.flatten() else {
         return;
     };
     // A Web Streams `pull()` that throws must ERROR the stream (its
@@ -130,7 +133,7 @@ unsafe fn run_pull(stream_id: usize) {
         } else {
             js_closure_call1(
                 cb as *const ClosureHeader,
-                perry_runtime::closure::plain_call_receiver(),
+                JsThis::from_f64(source),
                 controller_value(stream_id),
             )
         }

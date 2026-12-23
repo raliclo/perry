@@ -156,6 +156,7 @@ pub(super) unsafe fn from_source_object(
             },
         ],
     );
+    with_rs(stream, |s| s.set_source(source.get_nanbox_f64()));
     stream_value(invoke_start(stream.0))
 }
 
@@ -326,6 +327,9 @@ pub(super) unsafe fn js_readable_stream_cancel_inner(
     let mut locked_reject = false;
     let mut already_closed = false;
     let mut stored_error = None;
+    let source = scope.root_nanbox_f64(
+        with_rs(RsRef(id), |s| s.source()).unwrap_or(f64::from_bits(TAG_UNDEFINED)),
+    );
     let cb = {
         match rs_rec(RsRef(id)).as_deref_mut() {
             Some(s) => {
@@ -392,7 +396,7 @@ pub(super) unsafe fn js_readable_stream_cancel_inner(
     let mut cancel_action = None;
     if cb != 0 {
         let cb = cb_root.get_raw_mut_ptr::<ClosureHeader>() as i64;
-        match try_call_stream_action(cb, reason_root.get_nanbox_f64()) {
+        match try_call_stream_action(cb, source.get_nanbox_f64(), reason_root.get_nanbox_f64()) {
             Ok(result) => {
                 cancel_action = stream_action_promise(result).map(|a| scope.root_raw_mut_ptr(a));
             }
