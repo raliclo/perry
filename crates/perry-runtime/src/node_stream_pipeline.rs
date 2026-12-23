@@ -650,7 +650,7 @@ pub(super) fn write_pipeline_chunks_to_stream(
             f64::from_bits(TAG_UNDEFINED),
             f64::from_bits(TAG_UNDEFINED),
         );
-        if let Some(err) = readable_hidden_error(stream.get_nanbox_f64()) {
+        if let Some(err) = errored_value(stream.get_nanbox_f64()) {
             return Err(err);
         }
     }
@@ -662,7 +662,7 @@ pub(super) fn write_pipeline_chunks_to_stream(
             f64::from_bits(TAG_UNDEFINED),
         );
     }
-    if let Some(err) = readable_hidden_error(stream.get_nanbox_f64()) {
+    if let Some(err) = errored_value(stream.get_nanbox_f64()) {
         Err(err)
     } else {
         Ok(())
@@ -1037,7 +1037,7 @@ fn compose_take_stage_output(stage: f64) -> Result<f64, f64> {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stage = scope.root_nanbox_f64(stage);
     drain_compose_stream_stage(stage.get_nanbox_f64());
-    if let Some(err) = readable_hidden_error(stage.get_nanbox_f64()) {
+    if let Some(err) = errored_value(stage.get_nanbox_f64()) {
         return Err(err);
     }
     let chunks = readable_hidden_chunks(stage.get_nanbox_f64())
@@ -1046,7 +1046,7 @@ fn compose_take_stage_output(stage: f64) -> Result<f64, f64> {
     let chunks = scope.root_nanbox_f64(chunks);
     clear_readable_buffer(stage.get_nanbox_f64());
     clear_pending_readable_chunks(stage.get_nanbox_f64());
-    if let Some(err) = readable_hidden_error(stage.get_nanbox_f64()) {
+    if let Some(err) = errored_value(stage.get_nanbox_f64()) {
         Err(err)
     } else {
         Ok(chunks.get_nanbox_f64())
@@ -1070,7 +1070,7 @@ fn compose_process_stream_stage(stage: f64, chunks: f64, end_stage: bool) -> Res
             )
         })?;
         drain_compose_stream_stage(stage.get_nanbox_f64());
-        if let Some(err) = readable_hidden_error(stage.get_nanbox_f64()) {
+        if let Some(err) = errored_value(stage.get_nanbox_f64()) {
             return Err(err);
         }
     }
@@ -1085,7 +1085,7 @@ fn compose_process_stream_stage(stage: f64, chunks: f64, end_stage: bool) -> Res
             f64::from_bits(TAG_UNDEFINED)
         })?;
         drain_compose_stream_stage(stage.get_nanbox_f64());
-        if let Some(err) = readable_hidden_error(stage.get_nanbox_f64()) {
+        if let Some(err) = errored_value(stage.get_nanbox_f64()) {
             return Err(err);
         }
     }
@@ -1133,7 +1133,7 @@ fn compose_push_output(composite: f64, chunks: f64) -> Result<(), f64> {
     let values = chunk_values_snapshot(&scope, chunks.get_nanbox_f64());
     for i in 0..rooted_array_len(&values) {
         let _ = push_chunk(composite.get_nanbox_f64(), rooted_array_at(&values, i));
-        if let Some(err) = readable_hidden_error(composite.get_nanbox_f64()) {
+        if let Some(err) = errored_value(composite.get_nanbox_f64()) {
             return Err(err);
         }
     }
@@ -1301,6 +1301,9 @@ pub(super) extern "C" fn compose_duplex_final_callback(
         .and_then(|chunks| compose_push_output(composite.get_nanbox_f64(), chunks));
     match result {
         Ok(()) => {
+            // The end can run before the flow: the flow that drains the buffer
+            // then finds the EOF and ends the stream.
+            mark_readable_eof(composite.get_nanbox_f64());
             schedule_readable_end(composite.get_nanbox_f64());
             call_listener_args(composite.get_nanbox_f64(), cb.get_nanbox_f64(), &[]);
         }
@@ -1485,6 +1488,9 @@ fn prime_composed_duplex_from_source(composite: f64, source: f64, stages: f64) -
         .and_then(|chunks| compose_push_output(composite.get_nanbox_f64(), chunks))
     {
         Ok(()) => {
+            // The end can run before the flow: the flow that drains the buffer
+            // then finds the EOF and ends the stream.
+            mark_readable_eof(composite.get_nanbox_f64());
             schedule_readable_end(composite.get_nanbox_f64());
         }
         Err(err) => {
