@@ -450,6 +450,80 @@ pub(crate) fn initialize_slots(stream: f64, slots: &[(Slot, f64)], data: &[(Stat
     }
 }
 
+/// The private words of the state node keeps in `_readableState`.
+const READABLE_STATE_SLOTS: [Slot; 13] = [
+    Slot::ReadableFlowing,
+    Slot::Readable,
+    Slot::ReadableEnded,
+    Slot::ReadableEncoding,
+    Slot::ReadableObjectMode,
+    Slot::ReadablePending,
+    Slot::ReadableBase64Remainder,
+    Slot::ReadableUtf8Remainder,
+    Slot::ReadableLivePush,
+    Slot::ReadableAborted,
+    Slot::Ended,
+    Slot::EndEmitted,
+    Slot::Disturbed,
+];
+/// Those a stream with a writable side shares with it.
+const SHARED_STATE_SLOTS: [Slot; 6] = [
+    Slot::Destroyed,
+    Slot::Closed,
+    Slot::CloseEmitted,
+    Slot::ReadableError,
+    Slot::AutoDestroy,
+    Slot::EmitClose,
+];
+/// Ticks queued for the stream that held the state; they do not run for
+/// another one.
+const QUEUED_TICK_SLOTS: [Slot; 5] = [
+    Slot::ReadableResumeScheduled,
+    Slot::ReadableScheduled,
+    Slot::ReadableFlowScheduled,
+    Slot::ReadableReadingMore,
+    Slot::EndScheduled,
+];
+
+/// A program can give a stream the `_readableState` of another one (Next puts
+/// a buffered copy of a request's body back this way). In node the flags move
+/// with it. Here they are in the record of the stream the state was made for,
+/// so the first use of the stream that holds it now takes them over.
+/// Allocates nothing.
+#[inline]
+pub(crate) fn follow_replaced_state(stream: f64) {
+    // An emitter that is no stream has no record: it pays one load.
+    let Some(state) = record_of(stream).and_then(|_| state_data_object(stream, true)) else {
+        return;
+    };
+    if let Some(owner) = super::state_view::state_owner(state)
+        && owner.to_bits() & crate::value::POINTER_MASK
+            != stream.to_bits() & crate::value::POINTER_MASK
+    {
+        take_over_state(stream, state, owner);
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn take_over_state(stream: f64, state: *mut ObjectHeader, owner: f64) {
+    if read_slot(stream, Slot::ReadableFlag).is_none() || record_of(owner).is_none() {
+        return;
+    }
+    let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+    let take = |slot| write_slot(stream, slot, read_slot(owner, slot).unwrap_or(undefined));
+    READABLE_STATE_SLOTS.into_iter().for_each(take);
+    if read_slot(stream, Slot::WritableFlag).is_none() {
+        SHARED_STATE_SLOTS.into_iter().for_each(take);
+    }
+    for slot in QUEUED_TICK_SLOTS {
+        write_slot(stream, slot, undefined);
+    }
+    // The chunks waiting for a resume belong to one stream.
+    write_slot(owner, Slot::ReadablePending, undefined);
+    super::state_view::set_state_owner(state, stream);
+}
+
 /// The normalized value of `data` the constructor stored before publishing
 /// the state object.
 pub(crate) fn constructor_data(stream: f64, data: StateData) -> Option<f64> {

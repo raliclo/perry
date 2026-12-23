@@ -282,7 +282,7 @@ fn view_owner(this: crate::closure::JsThis) -> Option<f64> {
 }
 
 /// The stream a state view `obj` belongs to (its traced native_state edge).
-fn state_owner(obj: *mut ObjectHeader) -> Option<f64> {
+pub(super) fn state_owner(obj: *mut ObjectHeader) -> Option<f64> {
     // A1_UNPROVEN: record-first: stream object layout word (kind-A/B question for S0f).
     let meta = unsafe { crate::meta_read!(crate::meta_obj_runtime_born!(obj as *mut _)) };
     if meta.is_null() {
@@ -290,6 +290,23 @@ fn state_owner(obj: *mut ObjectHeader) -> Option<f64> {
     }
     let owner = unsafe { (*meta).native_state };
     crate::native_payload::is_payload_state_word(owner).then_some(f64::from_bits(owner))
+}
+
+/// Make `stream` the owner of the state view `obj`, which has a meta record.
+pub(super) fn set_state_owner(obj: *mut ObjectHeader, stream: f64) {
+    let owner = stream.to_bits();
+    // The existing MetaOnly visitor traces every pointer-tagged native_state.
+    unsafe {
+        // A1_UNPROVEN: record-first: stream object layout word (kind-A/B question for S0f).
+        let meta = crate::meta_read!(crate::meta_obj_runtime_born!(obj as *mut _));
+        crate::gc::satb_pre_store(std::ptr::addr_of!((*meta).native_state) as *const u64);
+        (*meta).native_state = owner;
+        crate::gc::runtime_write_barrier_slot(
+            meta as usize,
+            std::ptr::addr_of_mut!((*meta).native_state) as usize,
+            owner,
+        );
+    }
 }
 
 /// Whether `state` is the state view of `stream`.
@@ -684,19 +701,7 @@ fn new_state_view(stream: f64, kind: usize) -> f64 {
         )
     };
     let obj = object_ptr_from_value(view.get_nanbox_f64()).unwrap();
-    // A1_UNPROVEN: record-first: stream object layout word (kind-A/B question for S0f).
-    let meta = unsafe { crate::meta_read!(crate::meta_obj_runtime_born!(obj as *mut _)) };
-    let owner = stream.get_nanbox_u64();
-    // The existing MetaOnly visitor traces every pointer-tagged native_state.
-    unsafe {
-        crate::gc::satb_pre_store(std::ptr::addr_of!((*meta).native_state) as *const u64);
-        (*meta).native_state = owner;
-        crate::gc::runtime_write_barrier_slot(
-            meta as usize,
-            std::ptr::addr_of_mut!((*meta).native_state) as usize,
-            owner,
-        );
-    }
+    set_state_owner(obj, stream.get_nanbox_f64());
     use crate::object::runtime_layouts::{READABLE_STATE as read, WRITABLE_STATE as write};
     use crate::object::slot_value::{init_key, Num, Obj, Untyped};
     if kind == READABLE_KIND {

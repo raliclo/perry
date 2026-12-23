@@ -953,6 +953,7 @@ extern "C" fn ns_push1(
     chunk: f64,
 ) -> f64 {
     let stream = readable_push_receiver(this, closure);
+    follow_replaced_state(stream);
     if get_hidden_value(stream, hidden_readable_flag_key()).is_some() {
         return push_chunk(stream, chunk);
     }
@@ -1566,7 +1567,9 @@ fn stream_value_from_handle(stream_handle: i64) -> f64 {
         f64::from_bits(TAG_UNDEFINED)
     } else {
         // A stream handle may be an id: the unknown-word constructor routes it.
-        crate::value::js_nanbox_pointer(stream_handle)
+        let stream = crate::value::js_nanbox_pointer(stream_handle);
+        follow_replaced_state(stream);
+        stream
     }
 }
 

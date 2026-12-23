@@ -1039,6 +1039,7 @@ fn set_rooted_iterator_value(
 }
 
 pub(super) fn build_readable_async_iterator(stream: f64, destroy_on_return: bool) -> f64 {
+    follow_replaced_state(stream);
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let methods = [
