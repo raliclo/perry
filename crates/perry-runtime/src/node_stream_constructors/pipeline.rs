@@ -356,7 +356,11 @@ pub extern "C" fn js_node_stream_pipeline(args: *const crate::array::ArrayHeader
         }
     }
 
-    if pipeline_needs_collected_path(&stages) {
+    let collected = pipeline_needs_collected_path(&stages);
+    if refuse_closed_destinations(&stages, &callback, collected) {
+        return rooted_array_at(&stages, len - 1);
+    }
+    if collected {
         return run_collected_pipeline(&stages, &callback, options);
     }
 
