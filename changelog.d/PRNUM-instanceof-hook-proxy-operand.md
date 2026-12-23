@@ -1,0 +1,1 @@
+- `v instanceof C` hands a `Symbol.hasInstance` method that `C` owns or inherits `v` itself. A Proxy arrived as its target, so a method that compares its argument with the Proxy answered wrong.
