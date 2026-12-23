@@ -207,6 +207,8 @@ pub(crate) struct Conn {
     /// The shutdown `finish_and_close` submitted has completed: our FIN is out.
     write_shut: bool,
     destroyed: bool,
+    /// The `'request'` listeners of its request run right now.
+    handling: bool,
     secure: bool,
     /// The handshake has not completed, so no HTTP byte has been seen yet.
     handshaking: bool,
@@ -478,6 +480,7 @@ fn initialize_connection(owner: f64, server: ServerOwner, announce: bool) {
                 closing: false,
                 write_shut: false,
                 destroyed: false,
+                handling: false,
                 secure,
                 handshaking: secure && announce,
                 websocket: false,
@@ -1816,6 +1819,15 @@ fn hold_until_closed(conn_id: &RootedSocket) {
     if conn_id.is_current() && !net::has_ref(conn_id.value()) {
         net::set_ref(conn_id.value(), true);
     }
+}
+
+pub(crate) fn set_handling(id: &RootedSocket, handling: bool) {
+    with_conn(id, |c| c.handling = handling);
+}
+
+/// Whether the `'request'` listeners of the connection's request run right now.
+pub(crate) fn is_handling(id: &RootedSocket) -> bool {
+    with_conn(id, |c| c.handling).unwrap_or(false)
 }
 
 /// Close a connection with no request in flight: at once, or after the bytes

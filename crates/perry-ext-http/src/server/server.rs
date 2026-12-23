@@ -422,14 +422,17 @@ pub(crate) static TURNLOOP_UPGRADES: Mutex<std::collections::VecDeque<HttpPendin
 /// through sending one (#4971) — are left alone (Node's
 /// `closeIdleConnections` semantics; `server.close()` also closes idle
 /// keep-alive sockets since Node 19). A `Bun.serve` server closes one whose
-/// answer is written but not yet sent after its last byte, as Bun does.
+/// answer is written but not yet sent after its last byte, as Bun does. Node
+/// does so only while the connection's handler runs: its parser has not
+/// completed the request yet. Later it destroys such a connection, so a client
+/// that never reads cannot hold up `close()`.
 pub(crate) fn signal_connections_close(server_handle: i64, only_idle: bool) {
     let send_first = only_idle && crate::server::bun_server::is_bun_server(server_handle);
     crate::server::turnloop_serve::with_connections(server_handle, |id| {
         if only_idle && crate::server::turnloop_serve::is_busy(id) {
             return;
         }
-        if send_first {
+        if send_first || only_idle && crate::server::turnloop_serve::is_handling(id) {
             crate::server::turnloop_serve::close_after_sending(id);
         } else {
             crate::server::turnloop_serve::destroy_connection(id);
@@ -1500,6 +1503,9 @@ fn dispatch_exchange(
     }
     let response = scope.root_nanbox(born.value);
 
+    if let Some(id) = &connection {
+        serve::set_handling(id, true);
+    }
     let delivered = unsafe {
         call_catching(|| {
             if crate::server::response::limit_exchange(owner.get(), socket.get(), response.get()) {
@@ -1524,6 +1530,9 @@ fn dispatch_exchange(
             undefined
         })
     };
+    if let Some(id) = &connection {
+        serve::set_handling(id, false);
+    }
     match delivered.thrown {
         Some(error) => threw(error),
         None => deliver_heap_body(req.get(), connection.as_ref()),

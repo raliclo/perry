@@ -30,6 +30,7 @@ fn conn() -> Conn {
         closing: false,
         write_shut: false,
         destroyed: false,
+        handling: false,
         secure: false,
         handshaking: false,
         websocket: false,
