@@ -532,6 +532,17 @@ fn take_pending_fetch_body_stream() -> Option<crate::streams::RsRef> {
     })
 }
 
+/// Throws for a stream that is no longer whole or no longer free: a Request
+/// takes its body stream unread and unlocked.
+unsafe fn require_unused_stream(stream: crate::streams::RsRef) {
+    let (locked, disturbed) = crate::streams::readable_body_state(stream);
+    if locked || disturbed {
+        unsafe {
+            throw_fetch_type_error("Response body object should not be disturbed or locked");
+        }
+    }
+}
+
 /// The unread body stream of Request `id`, now used by the caller. `Err` when
 /// the program locked or read it; `None` for a body that is no stream.
 fn claim_request_stream(id: usize) -> Result<Option<crate::streams::RsRef>, ()> {

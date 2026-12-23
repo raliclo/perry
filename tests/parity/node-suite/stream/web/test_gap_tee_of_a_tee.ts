@@ -53,3 +53,23 @@ await show("error", async () => {
 await show("one inner branch cancelled", async () => { const [a, b] = late().tee(); const [c, d] = b.tee(); c.cancel(); return [await reader(d), await reader(a)]; });
 await show("both inner branches cancelled", async () => { const [a, b] = late().tee(); const [c, d] = b.tee(); c.cancel(); d.cancel(); return reader(a); });
 await show("Response clone of a clone", async () => { const r = new Response(late()); const c = r.clone().clone(); return [await c.text(), await r.text()]; });
+
+const bytes = (...sizes: number[]) => new ReadableStream({
+  type: "bytes",
+  async start(c: any) { for (const size of sizes) { await wait(1); c.enqueue(new Uint8Array(size).fill(size)); } c.close(); },
+} as any);
+const byob = async (stream: ReadableStream, View: any = Uint8Array) => {
+  const from = (stream as any).getReader({ mode: "byob" });
+  const read: any[] = [];
+  for (;;) {
+    const { done, value } = await from.read(new View(2));
+    if (done) return read;
+    read.push([...value]);
+  }
+};
+await show("byob, inner branches in turn", async () => { const [a, b] = bytes(3, 1).tee(); const [c, d] = b.tee(); return [await byob(d), await byob(c), await byob(a)]; });
+await show("byob, together", async () => { const [a, b] = bytes(3, 1).tee(); const [c, d] = b.tee(); return Promise.all([byob(a), byob(c), reader(d).then((text) => text.length)]); });
+await show("byob, ends inside an element", async () => {
+  const [a, b] = bytes(3).tee(); const [c, d] = b.tee();
+  return (await Promise.allSettled([byob(a, Uint16Array), byob(c, Uint16Array), byob(d)])).map((r: any) => r.value ?? `${r.reason.name} ${r.reason.message}`);
+});

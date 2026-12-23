@@ -93,5 +93,21 @@ await show("clone after read", () => read.clone());
 const locked = post(later("a"));
 (locked.body as any).getReader();
 await show("locked", () => locked.text());
+const taken = later("a");
+taken.getReader();
+await show("made from a locked stream", () => post(taken));
+await show("copy with a locked stream", () =>
+  new Request(post("x"), { body: taken, duplex: "half" } as any));
+const begun = later("a", "b");
+const first = begun.getReader();
+await first.read();
+first.releaseLock();
+await show("made from a stream that was read", () => post(begun));
+await show("copy with a stream that was read", () =>
+  new Request(post("x"), { body: begun, duplex: "half" } as any));
+const source = post(later("a"));
+const reading = source.text();
+await show("made from a body in use", () => post(source.body));
+console.log(await reading);
 await show("stream error", () =>
   post(new ReadableStream({ async pull(c) { await wait(1); c.error(new RangeError("boom")); } })).text());

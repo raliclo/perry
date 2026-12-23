@@ -98,6 +98,9 @@ pub unsafe extern "C" fn js_request_new(
     {
         throw_fetch_type_error("Request with GET/HEAD method cannot have body.");
     }
+    if let Some(stream) = pending_stream_id {
+        require_unused_stream(stream);
+    }
     let body_stream = pending_stream_id.map(|stream| scope.root_nanbox_f64(stream.value()));
     let body = body_stream.is_some().then(Vec::new).or(non_stream_body);
     let mut headers = headers::headers_store_of(headers_handle).unwrap_or_default();

@@ -193,7 +193,7 @@ pub unsafe extern "C" fn js_request_new_from_input(input: f64, init: f64) -> f64
         let bytes = dispatch::body_bytes_from_header(ptr).or_else(take_pending_fetch_body_bytes);
         let content_type = take_pending_fetch_body_content_type();
         let stream = take_pending_fetch_body_stream();
-        if stream.is_some() {
+        if let Some(stream) = stream {
             if request.keepalive {
                 throw_fetch_type_error("keepalive");
             }
@@ -205,6 +205,7 @@ pub unsafe extern "C" fn js_request_new_from_input(input: f64, init: f64) -> f64
             if !matches!(request.mode.as_str(), "same-origin" | "cors") {
                 throw_fetch_type_error("Streaming requests require same-origin or cors mode");
             }
+            require_unused_stream(stream);
         }
         body_stream = stream.map(|stream| scope.root_nanbox_f64(stream.value()));
         request.body = body_stream.is_some().then(Vec::new).or(bytes);
