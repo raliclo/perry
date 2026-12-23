@@ -505,6 +505,14 @@ fn lower_expr_impl(ctx: &mut LoweringContext, expr: &ast::Expr) -> Result<Expr> 
                 call_args.push(lower_expr(ctx, e)?);
             }
 
+            // `super.tag`x`` calls the inherited member with the current `this`.
+            if let ast::Expr::SuperProp(member) = expr_member::unwrap_transparent(&tagged.tag) {
+                return Ok(Expr::ReflectApply {
+                    func: Box::new(expr_misc::lower_super_prop(ctx, member)?),
+                    this_arg: Box::new(Expr::This),
+                    args: Box::new(Expr::Array(call_args, None)),
+                });
+            }
             let callee = lower_expr(ctx, &tagged.tag)?;
             Ok(Expr::Call {
                 byte_end: tagged.span.hi.0,
