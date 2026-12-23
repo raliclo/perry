@@ -1,0 +1,1 @@
+**`url.format(URL, options)` follows its options as Node does.** `auth: false` removes the user name and password, `unicode: true` shows the host decoded, `search: false` keeps the fragment, and any value that is not null or undefined counts as true or false.

@@ -742,21 +742,91 @@ pub extern "C" fn js_url_format(value: f64, options: f64) -> f64 {
     if !is_url_object_shape(obj) {
         return create_string_f64(&legacy_format_from_object(value));
     }
-    let mut out = object_prop_string(obj, "href");
-    if let Some(opts) = object_from_f64(options) {
-        let false_bits = 0x7FFC_0000_0000_0003u64;
-        if object_prop_f64(opts, "search").to_bits() == false_bits {
-            if let Some(idx) = out.find('?') {
-                out.truncate(idx);
-            }
-        }
-        if object_prop_f64(opts, "fragment").to_bits() == false_bits {
-            if let Some(idx) = out.find('#') {
-                out.truncate(idx);
+    // Reading an option can run a getter.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let url = scope.root_nanbox_f64(value);
+    let options = scope.root_nanbox_f64(options);
+    let mut parts = HrefParts {
+        fragment: true,
+        unicode: false,
+        search: true,
+        auth: true,
+    };
+    if crate::value::js_is_truthy(options.get_nanbox_f64()) != 0 {
+        crate::validators::validate_object(options.get_nanbox_f64(), "options");
+        for (name, part) in [
+            ("fragment", &mut parts.fragment),
+            ("unicode", &mut parts.unicode),
+            ("search", &mut parts.search),
+            ("auth", &mut parts.auth),
+        ] {
+            let Some(object) = object_from_f64(options.get_nanbox_f64()) else {
+                break;
+            };
+            let option = object_prop_f64(object, name);
+            let js_option = crate::value::JSValue::from_bits(option.to_bits());
+            if !js_option.is_undefined() && !js_option.is_null() {
+                *part = crate::value::js_is_truthy(option) != 0;
             }
         }
     }
-    create_string_f64(&out)
+    let href = object_from_f64(url.get_nanbox_f64())
+        .map(|url| object_prop_string(url, "href"))
+        .unwrap_or_default();
+    create_string_f64(&format_href(&href, &parts))
+}
+
+/// The options of `url.format(URL, options)`: the parts of the `href` to keep,
+/// and whether its host is shown decoded from Punycode.
+struct HrefParts {
+    fragment: bool,
+    unicode: bool,
+    search: bool,
+    auth: bool,
+}
+
+/// `href` is what a `URL` serializes to: `#` starts the fragment, the first `?`
+/// before it the query, and only `scheme://` is followed by an authority, whose
+/// userinfo holds no literal `@`.
+fn format_href(href: &str, parts: &HrefParts) -> String {
+    let (rest, fragment) = href.split_at(href.find('#').unwrap_or(href.len()));
+    let (rest, search) = rest.split_at(rest.find('?').unwrap_or(rest.len()));
+    let mut out = String::with_capacity(href.len());
+    match rest.split_once(':') {
+        Some((scheme, after)) if after.starts_with("//") => {
+            let after = &after[2..];
+            let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+            let (auth, host) = authority.split_at(authority.find('@').map_or(0, |at| at + 1));
+            let port = if host.ends_with(']') {
+                host.len()
+            } else {
+                host.rfind(':').unwrap_or(host.len())
+            };
+            let (hostname, port) = host.split_at(port);
+            out.push_str(scheme);
+            out.push_str("://");
+            if parts.auth {
+                out.push_str(auth);
+            }
+            match parts
+                .unicode
+                .then(|| super::idna_domain_to_unicode(hostname))
+            {
+                Some(Some(shown)) => out.push_str(&shown),
+                _ => out.push_str(hostname),
+            }
+            out.push_str(port);
+            out.push_str(path);
+        }
+        _ => out.push_str(rest),
+    }
+    if parts.search {
+        out.push_str(search);
+    }
+    if parts.fragment {
+        out.push_str(fragment);
+    }
+    out
 }
 
 const LEGACY_URL_KEYS: [&str; 12] = [
@@ -1578,3 +1648,51 @@ fn legacy_escape_auth(auth: &str) -> String {
 pub(crate) use crate::module_require::file_url_text::{
     is_js_string_value, path_to_file_url_string, string_from_js_value,
 };
+
+#[cfg(test)]
+mod format_href_tests {
+    use super::{format_href, HrefParts};
+
+    #[test]
+    fn the_options_drop_only_their_own_part() {
+        let format = |href: &str, off: &str| {
+            let on = |name: &str| !off.split(' ').any(|part| part == name);
+            format_href(
+                href,
+                &HrefParts {
+                    fragment: on("fragment"),
+                    unicode: false,
+                    search: on("search"),
+                    auth: on("auth"),
+                },
+            )
+        };
+        let href = "https://us%20er:p%40ss@h.example:8443/a@b?q=1@2#f?g@h";
+        assert_eq!(format(href, ""), href);
+        assert_eq!(
+            format(href, "auth"),
+            "https://h.example:8443/a@b?q=1@2#f?g@h"
+        );
+        assert_eq!(
+            format(href, "search"),
+            "https://us%20er:p%40ss@h.example:8443/a@b#f?g@h"
+        );
+        assert_eq!(
+            format(href, "fragment"),
+            "https://us%20er:p%40ss@h.example:8443/a@b?q=1@2"
+        );
+        assert_eq!(
+            format(href, "auth search fragment"),
+            "https://h.example:8443/a@b"
+        );
+        assert_eq!(format("http://a:b@[::1]/", "auth"), "http://[::1]/");
+        assert_eq!(format("http://a:b@[::1]:81/", "auth"), "http://[::1]:81/");
+        assert_eq!(format("http://h/x@y", "auth"), "http://h/x@y");
+        assert_eq!(format("mailto:a@b.c?s=1", "auth"), "mailto:a@b.c?s=1");
+        assert_eq!(
+            format("data:text/plain,x//y@z", "auth"),
+            "data:text/plain,x//y@z"
+        );
+        assert_eq!(format("file:///a@b", "auth"), "file:///a@b");
+    }
+}
