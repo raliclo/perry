@@ -1,0 +1,1 @@
+A request on a reused keep-alive connection that the server closes without an answer fails with `ECONNRESET`, as in Node. It was sent a second time without the program's knowledge, a POST too, and when that connection closed as well the request never ended.

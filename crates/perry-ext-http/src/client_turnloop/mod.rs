@@ -356,7 +356,7 @@ fn start(outbound: Outbound) {
         });
         return;
     };
-    if let Err(message) = native_client::start_on_socket(owner, outbound, None, false) {
+    if let Err(message) = native_client::start_on_socket(owner, outbound, None) {
         push_event(PendingHttpEvent::Error {
             request_handle: request,
             error_message: message,
@@ -459,9 +459,7 @@ pub(crate) fn dispatch_supplied(request: Request<'_>, owner: f64, head: Vec<u8>)
             return;
         }
     };
-    if let Err(error_message) =
-        native_client::start_on_socket(owner.get(), outbound, Some(head), false)
-    {
+    if let Err(error_message) = native_client::start_on_socket(owner.get(), outbound, Some(head)) {
         push_event(PendingHttpEvent::Error {
             request_handle,
             error_message,

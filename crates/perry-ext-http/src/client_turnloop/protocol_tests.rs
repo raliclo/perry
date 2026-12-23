@@ -127,37 +127,26 @@ fn close_delimited_body_finishes_on_eof() {
     assert!(on_closed(&mut conn).is_empty());
 }
 #[test]
-fn reused_socket_without_response_bytes_retries_once() {
-    let mut out = request(Mode::Normal);
-    out.reuse = Some(Reuse {
-        max_free: 4,
-        idle_ms: 1000,
-    });
-    let mut conn = connected(out);
-    let effects = on_data(&mut conn, b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na");
-    assert!(effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Park(_))));
-    assert!(conn.reusable());
-    let effects = conn.restart(request(Mode::Normal));
-    assert!(!writes(&effects).is_empty());
-    let effects = on_eof(&mut conn);
-    let out = effects
-        .into_iter()
-        .find_map(|effect| match effect {
-            Effect::Redispatch(out) => Some(*out),
-            _ => None,
-        })
-        .expect("a pooled connection that received no bytes retries");
-    assert_eq!(out.request_handle, 123);
-    let mut retry = Conn::retry(out);
-    on_connect(&mut retry);
-    let effects = on_eof(&mut retry);
-    assert!(!effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::Redispatch(_))));
-    assert!(effects.iter().any(|effect| matches!(effect,
-        Effect::Push(PendingHttpEvent::CodedError { code, .. }) if code == "ECONNRESET")));
+fn a_reused_connection_that_closes_unanswered_fails_the_request() {
+    let endings: [fn(&mut Conn) -> Vec<Effect>; 3] = [on_eof, on_closed, |conn| {
+        on_error(conn, "ECONNRESET", "read", -54)
+    }];
+    for end in endings {
+        let mut out = request(Mode::Normal);
+        out.reuse = Some(Reuse {
+            max_free: 4,
+            idle_ms: 1000,
+        });
+        let mut conn = connected(out);
+        on_data(&mut conn, b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na");
+        assert!(conn.reusable());
+        assert!(!writes(&conn.restart(request(Mode::Normal))).is_empty());
+        let effects = end(&mut conn);
+        assert!(effects.iter().any(|effect| matches!(effect,
+            Effect::Push(PendingHttpEvent::CodedError { request_handle: 123, message, code })
+            if code == "ECONNRESET" && message == "socket hang up")));
+        assert!(conn.request().is_none());
+    }
 }
 #[test]
 fn deadline_retires_the_request_and_discards_later_response_bytes() {

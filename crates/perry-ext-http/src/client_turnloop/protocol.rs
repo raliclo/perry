@@ -18,7 +18,6 @@ pub(super) enum Effect {
     Deadline(Option<u64>),
     Push(PendingHttpEvent),
     RetireRequest(Handle),
-    Redispatch(Box<Outbound>),
     Park(Reuse),
     Upgrade {
         request: Handle,
@@ -68,15 +67,6 @@ pub(super) struct Exchange {
     closes: bool,
     /// The request head has been handed to the socket (or TLS session).
     sent: bool,
-    /// This exchange runs on a connection taken from the pool.
-    reused: bool,
-    /// This exchange is itself a retry; it is never retried again.
-    retried: bool,
-    /// Any response byte arrived. A reused connection that dies before one
-    /// does is retried once on a fresh connection, as hyper's pool did: the
-    /// peer closing an idle keep-alive socket just as it is reused is a race,
-    /// not a failure of the request.
-    got_bytes: bool,
     head: Option<ResponseHead>,
     /// A `ResponseHead` event has been queued (the drain has an
     /// `IncomingMessage` to fail with `'aborted'`).
@@ -144,16 +134,13 @@ impl Conn {
             native_tls,
             preset_head,
         }
-        .with_exchange(out, false, false)
+        .with_exchange(out)
     }
-    fn with_exchange(mut self, out: Outbound, reused: bool, retried: bool) -> Self {
+    fn with_exchange(mut self, out: Outbound) -> Self {
         self.exchange = Some(Exchange {
             framing: wire::Framing::Raw,
             closes: false,
             sent: false,
-            reused,
-            retried,
-            got_bytes: false,
             head: None,
             head_delivered: false,
             buffered: Vec::new(),
@@ -170,13 +157,6 @@ impl Conn {
     pub(super) fn peer(&self) -> (&str, u16) {
         (&self.peer_host, self.peer_port)
     }
-    pub(super) fn retry(out: Outbound) -> Self {
-        let mut conn = Self::new(out, false, None);
-        if let Some(exchange) = &mut conn.exchange {
-            exchange.retried = true;
-        }
-        conn
-    }
     pub(super) fn key(&self) -> &PoolKey {
         &self.key
     }
@@ -188,9 +168,6 @@ impl Conn {
     }
     pub(super) fn restart(&mut self, out: Outbound) -> Vec<Effect> {
         self.exchange = Self::new(out, self.native_tls, None).exchange;
-        if let Some(ex) = &mut self.exchange {
-            ex.reused = true;
-        }
         self.phase = Phase::Open;
         let mut fx = Vec::new();
         if let Some(ms) = self.exchange.as_ref().and_then(|ex| ex.out.timeout_ms) {
@@ -393,9 +370,6 @@ fn process(conn: &mut Conn, fx: &mut Vec<Effect>) {
             }
             return;
         };
-        if !conn.inbuf.is_empty() {
-            ex.got_bytes = true;
-        }
         let step = match conn.decoder.receive(&conn.inbuf) {
             Ok(step) => step,
             Err(error) => {
@@ -669,13 +643,8 @@ fn premature(conn: &mut Conn, fx: &mut Vec<Effect>) {
 
 fn report_premature(ex: Exchange, fx: &mut Vec<Effect>) {
     let request_handle = ex.out.request_handle;
-    if ex.reused && !ex.got_bytes && !ex.retried {
-        // The stale keep-alive race: nothing of the response arrived, so the
-        // request may safely be sent again on a fresh connection.
-        let Exchange { out, .. } = ex;
-        fx.push(Effect::Redispatch(out));
-        return;
-    }
+    // A reused connection is no exception: the server may have read the request
+    // before it closed, so it is not sent again.
     if ex.head_delivered {
         // Node: the response is `'aborted'`; the drain builds that error from
         // the `IncomingMessage` it already has.

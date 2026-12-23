@@ -146,7 +146,6 @@ pub(super) fn start_on_socket(
     owner: f64,
     outbound: Outbound,
     supplied_head: Option<Vec<u8>>,
-    retry: bool,
 ) -> Result<(), String> {
     let socket = RootedSocket::new(owner);
     if net::socket_link(socket.value()).is_err() {
@@ -170,14 +169,10 @@ pub(super) fn start_on_socket(
     if !supplied && net::snapshot(socket.value()).is_some() {
         // An idle Socket with another TLS/pool identity cannot be redialed.
         // Replace the actual request/Agent edge, then close the old owner.
-        return replace_socket(&socket, outbound, retry);
+        return replace_socket(&socket, outbound);
     }
     let timeout = outbound.timeout_ms;
-    let conn = if retry {
-        Conn::retry(outbound)
-    } else {
-        Conn::new(outbound, net::tls_installed(socket.value()), supplied_head)
-    };
+    let conn = Conn::new(outbound, net::tls_installed(socket.value()), supplied_head);
     let (host, port) = conn.peer();
     let (host, port) = (host.to_owned(), port);
     let scope = TransientRootScope::enter();
@@ -275,7 +270,7 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
     let mut effects = VecDeque::from(effects);
     while !effects.is_empty() {
         // Native effects cannot run JS. Keep one proven socket through the
-        // batch, then end it before close, TLS hooks, upgrade or retry.
+        // batch, then end it before close, TLS hooks or upgrade.
         let failure = if matches!(
             effects.front(),
             Some(Effect::Write(_) | Effect::Deadline(_) | Effect::Park(_))
@@ -468,7 +463,6 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
                     head,
                 });
             }
-            Effect::Redispatch(out) => retry(socket, *out),
         }
     }
 }
@@ -587,7 +581,7 @@ unsafe extern "C" fn handshaken(
     f64::from_bits(JsValue::UNDEFINED.bits())
 }
 
-fn replace_socket(previous: &RootedSocket, outbound: Outbound, retry: bool) -> Result<(), String> {
+fn replace_socket(previous: &RootedSocket, outbound: Outbound) -> Result<(), String> {
     let request = outbound.request_handle;
     let Some((agent, key)) = perry_ffi::get_handle_mut::<ClientRequestHandle>(request)
         .filter(|req| !req.completed)
@@ -625,18 +619,7 @@ fn replace_socket(previous: &RootedSocket, outbound: Outbound, retry: bool) -> R
     push_event(PendingHttpEvent::Socket {
         request_handle: request,
     });
-    start_on_socket(owner.get(), outbound, None, retry)
-}
-
-fn retry(previous: &RootedSocket, outbound: Outbound) {
-    let request = outbound.request_handle;
-    if let Err(message) = replace_socket(previous, outbound, true) {
-        retire_request(request);
-        push_event(PendingHttpEvent::Error {
-            request_handle: request,
-            error_message: message,
-        });
-    }
+    start_on_socket(owner.get(), outbound, None)
 }
 
 extern "C" fn sink(completion: *const tl::NetCompletion) {
