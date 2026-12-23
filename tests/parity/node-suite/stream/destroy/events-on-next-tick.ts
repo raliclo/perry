@@ -80,4 +80,4 @@ async function main(): Promise<void> {
   marks("buffered");
   await settle();
 }
-main();
+setImmediate(main);

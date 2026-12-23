@@ -1585,8 +1585,17 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
         let _ = write_program_chunk(stream, chunk, encoding, undefined);
     }
     let stream = rooted.get_nanbox_f64();
-    let callback = callback.map(|callback| callback.get_nanbox_f64());
     flush_writable_buffered(stream);
+    let stream = rooted.get_nanbox_f64();
+    if write_state::write_error_scheduled(stream) {
+        // node: `end()` on an errored stream does not end it, so no `flush`
+        // and no `_final` run. Its callback gets the error from a tick.
+        if let Some(callback) = callback {
+            write_state::queue_end_error_callback(stream, callback.get_nanbox_f64());
+        }
+        return;
+    }
+    let callback = callback.map(|callback| callback.get_nanbox_f64());
     // G2: a transform's flush (or a native stream's Final step) runs only once
     // every write has completed, as node's prefinish does.
     if is_transform_stream(stream) && (writable_length(stream) > 0.0 || writable_writing(stream)) {
