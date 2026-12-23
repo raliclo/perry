@@ -39,6 +39,7 @@ struct ErrorHeader {
 }
 
 unsafe extern "C" {
+    fn js_queue_next_tick_args(callback: i64, args: *const f64, count: i32);
     fn js_node_http_server_close(server_handle: i64, callback: i64);
     fn js_node_http_server_close_all_connections(handle: i64);
     fn js_node_http_server_close_idle_connections(handle: i64);
@@ -271,6 +272,7 @@ fn http_server_method_bytes(name: &str) -> Option<&'static [u8]> {
         "closeAllConnections" => Some(b"closeAllConnections"),
         "closeIdleConnections" => Some(b"closeIdleConnections"),
         "address" => Some(b"address"),
+        "getConnections" => Some(b"getConnections"),
         "on" => Some(b"on"),
         "addListener" => Some(b"addListener"),
         "once" => Some(b"once"),
@@ -392,6 +394,24 @@ pub unsafe extern "C" fn js_ext_http_server_dispatch_method(
                 } else {
                     f64::from_bits(js_json_parse(s))
                 }
+            }
+            "getConnections" => {
+                let callback = crate::server::http2_server::server_stream::function_arg(
+                    "callback",
+                    args.first().copied(),
+                );
+                let scope = perry_ffi::TransientRootScope::enter();
+                let callback = scope.root_addr(callback);
+                let listener =
+                    crate::server::server::with_base_server(handle, |s| s.transport_listener)
+                        .filter(|listener| JsValue::from_bits(listener.to_bits()).is_pointer());
+                // A server that never listened has none.
+                let connections = listener.map_or(0.0, |listener| {
+                    perry_ext_net::native_transport::own_get(listener, "_connections")
+                });
+                let args = [f64::from_bits(crate::server::types::TAG_NULL), connections];
+                js_queue_next_tick_args(callback.get(), args.as_ptr(), 2);
+                self_ref
             }
             "on" | "addListener" if args.len() >= 2 => {
                 let event_ptr = string_arg(args[0]);

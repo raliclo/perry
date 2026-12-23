@@ -338,6 +338,15 @@ pub(super) fn connections() -> usize {
     CONNS.with(|conns| conns.borrow().len())
 }
 
+/// `getConnections()`: Node counts a connection from its accept, before the
+/// handshake, until it has closed.
+pub(super) fn connections_of(server_id: i64) -> usize {
+    CONNS.with(|conns| {
+        let conns = conns.borrow();
+        conns.values().filter(|c| c.server_id == server_id).count()
+    })
+}
+
 fn with_conn<R>(socket_id: i64, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
     CONNS.with(|conns| conns.borrow_mut().get_mut(&socket_id).map(f))
 }

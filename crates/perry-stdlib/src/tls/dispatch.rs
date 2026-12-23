@@ -55,6 +55,7 @@ fn tls_server_method_name_static(method: &str) -> Option<&'static [u8]> {
         "listen" => Some(b"listen"),
         "close" => Some(b"close"),
         "address" => Some(b"address"),
+        "getConnections" => Some(b"getConnections"),
         "setSecureContext" => Some(b"setSecureContext"),
         "addContext" => Some(b"addContext"),
         "getTicketKeys" => Some(b"getTicketKeys"),
@@ -152,6 +153,17 @@ pub unsafe fn dispatch_tls_handle(handle: i64, method: &str, args: &[f64]) -> f6
             "address" => {
                 let ptr = js_tls_server_address(handle);
                 return f64::from_bits(perry_runtime::json::js_json_parse_or_null(ptr).bits());
+            }
+            "getConnections" => {
+                let callback = perry_runtime::validators::received::js_validate_event_listener(
+                    callback_bits(args, 0),
+                    b"callback".as_ptr(),
+                    8,
+                );
+                let connections = turnloop_server::connections_of(handle) as f64;
+                let args = [f64::from_bits(JSValue::null().bits()), connections];
+                perry_runtime::builtins::js_queue_next_tick_args(callback, args.as_ptr(), 2);
+                return nanbox_handle(handle);
             }
             "setSecureContext" => {
                 js_tls_server_set_secure_context(handle, callback_bits(args, 0));
@@ -488,6 +500,7 @@ mod static_method_name_tests {
                 "removeAllListeners",
                 "listenerCount",
                 "eventNames",
+                "getConnections",
                 "setSecureContext",
                 "getTicketKeys",
                 "setTicketKeys",

@@ -86,6 +86,7 @@ fn is_http_server_method(name: &str) -> bool {
         "listen"
             | "close"
             | "address"
+            | "getConnections"
             | "on"
             | "addListener"
             | "once"
