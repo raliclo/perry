@@ -359,10 +359,14 @@ pub extern "C" fn js_node_stream_pipeline(args: *const crate::array::ArrayHeader
 
     let source = normalize_pipeline_source(rooted_array_at(&stages, 0), 0);
     rooted_array_set(&stages, 0, source);
-    add_pipeline_callback_listeners(&stages, &callback, options, |_| false);
+    let ended = destination_flag(&stages, crate::runtime_state_key!(b"writableEnded"));
+    add_pipeline_callback_listeners(&stages, &callback, options, |_| false, ended);
 
     for i in 0..len - 1 {
         let is_final_pair = i + 1 == len - 1;
+        if ended && is_final_pair {
+            break;
+        }
         wire_pipeline_pair(
             rooted_array_at(&stages, i),
             rooted_array_at(&stages, i + 1),

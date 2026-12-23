@@ -1085,6 +1085,8 @@ extern "C" fn ns_unpipe1(
     stream
 }
 
+mod ended_destination;
+use ended_destination::add_ended_destination_listeners;
 mod pipe_listeners;
 use pipe_listeners::{
     destination_listener, finish_pipe_destination, pipe_close_callback, pipe_drain_callback,
