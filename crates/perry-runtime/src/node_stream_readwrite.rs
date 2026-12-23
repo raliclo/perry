@@ -1694,13 +1694,17 @@ fn invoke_read_once_inner(stream: f64, emit_default_error: bool) {
         Slot::ReadableSync,
         f64::from_bits(TAG_TRUE),
     );
-    unsafe {
-        let _ = crate::closure::native_call_value_this(
+    let args = [size];
+    let result = crate::exception::catch_js_throw(|| unsafe {
+        crate::closure::native_call_value_this(
             read.get_nanbox_f64(),
             crate::closure::JsThis::from_f64(s.get_nanbox_f64()),
-            [size].as_ptr(),
+            args.as_ptr(),
             1,
-        );
+        )
+    });
+    if let Err(error) = result {
+        super::proto_methods::error_or_destroy(s.get_nanbox_f64(), error);
     }
     set_hidden_value(
         s.get_nanbox_f64(),
