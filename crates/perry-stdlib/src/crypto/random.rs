@@ -367,15 +367,6 @@ pub unsafe extern "C" fn js_crypto_native_dispatch(
     };
     // SSO-safe StringHeader pointer (matches `unbox_to_i64` on the direct path).
     let str_ptr = |n: usize| -> i64 { perry_runtime::js_get_string_pointer_unified(arg(n)) as i64 };
-    // A buffer-or-string arg's raw pointer (bytes_from_ptr handles both).
-    let bytes_ptr = |n: usize| -> i64 {
-        let v = arg(n);
-        if JSValue::from_bits(v.to_bits()).is_any_string() {
-            perry_runtime::js_get_string_pointer_unified(v) as i64
-        } else {
-            perry_runtime::js_nanbox_get_pointer(v)
-        }
-    };
     let pointer_value = |ptr: *mut u8| -> f64 {
         if ptr.is_null() {
             undefined
@@ -539,13 +530,11 @@ pub unsafe extern "C" fn js_crypto_native_dispatch(
         "scrypt" => {
             let options = if args_len >= 5 { arg(3) } else { undefined };
             let callback = if args_len >= 5 { arg(4) } else { arg(3) };
-            js_crypto_scrypt_async(bytes_ptr(0), bytes_ptr(1), arg(2), options, callback)
+            js_crypto_scrypt_async(arg(0), arg(1), arg(2), options, callback)
         }
         "scryptSync" => {
             let options = if args_len >= 4 { arg(3) } else { undefined };
-            pointer_value(
-                js_crypto_scrypt_bytes(bytes_ptr(0), bytes_ptr(1), arg(2), options) as *mut u8,
-            )
+            pointer_value(js_crypto_scrypt_bytes(arg(0), arg(1), arg(2), options) as *mut u8)
         }
         // Node callback forms are randomInt(max, callback) and
         // randomInt(min, max, callback); both complete asynchronously.

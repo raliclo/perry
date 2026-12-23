@@ -306,10 +306,12 @@ pub unsafe extern "C" fn js_crypto_hkdf_async_alg(
     f64::from_bits(JSValue::undefined().bits())
 }
 
+/// # Safety
+/// The arguments must be live NaN-boxed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_crypto_scrypt_async(
-    password_ptr: i64,
-    salt_ptr: i64,
+    password: f64,
+    salt: f64,
     keylen: f64,
     options_bits: f64,
     callback_bits: f64,
@@ -317,15 +319,14 @@ pub unsafe extern "C" fn js_crypto_scrypt_async(
     // turnloop P4: same move as `pbkdf2` above, and scrypt is the more
     // expensive of the two — it is memory-hard by construction. Argument
     // validation (which throws) and the result Buffer stay on this thread.
-    let password = secret_bytes_from_ptr(password_ptr);
-    let salt = utf8_bytes_from_ptr(salt_ptr);
-    let keylen_value = JSValue::from_bits(keylen.to_bits());
-    let klen = scrypt_numeric_value(keylen_value, "keylen", i32::MAX as u64) as usize;
-    let (n, r, p, maxmem) = read_scrypt_options(options_bits);
-    let params = checked_scrypt_params(n, r, p, maxmem)
-        .unwrap_or_else(|error| throw_scrypt_param_error(error));
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let callback = scope.root_nanbox_f64(callback_bits);
+    let ScryptInputs {
+        password,
+        salt,
+        klen,
+        params,
+    } = read_scrypt_arguments(password, salt, keylen, options_bits);
     let snapshot = perry_runtime::async_hook_slots::async_local_storage_static_snapshot_value();
     perry_runtime::turnloop_pool::submit_or_run_inline_rooted(
         vec![callback.get_nanbox_f64().to_bits(), snapshot.to_bits()],
@@ -361,10 +362,7 @@ struct NodeArgon2Params {
     nonce: Vec<u8>,
     secret: Zeroizing<Vec<u8>>,
     associated_data: Vec<u8>,
-    parallelism: u32,
     tag_length: usize,
-    memory: u32,
-    passes: u32,
 }
 
 fn argon2_invalid_algorithm(algorithm: &str) -> ! {
@@ -375,114 +373,21 @@ fn argon2_invalid_algorithm(algorithm: &str) -> ! {
     perry_runtime::fs::validate::throw_type_error_with_code(&message, "ERR_INVALID_ARG_VALUE");
 }
 
-fn argon2_range_error(name: &str, min: u64, max: u64, received: u64) -> ! {
-    let message = format!(
+/// node's message for a `parameters` length that is out of range.
+fn argon2_range_message(name: &str, min: u64, max: u64, received: usize) -> String {
+    format!(
         "The value of \"parameters.{name}\" is out of range. It must be >= {min} && <= {max}. Received {received}"
-    );
-    perry_runtime::fs::validate::throw_range_error_named(&message, "ERR_OUT_OF_RANGE");
+    )
 }
 
-unsafe fn argon2_type_error(name: &str, value: JSValue) -> ! {
-    throw_not_bytes(f64::from_bits(value.bits()), &format!("parameters.{name}"))
-}
-
-unsafe fn argon2_value_bytes(bits: u64) -> Option<Vec<u8>> {
-    if let Some(text) = js_string_bytes(bits).map(Zeroizing::new) {
-        return Some(decode_string_bytes_with_tag(&text, EncodingTag::Utf8));
-    }
-    let addr = if (bits >> 48) >= 0x7FF8 {
-        (bits & 0x0000_FFFF_FFFF_FFFF) as usize
-    } else {
-        bits as usize
-    };
-    if addr < 0x1000 {
-        return None;
-    }
-    if perry_runtime::typedarray_hook_slots::lookup_typed_array_kind(addr).is_some() {
-        return perry_runtime::buffer::bytes::no_gc(|scope| {
-            let value = f64::from_bits(JSValue::pointer(addr as *const u8).bits());
-            perry_runtime::buffer::bytes::bytes(value, scope)
-                .ok()
-                .map(<[u8]>::to_vec)
-        });
-    }
-    if perry_runtime::buffer::is_registered_buffer(addr) {
-        return Some(bytes_from_ptr(addr as i64));
-    }
-    None
-}
-
-unsafe fn argon2_bytes_field(params_bits: u64, name: &[u8], display_name: &str) -> Vec<u8> {
-    let value = object_field_value(params_bits, name);
-    argon2_value_bytes(value.bits()).unwrap_or_else(|| argon2_type_error(display_name, value))
-}
-
-unsafe fn argon2_optional_bytes_field(
-    params_bits: u64,
-    name: &[u8],
-    display_name: &str,
-) -> Vec<u8> {
-    let object = JSValue::from_bits(params_bits).as_pointer::<ObjectHeader>();
-    let key = js_string_from_bytes(name.as_ptr(), name.len() as u32);
-    let value = js_object_get_field_by_name(object, key);
-    // Only undefined omits an optional input.
-    if value.is_undefined() {
-        return Vec::new();
-    }
-    argon2_value_bytes(value.bits()).unwrap_or_else(|| argon2_type_error(display_name, value))
-}
-
-unsafe fn argon2_u32_field(
-    params_bits: u64,
-    name: &[u8],
-    display_name: &str,
-    min: u64,
-    max: u64,
-) -> u32 {
-    let value = f64::from_bits(object_field_value(params_bits, name).bits());
-    let name = format!("parameters.{display_name}");
-    perry_runtime::validators::validate_integer(value, &name, min as f64, max as f64) as u32
-}
-
-unsafe fn parse_node_argon2_params(params_bits: f64) -> NodeArgon2Params {
-    let bits = params_bits.to_bits();
-    let message = Zeroizing::new(argon2_bytes_field(bits, b"message", "message"));
-    let nonce = argon2_bytes_field(bits, b"nonce", "nonce");
-    if nonce.len() < 8 {
-        argon2_range_error("nonce.byteLength", 8, u32::MAX as u64, nonce.len() as u64);
-    }
-    let parallelism = argon2_u32_field(bits, b"parallelism", "parallelism", 1, 0xFF_FFFF);
-    let memory_min = (parallelism as u64).saturating_mul(8).max(8);
-    let memory = argon2_u32_field(bits, b"memory", "memory", memory_min, u32::MAX as u64);
-    let passes = argon2_u32_field(bits, b"passes", "passes", 1, u32::MAX as u64);
-    let tag_length = argon2_u32_field(bits, b"tagLength", "tagLength", 4, u32::MAX as u64) as usize;
-
-    let secret = Zeroizing::new(argon2_optional_bytes_field(bits, b"secret", "secret"));
-    if secret.len() > u32::MAX as usize {
-        argon2_range_error("secret.byteLength", 0, u32::MAX as u64, secret.len() as u64);
-    }
-    let associated_data = argon2_optional_bytes_field(bits, b"associatedData", "associatedData");
-
-    NodeArgon2Params {
-        message,
-        nonce,
-        secret,
-        associated_data,
-        parallelism,
-        tag_length,
-        memory,
-        passes,
-    }
-}
-
-/// Read and validate the arguments, and return everything the derivation needs
-/// as owned data. Validation throws, so it stays on the calling thread; the
-/// derivation itself is [`node_argon2_derive`] and may run anywhere.
+/// Reads and validates the arguments, and returns everything the derivation
+/// needs as owned data. Validation throws, so it stays on the calling thread;
+/// the derivation itself is [`node_argon2_derive`] and may run anywhere.
 unsafe fn node_argon2_plan(
     algorithm_ptr: i64,
     params_bits: f64,
 ) -> (argon2::Algorithm, argon2::Params, NodeArgon2Params) {
-    use argon2::{Algorithm, AssociatedData, Params, ParamsBuilder};
+    use argon2::Algorithm;
 
     let algorithm = String::from_utf8_lossy(&name_argument(algorithm_ptr, "algorithm")).to_string();
     let algorithm_kind = match algorithm.as_str() {
@@ -491,32 +396,101 @@ unsafe fn node_argon2_plan(
         "argon2id" => Algorithm::Argon2id,
         _ => argon2_invalid_algorithm(&algorithm),
     };
-
-    let params = parse_node_argon2_params(params_bits);
-    let data = AssociatedData::new(&params.associated_data).unwrap_or_else(|_| {
-        argon2_range_error(
-            "associatedData.byteLength",
-            0,
-            Params::MAX_DATA_LEN as u64,
-            params.associated_data.len() as u64,
-        )
+    let (argon_params, params) = parse_node_argon2_params(params_bits).unwrap_or_else(|message| {
+        perry_runtime::fs::validate::throw_range_error_named(&message, "ERR_OUT_OF_RANGE")
     });
-    let argon_params = ParamsBuilder::new()
-        .m_cost(params.memory)
-        .t_cost(params.passes)
-        .p_cost(params.parallelism)
-        .output_len(params.tag_length)
+    (algorithm_kind, argon_params, params)
+}
+
+/// node's `check`, in its order. A throw skips destructors and a getter can
+/// change a value read before it, so every member is read and checked before
+/// any is copied. The error is a message for the caller to throw, once the
+/// copies are gone.
+unsafe fn parse_node_argon2_params(
+    parameters: f64,
+) -> Result<(argon2::Params, NodeArgon2Params), String> {
+    use perry_runtime::validators::validate_integer;
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let parameters = scope.root_nanbox_f64(parameters);
+    let read = |name: &[u8]| {
+        let value = object_field_value(parameters.get_nanbox_u64(), name);
+        scope.root_nanbox_f64(f64::from_bits(value.bits()))
+    };
+    const MAX: u32 = u32::MAX;
+    let number = |value: &perry_runtime::gc::RuntimeHandle, name: &str, min: u32, max: u32| {
+        validate_integer(value.get_nanbox_f64(), name, min.into(), max.into()) as u32
+    };
+    let optional = |name: &[u8], display_name: &str| {
+        let value = read(name);
+        let given = !JSValue::from_bits(value.get_nanbox_u64()).is_undefined();
+        if given {
+            check_bytes_argument(value.get_nanbox_f64(), display_name);
+        }
+        given.then_some(value)
+    };
+
+    let [parallelism, tag_length, memory, passes] =
+        [&b"parallelism"[..], b"tagLength", b"memory", b"passes"].map(read);
+    let message = read(b"message");
+    check_bytes_argument(message.get_nanbox_f64(), "parameters.message");
+    let nonce = read(b"nonce");
+    check_bytes_argument(nonce.get_nanbox_f64(), "parameters.nonce");
+    let nonce_length = argument_bytes(nonce.get_nanbox_f64()).len();
+    let nonce_name = "parameters.nonce.byteLength";
+    validate_integer(nonce_length as f64, nonce_name, 8.0, MAX.into());
+    let parallelism = number(&parallelism, "parameters.parallelism", 1, 0xFF_FFFF);
+    let tag_length = number(&tag_length, "parameters.tagLength", 4, MAX) as usize;
+    let memory = number(&memory, "parameters.memory", 8 * parallelism, MAX);
+    let passes = number(&passes, "parameters.passes", 1, MAX);
+    let secret = optional(b"secret", "parameters.secret");
+    let associated_data = optional(b"associatedData", "parameters.associatedData");
+
+    let copied = |value: Option<perry_runtime::gc::RuntimeHandle>| {
+        value.map_or_else(Vec::new, |value| argument_bytes(value.get_nanbox_f64()))
+    };
+    let params = NodeArgon2Params {
+        message: Zeroizing::new(argument_bytes(message.get_nanbox_f64())),
+        nonce: argument_bytes(nonce.get_nanbox_f64()),
+        secret: Zeroizing::new(copied(secret)),
+        associated_data: copied(associated_data),
+        tag_length,
+    };
+    // A later getter can have shortened the nonce.
+    if params.nonce.len() < 8 {
+        let received = params.nonce.len();
+        return Err(argon2_range_message(
+            "nonce.byteLength",
+            8,
+            MAX.into(),
+            received,
+        ));
+    }
+    if params.secret.len() > MAX as usize {
+        let received = params.secret.len();
+        return Err(argon2_range_message(
+            "secret.byteLength",
+            0,
+            MAX.into(),
+            received,
+        ));
+    }
+    let data = argon2::AssociatedData::new(&params.associated_data).map_err(|_| {
+        let max = argon2::Params::MAX_DATA_LEN as u64;
+        let received = params.associated_data.len();
+        argon2_range_message("associatedData.byteLength", 0, max, received)
+    })?;
+    let argon_params = argon2::ParamsBuilder::new()
+        .m_cost(memory)
+        .t_cost(passes)
+        .p_cost(parallelism)
+        .output_len(tag_length)
         .data(data)
         .build()
-        .unwrap_or_else(|_| {
-            argon2_range_error(
-                "memory",
-                (params.parallelism as u64).saturating_mul(8).max(8),
-                u32::MAX as u64,
-                params.memory as u64,
-            )
-        });
-    (algorithm_kind, argon_params, params)
+        .map_err(|_| {
+            let min = u64::from(parallelism) * 8;
+            argon2_range_message("memory", min, MAX.into(), memory as usize)
+        })?;
+    Ok((argon_params, params))
 }
 
 /// The derivation itself: owned data in, owned bytes out, no JS heap. An empty
@@ -571,9 +545,12 @@ pub unsafe extern "C" fn js_crypto_argon2_async(
     // turnloop P4: argon2 is memory-hard by design, so it is the most expensive
     // thing in this file to run on the thread that owns the JS heap. Argument
     // validation throws and stays here; the derivation goes to the pool.
+    // Reading a parameter can run a getter, which can move the callback.
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let callback = scope.root_nanbox_f64(callback_bits);
     let (algorithm, argon_params, params) = node_argon2_plan(algorithm_ptr, params_bits);
     perry_runtime::turnloop_pool::submit_or_run_inline_rooted(
-        vec![callback_bits.to_bits()],
+        vec![callback.get_nanbox_u64()],
         move || node_argon2_derive(algorithm, argon_params, &params),
         move |delivery, roots| {
             let callback = roots
@@ -586,46 +563,34 @@ pub unsafe extern "C" fn js_crypto_argon2_async(
     f64::from_bits(JSValue::undefined().bits())
 }
 
-/// Constant-time equality for equal-length byte inputs.
+/// Constant-time equality for equal-length byte inputs. They are borrowed, not
+/// copied: a throw skips the destructor of a copy, and a length mismatch throws.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_crypto_timing_safe_equal(a_bits: f64, b_bits: f64) -> f64 {
-    let a = validate_timing_safe_equal_buffer_source(a_bits, "buf1");
-    let b = validate_timing_safe_equal_buffer_source(b_bits, "buf2");
-    if a.len() != b.len() {
-        perry_runtime::fs::validate::throw_range_error_named(
+    for (value, name) in [(a_bits, "buf1"), (b_bits, "buf2")] {
+        if !super::mac::is_buffer_source(value) {
+            let message = format!(
+                "The \"{name}\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView."
+            );
+            perry_runtime::fs::validate::throw_type_error_with_code(
+                &message,
+                "ERR_INVALID_ARG_TYPE",
+            );
+        }
+    }
+    let equal = perry_runtime::buffer::bytes::no_gc(|scope| {
+        let bytes = |value| perry_runtime::buffer::bytes::bytes(value, scope).unwrap_or_default();
+        let (a, b) = (bytes(a_bits), bytes(b_bits));
+        let diff = a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y));
+        (a.len() == b.len()).then_some(diff == 0)
+    });
+    match equal {
+        Some(equal) => js_bool(equal),
+        None => perry_runtime::fs::validate::throw_range_error_named(
             "Input buffers must have the same byte length",
             "ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH",
-        );
+        ),
     }
-    let mut diff = 0u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    f64::from_bits(JSValue::bool(diff == 0).bits())
-}
-
-unsafe fn validate_timing_safe_equal_buffer_source(value: f64, arg_name: &str) -> Vec<u8> {
-    let addr = {
-        let bits = value.to_bits();
-        if (bits >> 48) >= 0x7FF8 {
-            (bits & 0x0000_FFFF_FFFF_FFFF) as usize
-        } else {
-            bits as usize
-        }
-    };
-    if let Some(bytes) = perry_runtime::buffer::bytes::no_gc(|scope| {
-        let value = f64::from_bits(JSValue::pointer(addr as *const u8).bits());
-        perry_runtime::buffer::bytes::bytes(value, scope)
-            .ok()
-            .map(<[u8]>::to_vec)
-    }) {
-        return bytes;
-    }
-    let message = format!(
-        "The \"{}\" argument must be an instance of ArrayBuffer, Buffer, TypedArray, or DataView.",
-        arg_name
-    );
-    perry_runtime::fs::validate::throw_type_error_with_code(&message, "ERR_INVALID_ARG_TYPE");
 }
 
 /// Only names `new_hash_state_or_throw` accepts, in node's sorted order.
@@ -1185,27 +1150,50 @@ fn scrypt_numeric_value(value: JSValue, name: &str, max: u64) -> u64 {
     number as u64
 }
 
-unsafe fn scrypt_options_object(options_bits: f64) -> Option<*const ObjectHeader> {
+/// What scrypt copies out of its arguments.
+struct ScryptInputs {
+    password: Zeroizing<Vec<u8>>,
+    salt: Vec<u8>,
+    klen: usize,
+    params: scrypt::Params,
+}
+
+/// node's checks, then the copies. A throw skips destructors, and an option
+/// getter can change the password or move it.
+unsafe fn read_scrypt_arguments(
+    password: f64,
+    salt: f64,
+    keylen: f64,
+    options: f64,
+) -> ScryptInputs {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    check_bytes_argument(password, "password");
+    check_bytes_argument(salt, "salt");
+    let [password, salt] = [password, salt].map(|value| scope.root_nanbox_f64(value));
+    let klen = perry_runtime::validators::validate_int32(keylen, "keylen", 0, i32::MAX) as usize;
+    let (n, r, p, maxmem) = read_scrypt_options(options);
+    let params = checked_scrypt_params(n, r, p, maxmem)
+        .unwrap_or_else(|error| throw_scrypt_param_error(error));
+    ScryptInputs {
+        password: Zeroizing::new(argument_bytes(password.get_nanbox_f64())),
+        salt: argument_bytes(salt.get_nanbox_f64()),
+        klen,
+        params,
+    }
+}
+
+unsafe fn is_scrypt_options_object(options_bits: f64) -> bool {
     let value = JSValue::from_bits(options_bits.to_bits());
     if !value.is_pointer() {
-        return None;
+        return false;
     }
     let ptr = value.as_pointer::<u8>();
     if ptr.is_null() || (ptr as usize) < perry_runtime::gc::GC_HEADER_SIZE + 0x1000 {
-        return None;
+        return false;
     }
     let header =
         &*(ptr.sub(perry_runtime::gc::GC_HEADER_SIZE) as *const perry_runtime::gc::GcHeader);
-    if perry_runtime::gc_type_is_not_object!(header.obj_type) {
-        return None;
-    }
-    Some(ptr as *const ObjectHeader)
-}
-
-unsafe fn read_scrypt_option(obj: *const ObjectHeader, name: &str) -> Option<JSValue> {
-    let key = js_string_from_bytes(name.as_ptr(), name.len() as u32);
-    let value = js_object_get_field_by_name(obj, key);
-    (!value.is_undefined()).then_some(value)
+    !perry_runtime::gc_type_is_not_object!(header.obj_type)
 }
 
 fn throw_incompatible_scrypt_options(primary: &str, alias: &str) -> ! {
@@ -1218,49 +1206,59 @@ fn throw_incompatible_scrypt_options(primary: &str, alias: &str) -> ! {
 }
 
 unsafe fn read_scrypt_options(options_bits: f64) -> (u64, u32, u32, u64) {
-    let Some(obj) = scrypt_options_object(options_bits) else {
+    if !is_scrypt_options_object(options_bits) {
         return (
             SCRYPT_DEFAULT_N,
             SCRYPT_DEFAULT_R,
             SCRYPT_DEFAULT_P,
             SCRYPT_DEFAULT_MAXMEM,
         );
+    }
+    // Each read can run a getter, which can collect.
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let options = scope.root_nanbox_f64(options_bits);
+    let read = |name: &str| {
+        let value = object_field_value(options.get_nanbox_u64(), name.as_bytes());
+        (!value.is_undefined()).then(|| scope.root_nanbox_f64(f64::from_bits(value.bits())))
+    };
+    let number = |value: perry_runtime::gc::RuntimeHandle, name: &str, max: u64| {
+        scrypt_numeric_value(JSValue::from_bits(value.get_nanbox_u64()), name, max)
     };
 
-    let n = read_scrypt_option(obj, "N");
-    let cost = read_scrypt_option(obj, "cost");
+    let n = read("N");
+    let cost = read("cost");
     if n.is_some() && cost.is_some() {
         throw_incompatible_scrypt_options("N", "cost");
     }
-    let r = read_scrypt_option(obj, "r");
-    let block_size = read_scrypt_option(obj, "blockSize");
+    let r = read("r");
+    let block_size = read("blockSize");
     if r.is_some() && block_size.is_some() {
         throw_incompatible_scrypt_options("r", "blockSize");
     }
-    let p = read_scrypt_option(obj, "p");
-    let parallelization = read_scrypt_option(obj, "parallelization");
+    let p = read("p");
+    let parallelization = read("parallelization");
     if p.is_some() && parallelization.is_some() {
         throw_incompatible_scrypt_options("p", "parallelization");
     }
-    let maxmem = read_scrypt_option(obj, "maxmem");
+    let maxmem = read("maxmem");
 
     let n_name = if n.is_some() { "N" } else { "cost" };
     let r_name = if r.is_some() { "r" } else { "blockSize" };
     let p_name = if p.is_some() { "p" } else { "parallelization" };
     let mut n = n
         .or(cost)
-        .map(|value| scrypt_numeric_value(value, n_name, u32::MAX as u64))
+        .map(|value| number(value, n_name, u32::MAX as u64))
         .unwrap_or(SCRYPT_DEFAULT_N);
     let mut r = r
         .or(block_size)
-        .map(|value| scrypt_numeric_value(value, r_name, u32::MAX as u64) as u32)
+        .map(|value| number(value, r_name, u32::MAX as u64) as u32)
         .unwrap_or(SCRYPT_DEFAULT_R);
     let mut p = p
         .or(parallelization)
-        .map(|value| scrypt_numeric_value(value, p_name, u32::MAX as u64) as u32)
+        .map(|value| number(value, p_name, u32::MAX as u64) as u32)
         .unwrap_or(SCRYPT_DEFAULT_P);
     let mut maxmem = maxmem
-        .map(|value| scrypt_numeric_value(value, "maxmem", MAX_SAFE_INTEGER))
+        .map(|value| number(value, "maxmem", MAX_SAFE_INTEGER))
         .unwrap_or(SCRYPT_DEFAULT_MAXMEM);
 
     // Node treats explicit zeroes as requests for the corresponding default.
@@ -1327,28 +1325,28 @@ fn throw_scrypt_param_error(error: ScryptParamError) -> ! {
 /// The same helper backs the callback form. It receives the full NaN-boxed
 /// options value, validates Node's primary/alias names, and never substitutes
 /// defaults for an invalid or unsupported parameter combination.
+///
+/// # Safety
+/// The arguments must be live NaN-boxed values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_crypto_scrypt_bytes(
-    password_ptr: i64,
-    salt_ptr: i64,
-    key_length: f64,
+    password: f64,
+    salt: f64,
+    keylen: f64,
     options_bits: f64,
 ) -> *mut perry_runtime::buffer::BufferHeader {
-    let password = secret_bytes_from_ptr(password_ptr);
-    let salt = utf8_bytes_from_ptr(salt_ptr);
-    let keylen_value = JSValue::from_bits(key_length.to_bits());
-    let klen = scrypt_numeric_value(keylen_value, "keylen", i32::MAX as u64) as usize;
-    let (n, r, p, maxmem) = read_scrypt_options(options_bits);
-    let params = checked_scrypt_params(n, r, p, maxmem)
-        .unwrap_or_else(|error| throw_scrypt_param_error(error));
-    if klen == 0 {
-        return alloc_buffer_from_slice(&[]);
+    let key = {
+        let inputs = read_scrypt_arguments(password, salt, keylen, options_bits);
+        if inputs.klen == 0 {
+            return alloc_buffer_from_slice(&[]);
+        }
+        let mut out = Zeroizing::new(vec![0u8; inputs.klen]);
+        scrypt::scrypt(&inputs.password, &inputs.salt, &inputs.params, &mut out).map(|()| out)
+    };
+    match key {
+        Ok(key) => alloc_buffer_from_slice(&key),
+        Err(_) => throw_scrypt_param_error(ScryptParamError::Invalid),
     }
-    let mut out = Zeroizing::new(vec![0u8; klen]);
-    if scrypt::scrypt(&password, &salt, &params, &mut out).is_err() {
-        throw_scrypt_param_error(ScryptParamError::Invalid);
-    }
-    alloc_buffer_from_slice(&out)
 }
 
 /// `crypto.hkdfSync(digest, ikm, salt, info, keylen)` → ArrayBuffer.

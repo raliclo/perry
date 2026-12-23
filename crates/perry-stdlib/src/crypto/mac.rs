@@ -19,7 +19,7 @@ enum OptionKind {
     Size,
 }
 
-const MAC_OPTIONS: [MacOption; 6] = [
+static MAC_OPTIONS: [MacOption; 6] = [
     MacOption {
         node: "digest",
         param: b"digest\0",
@@ -103,17 +103,23 @@ pub(super) unsafe fn mac_encoding(value: f64, name: &str, output: bool) -> Optio
     }
 }
 
-/// node's check of a provider name: non-empty, no NUL byte.
-unsafe fn validate_provider_name(value: f64, name: &str) -> String {
-    let text = string_from_jsvalue(value.to_bits()).unwrap_or_default();
-    if text.is_empty() || text.contains('\0') {
+/// node's check of a provider name: a string, non-empty, no NUL byte.
+unsafe fn validate_provider_name(value: f64, name: &str) {
+    perry_runtime::validators::validate_string(value, name);
+    let valid = string_from_jsvalue(value.to_bits())
+        .is_some_and(|text| !text.is_empty() && !text.contains('\0'));
+    if !valid {
         perry_runtime::validators::throw_invalid_arg_value(
             name,
             "must be non-empty and contain no NUL bytes",
             &inspected(value),
         );
     }
-    text
+}
+
+/// Whether [`buffer_source_bytes`] reads `value`.
+pub(super) unsafe fn is_buffer_source(value: f64) -> bool {
+    !JSValue::from_bits(value.to_bits()).is_any_string() && is_byte_source(value)
 }
 
 /// The bytes of an `ArrayBuffer`, `Buffer`, `TypedArray` or `DataView`
@@ -130,59 +136,77 @@ pub(super) unsafe fn buffer_source_bytes(value: f64) -> Option<Vec<u8>> {
     })
 }
 
-/// node's JS-side validation, in its order: `algorithm`, `key`, `options`,
-/// then each MAC option's type. Returns the algorithm, key bytes and the
-/// options that were given.
-unsafe fn validated_arguments(
-    algorithm: f64,
-    key: f64,
-    options: f64,
-) -> (
-    String,
-    Zeroizing<Vec<u8>>,
-    Vec<(&'static MacOption, OptionValue)>,
-) {
-    perry_runtime::validators::validate_string(algorithm, "algorithm");
-    let name = validate_provider_name(algorithm, "algorithm");
-    let Some(key_bytes) = buffer_source_bytes(key).map(Zeroizing::new) else {
-        throw_invalid_mac_key(key);
-    };
-    let mut given = Vec::new();
-    if JSValue::from_bits(options.to_bits()).is_undefined() {
-        return (name, key_bytes, given);
+/// What `createMac` copies out of its arguments.
+struct MacInputs {
+    name: String,
+    key: Zeroizing<Vec<u8>>,
+    given: Vec<(&'static MacOption, OptionValue)>,
+}
+
+/// node's JS-side validation, in its order: `algorithm`, `options`, each MAC
+/// option's type, then `key`. A throw skips destructors and an option getter
+/// can change the key, so nothing is copied until everything is checked.
+unsafe fn validated_arguments(algorithm: f64, key: f64, options: f64) -> MacInputs {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let algorithm = scope.root_nanbox_f64(algorithm);
+    let key = scope.root_nanbox_f64(key);
+    let options = scope.root_nanbox_f64(options);
+    validate_provider_name(algorithm.get_nanbox_f64(), "algorithm");
+    let is_undefined = |value: f64| JSValue::from_bits(value.to_bits()).is_undefined();
+    let has_options = !is_undefined(options.get_nanbox_f64());
+    if has_options {
+        perry_runtime::validators::validate_object(options.get_nanbox_f64(), "options");
     }
-    perry_runtime::validators::validate_object(options, "options");
-    for option in &MAC_OPTIONS {
-        let field = object_field_value(options.to_bits(), option.node.as_bytes());
-        if field.is_undefined() {
-            continue;
-        }
-        let field = f64::from_bits(field.bits());
-        let property = format!("options.{}", option.node);
-        let value = match option.kind {
-            OptionKind::Utf8 => {
-                perry_runtime::validators::validate_string(field, &property);
-                let text = validate_provider_name(field, &property);
-                OptionValue::Text(std::ffi::CString::new(text).unwrap_or_default())
-            }
-            OptionKind::Octets => match buffer_source_bytes(field) {
-                Some(bytes) => OptionValue::Bytes(bytes),
-                None => perry_runtime::validators::throw_invalid_arg_type(
-                    &property,
-                    BUFFER_SOURCE,
-                    field,
-                ),
-            },
-            OptionKind::Size => OptionValue::Size(perry_runtime::validators::validate_integer(
-                field,
-                &property,
-                0.0,
-                u32::MAX as f64,
-            ) as usize),
+    let fields = MAC_OPTIONS.each_ref().map(|option| {
+        let value = if has_options {
+            object_field_value(options.get_nanbox_u64(), option.node.as_bytes())
+        } else {
+            JSValue::undefined()
         };
-        given.push((option, value));
+        let field = scope.root_nanbox_f64(f64::from_bits(value.bits()));
+        if !value.is_undefined() {
+            validate_option(option, field.get_nanbox_f64());
+        }
+        field
+    });
+    let key = key.get_nanbox_f64();
+    if !is_buffer_source(key) {
+        throw_invalid_mac_key(key);
     }
-    (name, key_bytes, given)
+    let copied = |option: &MacOption, field: f64| match option.kind {
+        OptionKind::Utf8 => {
+            let text = string_from_jsvalue(field.to_bits()).unwrap_or_default();
+            OptionValue::Text(std::ffi::CString::new(text).unwrap_or_default())
+        }
+        OptionKind::Octets => OptionValue::Bytes(buffer_source_bytes(field).unwrap_or_default()),
+        OptionKind::Size => {
+            OptionValue::Size(JSValue::from_bits(field.to_bits()).to_number() as usize)
+        }
+    };
+    MacInputs {
+        name: string_from_jsvalue(algorithm.get_nanbox_u64()).unwrap_or_default(),
+        key: Zeroizing::new(buffer_source_bytes(key).unwrap_or_default()),
+        given: MAC_OPTIONS
+            .iter()
+            .zip(&fields)
+            .filter(|(_, field)| !is_undefined(field.get_nanbox_f64()))
+            .map(|(option, field)| (option, copied(option, field.get_nanbox_f64())))
+            .collect(),
+    }
+}
+
+unsafe fn validate_option(option: &MacOption, field: f64) {
+    let property = format!("options.{}", option.node);
+    match option.kind {
+        OptionKind::Utf8 => validate_provider_name(field, &property),
+        OptionKind::Octets if !is_buffer_source(field) => {
+            perry_runtime::validators::throw_invalid_arg_type(&property, BUFFER_SOURCE, field)
+        }
+        OptionKind::Octets => {}
+        OptionKind::Size => {
+            perry_runtime::validators::validate_uint32(field, &property);
+        }
+    }
 }
 
 const MAC_KEY: &str = "an instance of ArrayBuffer, Buffer, TypedArray, DataView, or KeyObject";
@@ -206,11 +230,38 @@ unsafe fn throw_invalid_mac_key(key: f64) -> ! {
     }
 }
 
-fn throw_mac_option(option: &str, reason: &str) -> ! {
-    perry_runtime::fs::validate::throw_type_error_with_code(
-        &format!("The property 'options.{option}' {reason}"),
-        "ERR_INVALID_ARG_VALUE",
-    )
+/// Why no context was made. Returned, so that no key bytes are live when it is
+/// thrown.
+enum MacError {
+    /// No provider has a MAC of this name.
+    Unknown(String),
+    /// The rejected option and the reason.
+    #[cfg(not(target_os = "wasi"))]
+    Option(&'static str, String),
+    /// OpenSSL's queued error.
+    #[cfg(not(target_os = "wasi"))]
+    Init,
+}
+
+impl MacError {
+    fn throw(self) -> ! {
+        use perry_runtime::fs::validate::throw_type_error_with_code;
+        match self {
+            Self::Unknown(name) => throw_type_error_with_code(
+                &format!("Invalid MAC: {name}"),
+                "ERR_CRYPTO_INVALID_MAC",
+            ),
+            #[cfg(not(target_os = "wasi"))]
+            Self::Option(option, reason) => throw_type_error_with_code(
+                &format!("The property 'options.{option}' {reason}"),
+                "ERR_INVALID_ARG_VALUE",
+            ),
+            #[cfg(not(target_os = "wasi"))]
+            Self::Init => {
+                throw_openssl_error(("ERR_CRYPTO_OPERATION_FAILED", "Failed to initialize MAC"))
+            }
+        }
+    }
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -370,17 +421,18 @@ mod openssl_backend {
         /// `createMac(algorithm, key, options)`: validate as node does, fetch
         /// the implementation and initialize it with the key and options.
         pub(in crate::crypto) unsafe fn create(algorithm: f64, key: f64, options: f64) -> Self {
-            let (name, key, given) = validated_arguments(algorithm, key, options);
-            let c_name = std::ffi::CString::new(name.as_str()).unwrap_or_default();
-            let mac = ffi::EVP_MAC_fetch(std::ptr::null_mut(), c_name.as_ptr(), std::ptr::null());
+            Self::open(validated_arguments(algorithm, key, options))
+                .unwrap_or_else(|error| error.throw())
+        }
+
+        unsafe fn open(inputs: MacInputs) -> Result<Self, MacError> {
+            let name = std::ffi::CString::new(inputs.name.as_str()).unwrap_or_default();
+            let mac = ffi::EVP_MAC_fetch(std::ptr::null_mut(), name.as_ptr(), std::ptr::null());
             if mac.is_null() {
                 ffi::ERR_clear_error();
-                perry_runtime::fs::validate::throw_type_error_with_code(
-                    &format!("Invalid MAC: {name}"),
-                    "ERR_CRYPTO_INVALID_MAC",
-                );
+                return Err(MacError::Unknown(inputs.name));
             }
-            let context = Self::configure(mac, &name, &key, given);
+            let context = Self::configure(mac, &inputs.name, &inputs.key, inputs.given);
             ffi::EVP_MAC_free(mac);
             context
         }
@@ -390,12 +442,12 @@ mod openssl_backend {
             name: &str,
             key: &[u8],
             mut given: Vec<(&'static MacOption, OptionValue)>,
-        ) -> Self {
+        ) -> Result<Self, MacError> {
             let settable = ffi::EVP_MAC_settable_ctx_params(mac);
             for (option, _) in &given {
                 if ffi::OSSL_PARAM_locate_const(settable, option.param.as_ptr().cast()).is_null() {
-                    ffi::EVP_MAC_free(mac);
-                    throw_mac_option(option.node, &format!("is not supported by MAC {name}"));
+                    let reason = format!("is not supported by MAC {name}");
+                    return Err(MacError::Option(option.node, reason));
                 }
             }
             let has = |node: &str| given.iter().any(|(option, _)| option.node == node);
@@ -408,15 +460,14 @@ mod openssl_backend {
                 None
             };
             if let Some(option) = required {
-                ffi::EVP_MAC_free(mac);
-                throw_mac_option(option, &format!("is required for {name}"));
+                return Err(MacError::Option(option, format!("is required for {name}")));
             }
             let empty_iv = given.iter().any(|(option, value)| {
                 option.node == "iv" && matches!(value, OptionValue::Bytes(b) if b.is_empty())
             });
             if is_a(b"GMAC\0") && (!has("iv") || empty_iv) {
-                ffi::EVP_MAC_free(mac);
-                throw_mac_option("iv", &format!("must be non-empty for {name}"));
+                let reason = format!("must be non-empty for {name}");
+                return Err(MacError::Option("iv", reason));
             }
             let output_length = given.iter().find_map(|(option, value)| match value {
                 OptionValue::Size(size) if option.kind == OptionKind::Size => Some(*size),
@@ -444,19 +495,16 @@ mod openssl_backend {
             if context.0.is_null()
                 || ffi::EVP_MAC_init(context.0, key.as_ptr(), key.len(), params.as_ptr()) != 1
             {
-                ffi::EVP_MAC_free(mac);
-                drop(context);
-                throw_openssl_error(("ERR_CRYPTO_OPERATION_FAILED", "Failed to initialize MAC"));
+                return Err(MacError::Init);
             }
             let size = ffi::EVP_MAC_CTX_get_mac_size(context.0);
             if output_length.is_some_and(|wanted| wanted != size)
                 || (output_length.is_none() && size == 0)
             {
-                ffi::EVP_MAC_free(mac);
-                drop(context);
-                throw_mac_option("outputLength", &format!("was not honored by MAC {name}"));
+                let reason = format!("was not honored by MAC {name}");
+                return Err(MacError::Option("outputLength", reason));
             }
-            context
+            Ok(context)
         }
 
         /// False when the provider rejected the data; its error stays queued
@@ -470,7 +518,7 @@ mod openssl_backend {
             let mut out = vec![0u8; size];
             let mut written = 0usize;
             if unsafe { ffi::EVP_MAC_final(self.0, out.as_mut_ptr(), &mut written, size) } != 1 {
-                drop(self);
+                drop((self, out));
                 throw_openssl_error(("ERR_CRYPTO_OPERATION_FAILED", "MAC finalization failed"));
             }
             out.truncate(written);
@@ -515,11 +563,9 @@ pub(super) struct MacContext;
 #[cfg(target_os = "wasi")]
 impl MacContext {
     pub(super) unsafe fn create(algorithm: f64, key: f64, options: f64) -> Self {
-        let (name, _, _) = validated_arguments(algorithm, key, options);
-        perry_runtime::fs::validate::throw_type_error_with_code(
-            &format!("Invalid MAC: {name}"),
-            "ERR_CRYPTO_INVALID_MAC",
-        )
+        let MacInputs { name, key, given } = validated_arguments(algorithm, key, options);
+        drop((key, given));
+        MacError::Unknown(name).throw()
     }
 
     pub(super) fn update(&mut self, _bytes: &[u8]) -> bool {
@@ -558,14 +604,6 @@ mod zeroize_tests {
     /// #15740: the MAC key bytes clear on drop.
     #[test]
     fn mac_key_bytes_are_cleared_on_drop() {
-        let _: unsafe fn(
-            f64,
-            f64,
-            f64,
-        ) -> (
-            String,
-            Zeroizing<Vec<u8>>,
-            Vec<(&'static MacOption, OptionValue)>,
-        ) = validated_arguments;
+        let _: fn(&MacInputs) -> &Zeroizing<Vec<u8>> = |inputs| &inputs.key;
     }
 }

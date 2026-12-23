@@ -161,6 +161,60 @@ fn every_listed_cipher_name_is_accepted() {
     }
 }
 
+/// `args` are the cipher and 1 MiB of data, here and below.
+unsafe fn update_as_nope([cipher, data]: [f64; 2]) {
+    let nope = crate::crypto::x509::string_value(b"nope");
+    dispatch_cipher(cipher, "update", &[data, nanbox_undefined(), nope]);
+}
+
+/// A decipher without a tag holds the data until `final()`, which decrypts it.
+unsafe fn final_as_nope([_, data]: [f64; 2]) {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let data = scope.root_nanbox_f64(data);
+    let decipher = feed_value(
+        "chacha20-poly1305",
+        &[1; 32],
+        &[2; 12],
+        data.get_nanbox_f64(),
+    );
+    let decipher = scope.root_nanbox_f64(decipher);
+    let nope = crate::crypto::x509::string_value(b"nope");
+    dispatch_cipher(decipher.get_nanbox_f64(), "final", &[nope]);
+}
+
+unsafe fn set_aad([cipher, data]: [f64; 2]) {
+    let this = JsThis::from_f64(cipher);
+    cipher_set_aad_thunk(std::ptr::null(), this, data, nanbox_undefined());
+}
+
+/// See `secret_copy_tests`: neither the input nor the decrypted output outlives
+/// a call that throws.
+#[test]
+fn a_refused_cipher_call_leaves_no_data() {
+    use crate::crypto::secret_copy_tests::{assert_no_copy_left, bytes, SECRET_LEN};
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let text = [b'x'; SECRET_LEN];
+    // A block mode keeps no more than a block of its input.
+    let cipher = decipher("aes-128-ecb", &[1; 16], &[]).expect("a valid decipher");
+    let cipher = scope.root_nanbox_f64(cipher);
+    let data = scope.root_nanbox_f64(bytes(&text));
+    let args = || [cipher.get_nanbox_f64(), data.get_nanbox_f64()];
+    let unknown = Some("ERR_UNKNOWN_ENCODING");
+    assert_no_copy_left(unknown, args(), update_as_nope);
+    assert_no_copy_left(unknown, args(), final_as_nope);
+    cipher.set_nanbox_f64(feed("aes-128-gcm", &[1; 16], &[2; 12], b"x", true));
+    data.set_nanbox_f64(unsafe { crate::crypto::x509::string_value(&text) });
+    assert_no_copy_left(Some("ERR_CRYPTO_INVALID_STATE"), args(), set_aad);
+}
+
+fn feed_value(alg: &str, key: &[u8], iv: &[u8], data: f64) -> f64 {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let data = scope.root_nanbox_f64(data);
+    let handle = scope.root_nanbox_f64(decipher(alg, key, iv).expect("a valid decipher"));
+    step(handle.get_nanbox_f64(), "update", &[data.get_nanbox_f64()]).unwrap();
+    handle.get_nanbox_f64()
+}
+
 fn feed_err(alg: &str, key: &[u8], iv: &[u8], input: &[u8]) -> (f64, f64) {
     let handle = decipher(alg, key, iv).expect("a valid decipher");
     let data = perry_runtime::value::js_nanbox_pointer(buffer(input));

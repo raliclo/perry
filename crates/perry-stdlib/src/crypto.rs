@@ -53,6 +53,8 @@ pub use self::{
 #[cfg(test)]
 mod bytes_contract_tests;
 #[cfg(test)]
+mod secret_copy_tests;
+#[cfg(test)]
 mod zeroize_tests;
 
 /// A crypto value whose methods or properties the runtime dispatches through

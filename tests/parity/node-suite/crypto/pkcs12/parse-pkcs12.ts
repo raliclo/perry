@@ -72,3 +72,36 @@ report("not PKCS#12", () => crypto.parsePKCS12(Buffer.from("hello")));
 report("bundle type", () => crypto.parsePKCS12("abc" as any));
 report("options type", () => crypto.parsePKCS12(certsOnly, 1 as any));
 report("passphrase type", () => crypto.parsePKCS12(certsOnly, { passphrase: 1 as any }));
+
+// The order of the checks, and what the error shows of a passphrase.
+report("bundle before options", () => crypto.parsePKCS12("abc" as any, 1 as any));
+report("bundle before passphrase", () => crypto.parsePKCS12("abc" as any, { passphrase: 1 as any }));
+report("passphrase before structure", () =>
+  crypto.parsePKCS12(Buffer.from("hello"), { passphrase: 1 as any }));
+for (const passphrase of [null, true]) {
+  report(`passphrase ${passphrase}`, () => crypto.parsePKCS12(certsOnly, { passphrase } as any));
+}
+report("lone surrogate passphrase", () => crypto.parsePKCS12(bundle, { passphrase: "\ud800" }));
+for (const length of [100, 300]) {
+  try {
+    crypto.parsePKCS12(bundle, { passphrase: "\0".padEnd(length, "x") });
+  } catch (e: any) {
+    console.log("long passphrase NUL throw", e.code, e.message.length, e.message.slice(-6));
+  }
+}
+report("passphrase getter throws", () =>
+  crypto.parsePKCS12(bundle, {
+    get passphrase(): string {
+      throw new RangeError("from the getter");
+    },
+  }));
+
+// The bundle is read after the passphrase getter ran.
+const filled = Buffer.alloc(bundle.length);
+report("changed bundle", () =>
+  crypto.parsePKCS12(filled, {
+    get passphrase() {
+      bundle.copy(filled);
+      return "secret";
+    },
+  }).privateKey?.type);

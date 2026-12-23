@@ -2,49 +2,84 @@
 //! key handed to the `KeyObject` representation `createPrivateKey` makes and
 //! its certificates to `X509Certificate`.
 
-use super::mac::{buffer_source_bytes, inspected};
+use super::mac::{buffer_source_bytes, inspected, is_buffer_source};
 use super::*;
 
 const BUNDLE: &str = "an instance of ArrayBuffer, TypedArray, DataView, or Buffer";
 const PASSPHRASE: &str =
     "of type string or an instance of ArrayBuffer, Buffer, TypedArray, or DataView";
 
-/// node's argument validation: the bundle bytes and the passphrase (`''`
-/// when omitted).
-unsafe fn validated_arguments(bundle: f64, options: f64) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
-    let Some(der) = buffer_source_bytes(bundle) else {
-        perry_runtime::validators::throw_invalid_arg_type("bundle", BUNDLE, bundle);
-    };
-    if JSValue::from_bits(options.to_bits()).is_undefined() {
-        return (der, Zeroizing::default());
+/// The passphrase `value` holds: a string's UTF-8 or the bytes of a view.
+/// `None` for any other value, a KeyObject held as text among them.
+unsafe fn passphrase_bytes(value: f64) -> Option<Zeroizing<Vec<u8>>> {
+    if perry_runtime::string::asymmetric_key_meta(value).is_some() {
+        return None;
     }
-    perry_runtime::validators::validate_object(options, "options");
-    let passphrase = match object_field_value(options.to_bits(), b"passphrase") {
-        value if value.is_undefined() => Zeroizing::default(),
-        value => {
+    bytes_from_value_bits(value.to_bits()).map(Zeroizing::new)
+}
+
+/// node's argument validation: the bundle bytes and the passphrase (`''`
+/// when omitted). A throw skips destructors and the passphrase getter can
+/// change the bundle, so both are copied once everything is checked.
+unsafe fn validated_arguments(bundle: f64, options: f64) -> (Vec<u8>, Zeroizing<Vec<u8>>) {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let bundle = scope.root_nanbox_f64(bundle);
+    if !is_buffer_source(bundle.get_nanbox_f64()) {
+        perry_runtime::validators::throw_invalid_arg_type(
+            "bundle",
+            BUNDLE,
+            bundle.get_nanbox_f64(),
+        );
+    }
+    let mut passphrase = Zeroizing::default();
+    if !JSValue::from_bits(options.to_bits()).is_undefined() {
+        perry_runtime::validators::validate_object(options, "options");
+        let value = object_field_value(options.to_bits(), b"passphrase");
+        if !value.is_undefined() {
             let value = f64::from_bits(value.bits());
-            let bytes = Zeroizing::new(match string_from_jsvalue(value.to_bits()) {
-                Some(text) => text.into_bytes(),
-                None => buffer_source_bytes(value).unwrap_or_else(|| {
-                    perry_runtime::validators::throw_invalid_arg_type(
-                        "options.passphrase",
-                        PASSPHRASE,
-                        value,
-                    )
-                }),
-            });
             // OpenSSL reads the passphrase as a C string.
-            if bytes.contains(&0) {
-                perry_runtime::validators::throw_invalid_arg_value(
+            match passphrase_bytes(value).map(|bytes| bytes.contains(&0)) {
+                None => perry_runtime::validators::throw_invalid_arg_type(
                     "options.passphrase",
-                    "must not contain null bytes",
-                    &inspected(value),
-                );
+                    PASSPHRASE,
+                    value,
+                ),
+                Some(true) => perry_runtime::exception::throw_core(passphrase_nul_error(value)),
+                Some(false) => passphrase = passphrase_bytes(value).unwrap_or_default(),
             }
-            bytes
         }
-    };
+    }
+    let der = buffer_source_bytes(bundle.get_nanbox_f64()).unwrap_or_default();
     (der, passphrase)
+}
+
+/// The message names the value, so it holds the passphrase up to node's limit.
+/// The error is returned for the native copies to clear before it is thrown.
+unsafe fn passphrase_nul_error(value: f64) -> perry_runtime::error::CoreError {
+    let received = Zeroizing::new(inspected(value));
+    let shown = shown_in_message(&received);
+    let ellipsis = if shown.len() < received.len() {
+        "..."
+    } else {
+        ""
+    };
+    let message = Zeroizing::new(format!(
+        "The property 'options.passphrase' must not contain null bytes. Received {shown}{ellipsis}"
+    ));
+    let text = js_string_from_bytes(message.as_ptr(), message.len() as u32);
+    perry_runtime::node_submodules::register_error_code_pub(text, "ERR_INVALID_ARG_VALUE");
+    perry_runtime::error::CoreError::type_error(text)
+}
+
+/// The part of an inspected value that node's `ERR_INVALID_ARG_VALUE` shows:
+/// its first 128 UTF-16 units.
+fn shown_in_message(received: &str) -> &str {
+    let mut units = 0;
+    let end = received.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > 128
+    });
+    end.map_or(received, |(end, _)| &received[..end])
 }
 
 /// The parts of a bundle as the encodings Perry's key and certificate values
@@ -56,12 +91,37 @@ struct Parts {
     additional_der: Vec<Vec<u8>>,
 }
 
+/// Why a bundle was refused. Returned, so that neither the bundle nor the
+/// passphrase is live when it is thrown.
+enum ParseError {
+    /// The message and code.
+    Refused(&'static str, &'static str),
+    /// OpenSSL's queued error.
+    #[cfg(not(target_os = "wasi"))]
+    OpenSsl,
+}
+
+impl ParseError {
+    fn throw(self) -> ! {
+        match self {
+            Self::Refused(message, code) => {
+                perry_runtime::fs::validate::throw_error_with_code(message, code)
+            }
+            #[cfg(not(target_os = "wasi"))]
+            Self::OpenSsl => super::mac::throw_openssl_error((
+                "ERR_CRYPTO_OPERATION_FAILED",
+                "Failed to parse PKCS#12 structure",
+            )),
+        }
+    }
+}
+
 #[cfg(target_os = "wasi")]
-unsafe fn parse(_der: &[u8], _passphrase: &[u8]) -> Parts {
-    perry_runtime::fs::validate::throw_error_with_code(
+unsafe fn parse(_der: &[u8], _passphrase: &[u8]) -> Result<Parts, ParseError> {
+    Err(ParseError::Refused(
         "PKCS#12 parsing is not available on this platform",
         "ERR_CRYPTO_OPERATION_FAILED",
-    )
+    ))
 }
 
 #[cfg(not(target_os = "wasi"))]
@@ -69,7 +129,7 @@ use openssl_backend::parse;
 
 #[cfg(not(target_os = "wasi"))]
 mod openssl_backend {
-    use super::Parts;
+    use super::{ParseError, Parts};
     use crate::crypto::util::Zeroizing;
 
     unsafe extern "C" {
@@ -142,15 +202,15 @@ mod openssl_backend {
         pem
     }
 
-    pub(super) unsafe fn parse(der: &[u8], passphrase: &[u8]) -> Parts {
+    pub(super) unsafe fn parse(der: &[u8], passphrase: &[u8]) -> Result<Parts, ParseError> {
         let mut input = der.as_ptr();
         let p12 = ffi::d2i_PKCS12(std::ptr::null_mut(), &mut input, der.len() as c_long);
         if p12.is_null() {
             ffi::ERR_clear_error();
-            perry_runtime::fs::validate::throw_error_with_code(
+            return Err(ParseError::Refused(
                 "Input is not a valid PKCS#12 structure",
                 "ERR_CRYPTO_OPERATION_FAILED",
-            );
+            ));
         }
         // Sized for the terminator up front: a growing push would leave the
         // first allocation behind uncleared.
@@ -166,15 +226,12 @@ mod openssl_backend {
             let reason = ffi::ERR_reason_error_string(ERR_peek_error());
             if !reason.is_null() && std::ffi::CStr::from_ptr(reason).to_bytes() == b"unsupported" {
                 ffi::ERR_clear_error();
-                perry_runtime::fs::validate::throw_error_with_code(
+                return Err(ParseError::Refused(
                     "PKCS#12 bundle uses an unsupported algorithm; it may require the OpenSSL legacy provider",
                     "ERR_CRYPTO_UNSUPPORTED_OPERATION",
-                );
+                ));
             }
-            super::super::mac::throw_openssl_error((
-                "ERR_CRYPTO_OPERATION_FAILED",
-                "Failed to parse PKCS#12 structure",
-            ));
+            return Err(ParseError::OpenSsl);
         }
         // Every part present in the bundle must convert: a key or certificate
         // that cannot be exported fails the call instead of reading as absent.
@@ -199,16 +256,16 @@ mod openssl_backend {
             && additional_der.iter().all(Option::is_some);
         if !complete {
             ffi::ERR_clear_error();
-            perry_runtime::fs::validate::throw_error_with_code(
+            return Err(ParseError::Refused(
                 "Failed to export the contents of the PKCS#12 structure",
                 "ERR_CRYPTO_OPERATION_FAILED",
-            );
+            ));
         }
-        Parts {
+        Ok(Parts {
             private_key: private_key.flatten(),
             certificate_der: certificate.flatten(),
             additional_der: additional_der.into_iter().flatten().collect(),
-        }
+        })
     }
 
     unsafe extern "C" fn free_certificate(cert: *mut c_void) {
@@ -236,13 +293,17 @@ unsafe fn certificate_value(der: &[u8]) -> f64 {
 /// `{ privateKey, certificate, additionalCertificates }`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_crypto_parse_pkcs12(bundle: f64, options: f64) -> f64 {
-    let (der, passphrase) = validated_arguments(bundle, options);
-    let parts = parse(&der, &passphrase);
+    let parts = {
+        let (der, passphrase) = validated_arguments(bundle, options);
+        parse(&der, &passphrase)
+    };
+    let parts = parts.unwrap_or_else(|error| error.throw());
     let null = f64::from_bits(JSValue::null().bits());
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let result = scope.root_raw_mut_ptr(perry_runtime::object::js_object_alloc(0, 3));
-    let private_key = scope.root_nanbox_f64(match &parts.private_key {
-        Some(pem) => private_key_value(pem),
+    // Moved out, so that no key text is live when a certificate is refused.
+    let private_key = scope.root_nanbox_f64(match parts.private_key {
+        Some(pem) => private_key_value(&pem),
         None => null,
     });
     set_object_value_field(
