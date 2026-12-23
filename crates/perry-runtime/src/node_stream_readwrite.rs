@@ -788,7 +788,7 @@ pub(super) fn schedule_readable_end(stream: f64) {
     set_hidden_value(stream, hidden_end_scheduled_key(), f64::from_bits(TAG_TRUE));
     let closure = js_closure_alloc(crate::fn_info!(ns_readable_end_microtask, 0), 1);
     js_closure_set_capture_ptr(closure, 0, stream.to_bits() as i64);
-    crate::builtins::js_queue_microtask(closure as i64);
+    crate::builtins::js_queue_next_tick(closure as i64);
 }
 
 pub(super) fn emit_readable_end_once(stream: f64) {

@@ -218,7 +218,7 @@ pub(super) fn add_finished_signal_abort_listener(stream: f64, signal: f64, callb
         &[&stream, &callback, &not_called, &signal],
     );
     if signal_is_aborted(signal.get_nanbox_f64()) {
-        crate::builtins::js_queue_microtask(raw_ptr_from_value(listener.get_nanbox_f64()) as i64);
+        crate::builtins::js_queue_next_tick(raw_ptr_from_value(listener.get_nanbox_f64()) as i64);
         return;
     }
     let abort = literal_string_value(b"abort");

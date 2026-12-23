@@ -61,17 +61,8 @@ pub(in crate::node_stream) fn schedule_writable_finish(stream: f64, callback: Op
         cb().unwrap_or_else(|| f64::from_bits(TAG_UNDEFINED))
             .to_bits() as i64,
     );
-    if has_truthy_hidden(st.get_nanbox_f64(), hidden_writable_final_invoked_key())
-        && crate::node_stream::native_hooks::hooks_of(st.get_nanbox_f64())
-            .is_some_and(|h| h.timing == crate::node_stream::native_hooks::StepTiming::DEFERRED)
-    {
-        // A deferred binding whose _final has completed queues writable
-        // finish before Promise continuations from that task. The default
-        // Transform final queues readable end first through the normal queue.
-        crate::builtins::js_queue_next_tick(closure as i64);
-    } else {
-        crate::builtins::js_queue_microtask(closure as i64);
-    }
+    // node: `process.nextTick` in `finishMaybe`.
+    crate::builtins::js_queue_next_tick(closure as i64);
 }
 
 pub(in crate::node_stream) fn schedule_writable_finish_then_transform_end(

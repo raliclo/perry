@@ -437,7 +437,7 @@ pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err:
         let closure = js_closure_alloc(crate::fn_info!(ns_after_write_tick, 0), 2);
         js_closure_set_capture_f64(closure, 0, s.get_nanbox_f64());
         js_closure_set_capture_f64(closure, 1, callback.get_nanbox_f64());
-        crate::builtins::js_queue_microtask(closure as i64);
+        crate::builtins::js_queue_next_tick(closure as i64);
     } else {
         after_write(s.get_nanbox_f64(), callback.get_nanbox_f64());
     }
@@ -719,7 +719,7 @@ fn transform_write_done(stream: f64, len: f64, callback: f64, length_before: f64
         js_closure_set_capture_f64(held, 0, st);
         js_closure_set_capture_f64(held, 1, len);
         js_closure_set_capture_f64(held, 2, callback.get_nanbox_f64());
-        crate::builtins::js_queue_microtask(held as i64);
+        crate::builtins::js_queue_next_tick(held as i64);
     } else if stream_hidden_ended(st) || length_before == rlen || rlen < hwm {
         complete_writable_write(
             st,
