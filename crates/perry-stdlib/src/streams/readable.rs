@@ -358,18 +358,18 @@ pub(super) unsafe fn js_readable_stream_cancel_inner(
         return promise;
     }
     native::cancel_native(id);
-    let tee_cancellation = tee::tee_cancel_branch(id, promise);
-    // The writable abort and the source's cancel() run JS: what this frame
-    // uses after them is rooted and read back.
+    // The tee source's cancel(), the writable abort and the source's cancel()
+    // run JS: what this frame uses after them is rooted and read back.
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let held = state::Held::new(&scope, id);
     let promise_root = scope.root_raw_mut_ptr(promise);
     let reason_root = scope.root_nanbox_f64(reason);
+    let tee_cancellation = tee::tee_cancel_branch(id, promise, reason);
     let mut abort_action = None;
-    if let Some(writable_id) = transform_writable_for_readable(id) {
+    if let Some(writable_id) = transform_writable_for_readable(held.id()) {
         abort_action = Some(scope.root_raw_mut_ptr(js_writable_stream_abort_inner(
             stream_value(writable_id),
-            reason,
+            reason_root.get_nanbox_f64(),
             true,
         )));
     }

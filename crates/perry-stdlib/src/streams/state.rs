@@ -557,6 +557,14 @@ impl ReadableStreamData {
         )
     }
 
+    /// Tee branch: the reason its cancel() was given.
+    pub(super) fn tee_cancel_reason(&self) -> f64 {
+        self.slot(rs_slot::TEE_CANCEL_REASON)
+    }
+    pub(super) fn set_tee_cancel_reason(&self, reason: f64) {
+        self.set_slot(rs_slot::TEE_CANCEL_REASON, reason)
+    }
+
     // ── transform bookkeeping (readable side of a TransformStream) ──
     /// Park a write promise on backpressure.
     pub(super) fn park_write(&mut self, promise: *mut Promise) {

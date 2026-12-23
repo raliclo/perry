@@ -7,7 +7,7 @@
 //! fans out to BOTH branches (see the hooks in `controller_enqueue` /
 //! `controller_close` / `controller_error`).
 
-use super::state::{alloc_rs, rs_rec, with_rs, RsRef};
+use super::state::{self, alloc_rs, rs_rec, with_rs, RsRef};
 use super::{
     build_iter_result, byob, close_pending, error_pending, js_promise_resolve,
     readable_clear_algorithms, stream_id, stream_value, throw_type_error, ReadableState,
@@ -103,7 +103,7 @@ pub(super) unsafe fn tee_close_branches(source: usize) {
             close_pending(branch);
         }
     }
-    settle_cancellations(a, b);
+    settle_cancellations(a, b, &[]);
     tee_unlink(source, a, b);
 }
 
@@ -138,7 +138,7 @@ pub(super) unsafe fn tee_error_branches(source: usize, reason_bits: u64) {
         }
         error_pending(branch, reason.get_nanbox_u64());
     }
-    settle_cancellations(a, b);
+    settle_cancellations(a, b, &[]);
     tee_unlink(source, a, b);
 }
 
@@ -550,42 +550,68 @@ pub unsafe extern "C" fn js_readable_stream_tee(stream_handle: f64) -> f64 {
     f64::from_bits(JSValue::object_ptr(arr as *mut u8).bits())
 }
 
-/// A cancelled branch leaves its sibling live. Only cancelling both branches
-/// cancels the underlying source and its native exchange.
-pub(super) unsafe fn tee_cancel_branch(branch: usize, promise: *mut super::Promise) -> bool {
+/// A cancelled branch leaves its sibling live. Cancelling both cancels the
+/// source with both reasons, and each branch's promise settles as that does.
+pub(super) unsafe fn tee_cancel_branch(
+    branch: usize,
+    promise: *mut super::Promise,
+    reason: f64,
+) -> bool {
     let Some(source) = tee_source_of(branch) else {
         return false;
     };
     let Some((a, b)) = tee_branches_of(source) else {
         return false;
     };
-    with_rs(RsRef(branch), |s| s.set_tee_cancel_promise(Some(promise)));
+    with_rs(RsRef(branch), |s| {
+        s.set_tee_cancel_promise(Some(promise));
+        s.set_tee_cancel_reason(reason);
+    });
     let both = [a, b]
         .iter()
         .all(|&id| with_rs(RsRef(id), |s| s.canceled).unwrap_or(true));
     if both {
-        {
-            if let Some(s) = rs_rec(RsRef(source)).as_deref_mut() {
-                s.canceled = true;
-                s.state = ReadableState::Closed;
-                s.clear_chunks();
-            }
+        // The source's cancel() runs JS, which can move all three streams.
+        let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let held = state::Held::new(&scope, source);
+        let reasons = [a, b].map(|id| {
+            with_rs(RsRef(id), |s| s.tee_cancel_reason().to_bits()).unwrap_or(super::TAG_UNDEFINED)
+        });
+        let reasons = perry_runtime::array::js_array_from_jsvalue(reasons.as_ptr(), 2);
+        let reasons = f64::from_bits(JSValue::pointer(reasons.cast()).bits());
+        let cancelled =
+            super::js_readable_stream_cancel_inner(super::stream_value(held.id()), reasons, true);
+        let cancelled = scope.root_raw_mut_ptr(cancelled);
+        if let Some((a, b)) = tee_branches_of(held.id()) {
+            settle_cancellations(a, b, &[cancelled.get_raw_mut_ptr()]);
         }
-        super::native::cancel_native(source);
-        tee_close_branches(source);
+        tee_close_branches(held.id());
     }
     true
 }
 
-unsafe fn settle_cancellations(a: usize, b: usize) {
-    for id in [a, b] {
-        let promise = rs_rec(RsRef(id)).as_deref_mut().and_then(|s| {
+/// Settle the promises of the branches' cancel() calls as `cancelled` settles,
+/// or at once when the source ended by itself.
+unsafe fn settle_cancellations(a: usize, b: usize, cancelled: &[*mut super::Promise]) {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let cancelled = cancelled
+        .first()
+        .map(|&promise| scope.root_raw_mut_ptr(promise));
+    for branch in [a, b].map(|id| state::Held::new(&scope, id)) {
+        let promise = rs_rec(RsRef(branch.id())).as_deref_mut().and_then(|s| {
             let promise = s.tee_cancel_promise();
             s.set_tee_cancel_promise(None);
+            s.set_tee_cancel_reason(f64::from_bits(super::TAG_UNDEFINED));
             promise
         });
-        if let Some(promise) = promise {
-            js_promise_resolve(promise, f64::from_bits(super::TAG_UNDEFINED));
+        match (promise, &cancelled) {
+            (Some(promise), Some(cancelled)) => {
+                super::settle_stream_action_promise(promise, &[cancelled.get_raw_mut_ptr()])
+            }
+            (Some(promise), None) => {
+                js_promise_resolve(promise, f64::from_bits(super::TAG_UNDEFINED))
+            }
+            (None, _) => {}
         }
     }
 }
