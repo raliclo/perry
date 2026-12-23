@@ -1,5 +1,5 @@
 import { PassThrough, Writable, Transform, Duplex } from "node:stream";
-import { createHash } from "node:crypto";
+import { createHash, createSecretKey } from "node:crypto";
 // A write after end() returns first, then calls its callback, then emits
 // 'error' and closes; `finish` is cancelled unless a `_final` completed.
 const noop = (_c: any, _e: any, cb: any) => cb();
@@ -48,10 +48,13 @@ async function main(): Promise<void> {
   // The chunk is checked before the state of the stream.
   const ended = new PassThrough();
   ended.end();
-  try {
-    ended.write(null);
-  } catch (e: any) {
-    console.log("null", e.code);
+  const key: any = createSecretKey(Buffer.from("0123456789abcdef"));
+  for (const [name, chunk] of [["null", null], ["number", 5], ["key", key]] as const) {
+    try {
+      ended.write(chunk);
+    } catch (e: any) {
+      console.log(name, e.code);
+    }
   }
   // destroy() after end() cancels `finish` the same way, with one `close`.
   const gone = new Writable({ write: noop });
