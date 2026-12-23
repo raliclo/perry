@@ -1,0 +1,1 @@
+`readable.resume()` starts the flow on the next tick. A `data` listener added right after it lost what was already buffered, for any Readable and for an http request. A `for await` that starts after the stream was destroyed rejects instead of ending normally, so an aborted upload is not taken for a complete one.

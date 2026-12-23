@@ -649,11 +649,29 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     }
     // A `net.Socket` (child pipes included) keeps its EOF in its own payload
     // state, which only its public `readableEnded` getter exposes.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iterator = scope.root_nanbox_f64(iterator);
+    let stream = scope.root_nanbox_f64(stream);
+    let ended = crate::runtime_state_key!(b"readableEnded").read_value(stream.get_nanbox_f64());
+    let ended = scope.root_nanbox_f64(ended);
+    if ended.get_nanbox_u64() == TAG_FALSE
+        && !has_truthy_hidden(stream.get_nanbox_f64(), hidden_end_emitted_key())
+        && stream_destroyed(stream.get_nanbox_f64())
+    {
+        // Destroyed before its end: its error, or node's premature close.
+        let errored = crate::runtime_state_key!(b"errored").read_value(stream.get_nanbox_f64());
+        let reason = if JSValue::from_bits(errored.to_bits()).is_pointer() {
+            errored
+        } else {
+            pipeline_premature_close_error()
+        };
+        iterator_set_error(iterator.get_nanbox_f64(), reason);
+        return;
+    }
+    let (iterator, stream) = (iterator.get_nanbox_f64(), stream.get_nanbox_f64());
     if has_truthy_hidden(stream, hidden_end_emitted_key())
         || stream_destroyed(stream)
-        || crate::value::js_is_truthy(
-            crate::runtime_state_key!(b"readableEnded").read_value(stream),
-        ) != 0
+        || crate::value::js_is_truthy(ended.get_nanbox_f64()) != 0
     {
         iterator_set_stream_ended(iterator);
         return;

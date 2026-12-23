@@ -542,6 +542,20 @@ pub(super) fn resume_readable_stream(stream: f64) -> f64 {
     stream
 }
 
+/// The program's `resume()`: the stream flows from the next tick on, so a
+/// `'data'` listener added right after the call still sees what is buffered.
+pub(super) fn resume_readable_stream_later(stream: f64) -> f64 {
+    if get_hidden_value(stream, hidden_readable_flag_key()).is_some() {
+        set_readable_flowing(stream, f64::from_bits(TAG_TRUE));
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let stream = scope.root_nanbox_f64(stream);
+        schedule_readable_from_drain(stream.get_nanbox_f64());
+        schedule_readable_resume(stream.get_nanbox_f64());
+        return stream.get_nanbox_f64();
+    }
+    stream
+}
+
 pub(super) fn resume_readable_stream_from_pipe(stream: f64) -> f64 {
     if get_hidden_value(stream, hidden_readable_flag_key()).is_some() && !stream_destroyed(stream) {
         let was_paused = readable_is_paused(stream);

@@ -386,6 +386,14 @@ extern "C" fn ns_readable_resume_tick(
         {
             invoke_read_once(stream.get_nanbox_f64());
         }
+        // The flow took the last chunk of an ended stream: `'end'` is due.
+        let stream = stream.get_nanbox_f64();
+        if stream_hidden_ended(stream)
+            && pending_readable_chunk_count(stream) == 0
+            && !readable_is_paused(stream)
+        {
+            schedule_readable_end(stream);
+        }
     }
     f64::from_bits(TAG_UNDEFINED)
 }
@@ -648,7 +656,7 @@ pub(crate) unsafe fn emitter_emit_call(
 }
 
 extern "C" fn ns_resume0(closure: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
-    resume_readable_stream(this_value(closure, this))
+    resume_readable_stream_later(this_value(closure, this))
 }
 
 extern "C" fn ns_pause0(closure: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
@@ -1803,7 +1811,7 @@ pub extern "C" fn js_node_stream_method_set_encoding(stream_handle: i64, encodin
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_node_stream_method_resume(stream_handle: i64) -> f64 {
-    resume_readable_stream(stream_value_from_handle(stream_handle))
+    resume_readable_stream_later(stream_value_from_handle(stream_handle))
 }
 
 #[unsafe(no_mangle)]
