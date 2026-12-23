@@ -218,7 +218,7 @@ fn reject_write_after_end(stream: f64, callback: f64) {
 /// A Duplex or Transform that ended while nobody reads it. Perry closes it at
 /// `end()`; in node its readable side has not ended, so it is not destroyed
 /// and an error still reaches `'error'`.
-fn ended_unread(stream: f64) -> bool {
+pub(super) fn ended_unread(stream: f64) -> bool {
     js_node_stream_has_readable_side(stream)
         && has_truthy_hidden(stream, hidden_finish_emitted_key())
         && readable_flowing_value(stream).to_bits() == TAG_NULL
@@ -302,7 +302,7 @@ pub(super) fn writable_destroyed_error(method: &str) -> f64 {
 }
 
 /// `process.nextTick(cb, err)` for a write that never started.
-fn queue_write_error_callback(callback: f64, err: f64) {
+pub(super) fn queue_write_error_callback(callback: f64, err: f64) {
     let info = crate::fn_info!(ns_write_error_tick, 0);
     crate::builtins::js_queue_next_tick(write_error_closure(info, callback, err));
 }

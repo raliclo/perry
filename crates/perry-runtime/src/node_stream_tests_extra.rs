@@ -1748,5 +1748,33 @@ fn a_listener_list_whose_push_moved_its_head_is_healed_in_the_event_map() {
     );
 }
 
+/// node's pipeline from an iterable into a finished stream never settles, so
+/// no parity case can cover it: the lost chunk is reported here.
+#[test]
+fn pipeline_chunks_into_a_finished_stream_are_an_error() {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(js_node_stream_writable_new(f64::from_bits(TAG_UNDEFINED)));
+    for slot in [hidden_finish_emitted_key(), Slot::Destroyed] {
+        set_hidden_value(stream.get_nanbox_f64(), slot, f64::from_bits(TAG_TRUE));
+    }
+    let chunk = scope.root_nanbox_f64(string_value("a"));
+    let chunks =
+        crate::array::js_array_push_f64(crate::array::js_array_alloc(1), chunk.get_nanbox_f64());
+    let err = write_pipeline_chunks_to_stream(
+        stream.get_nanbox_f64(),
+        box_pointer(chunks.cast::<u8>()),
+        true,
+    )
+    .expect_err("the chunk is lost");
+    let code = crate::node_submodules::error_own_string(
+        JSValue::from_bits(err.to_bits()).as_pointer::<crate::error::ErrorHeader>(),
+        "code",
+    );
+    assert_eq!(code.as_deref(), Some("ERR_STREAM_WRITE_AFTER_END"));
+
+    let none = box_pointer(crate::array::js_array_alloc(0).cast::<u8>());
+    assert!(write_pipeline_chunks_to_stream(stream.get_nanbox_f64(), none, true).is_ok());
+}
+
 #[path = "node_stream_event_emitter/listener_array_tests.rs"]
 mod listener_array_tests;
