@@ -17,6 +17,8 @@ const READABLE_ITERATOR_PENDING_KEY: &[u8] = b"__perryReadableIteratorPending";
 const READABLE_ITERATOR_ENDED_KEY: &[u8] = b"__perryReadableIteratorEnded";
 const READABLE_ITERATOR_ERROR_KEY: &[u8] = b"__perryReadableIteratorError";
 const READABLE_ITERATOR_ATTACHED_KEY: &[u8] = b"__perryReadableIteratorAttached";
+/// The iterated stream has its [`hold_error_listener`] listener.
+const READABLE_ITERATOR_HOLDS_ERROR_KEY: &[u8] = b"__perryReadableIteratorHoldsError";
 /// Marks a readable that is NOT a node:stream Readable — an `fs` read stream or a
 /// child's `stdout`/`stderr`. Those keep their own listener registry and stay
 /// paused until `resume()` is called on the object itself, so the iterator has to
@@ -784,6 +786,14 @@ extern "C" fn ns_readable_iterator_next(
             get_hidden_value(stream.get_nanbox_f64(), READABLE_SOURCE_ITERATOR_KEY)
         {
             let source_iterator = scope.root_nanbox_f64(source_iterator);
+            // This path attaches no listeners, and a source that fails
+            // destroys the stream with its error.
+            let held = crate::runtime_state_key!(READABLE_ITERATOR_HOLDS_ERROR_KEY);
+            if !has_truthy_hidden(iterator.get_nanbox_f64(), held) {
+                let on = f64::from_bits(TAG_TRUE);
+                set_hidden_value(iterator.get_nanbox_f64(), held, on);
+                hold_error_listener(stream.get_nanbox_f64());
+            }
             let next = match catch_pipeline_throw(|| unsafe {
                 crate::runtime_state_key!(b"next").call_value(
                     source_iterator.get_nanbox_f64(),
@@ -1170,6 +1180,15 @@ pub(crate) fn live_readable_iterator(stream: f64) -> Option<f64> {
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
+    hold_error_listener(stream.get_nanbox_f64());
+    Some(build_readable_async_iterator(stream.get_nanbox_f64(), true))
+}
+
+/// Give `stream` an `'error'` listener, as node's `eos()` does for a stream it
+/// iterates: the error rejects the iterator, so it is not an unhandled event.
+fn hold_error_listener(stream: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
     let info = crate::fn_info!(live_source_error, 1; with_declared(1));
     let listener = scope.root_raw_mut_ptr(js_closure_alloc(info, 0));
     let event = scope.root_nanbox_f64(string_value(b"error"));
@@ -1178,7 +1197,6 @@ pub(crate) fn live_readable_iterator(stream: f64) -> Option<f64> {
         event.get_nanbox_f64(),
         listener.with_mut_ptr(|closure: *mut ClosureHeader| box_pointer(closure as *const u8)),
     );
-    Some(build_readable_async_iterator(stream.get_nanbox_f64(), true))
 }
 
 extern "C" fn live_source_error(

@@ -63,6 +63,12 @@ await attempt("from a failing stream", () => {
   setTimeout(() => source.destroy(new Error("boom")), 6);
   return join(Readable.from(source));
 });
+await attempt("from a failing generator", () =>
+  join(Readable.from((async function* () {
+    yield "abc";
+    await wait(3);
+    throw new Error("boom");
+  })())));
 await attempt("from an ended stream", () => {
   const source = new PassThrough();
   source.end("abc");
@@ -134,5 +140,22 @@ const post = (path: string, parts: string[]) =>
   });
 for (const path of Object.keys(readers))
   console.log(path, await post(path, ["whole"]), await post(path, ["in ", "three ", "parts"]));
+
+// A client that leaves in the middle of its upload: the handler sees the error,
+// and the server goes on.
+const uploads = http.createServer(async (request, response) => {
+  if (request.url === "/") return void response.end("alive");
+  await join(Readable.from(request)).catch((error) => console.log("upload", error.code));
+});
+await new Promise<void>((resolve) => uploads.listen(0, "127.0.0.1", resolve));
+const uploadsPort = (uploads.address() as any).port;
+const upload = http.request({ host: "127.0.0.1", port: uploadsPort, path: "/upload", method: "POST" });
+upload.on("error", () => {});
+upload.write("part");
+await wait(20);
+upload.destroy();
+await wait(50);
+console.log(await (await fetch(`http://127.0.0.1:${uploadsPort}/`)).text());
+uploads.close();
 server.close();
 process.exit(0);
