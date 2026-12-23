@@ -8,7 +8,7 @@
 //! is called by `drain_pending` once the tables are no longer borrowed.
 
 use std::sync::atomic::Ordering;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use perry_runtime::turnloop_net as tl;
 use turnloop_http::client::{self as tlc, Acquire, PoolKey};
@@ -183,6 +183,18 @@ fn start_locked(engine: &mut Engine, id: u64) {
                 start_locked(engine, id);
                 return;
             };
+            // As undici: a connection that its server has closed, or may be
+            // about to close, does not get the request.
+            let expired = engine
+                .conns
+                .get(&conn_id)
+                .and_then(|conn| conn.reuse_until)
+                .is_some_and(|until| now >= until);
+            if expired || tl::readable(conn_id) {
+                close_conn(engine, conn_id);
+                start_locked(engine, id);
+                return;
+            }
             REUSED.fetch_add(1, Ordering::Relaxed);
             cancel_idle_timer(engine, conn_id);
             let _ = tl::set_ref(conn_id, true);
@@ -242,8 +254,8 @@ fn start_locked(engine: &mut Engine, id: u64) {
                     input: Vec::new(),
                     request: Some(id),
                     idle_timer: None,
+                    reuse_until: None,
                     closing: false,
-                    used: false,
                     proxy,
                     tunnel: tunnelled.then(|| {
                         Box::new(super::Tunnel {
@@ -1186,7 +1198,6 @@ fn finish_response(engine: &mut Engine, conn_id: i64, complete: bool) {
         let Some(conn) = conns.get_mut(&conn_id) else {
             return;
         };
-        conn.used = true;
         let Some(req_id) = conn.request.take() else {
             return;
         };
@@ -1219,7 +1230,8 @@ fn finish_response(engine: &mut Engine, conn_id: i64, complete: bool) {
             Err(e) => Some(Err(ClientError::new(e.code, e.message))),
         }
     });
-    release(engine, conn_id, reusable);
+    let idle = idle_time(head.get("keep-alive"));
+    release(engine, conn_id, idle.filter(|_| reusable));
     match follow {
         Some(Ok(())) => {
             REDIRECTS.fetch_add(1, Ordering::Relaxed);
@@ -1231,7 +1243,6 @@ fn finish_response(engine: &mut Engine, conn_id: i64, complete: bool) {
                         .unwrap_or(false);
                 }
                 req.conn = None;
-                req.retried = false;
                 // Re-resolve the route for the NEW url. `HTTP_PROXY` and
                 // `HTTPS_PROXY` are different variables and `NO_PROXY` is
                 // per-host, so a redirect that changes scheme or host can change
@@ -1285,22 +1296,43 @@ fn reason(status: u16) -> String {
 
 // ── Connection lifecycle ───────────────────────────────────────────────────
 
-/// Hand a finished connection back to the pool, or close it. Then start
-/// whatever was queued behind it.
-fn release(engine: &mut Engine, conn_id: i64, reusable: bool) {
+/// How long a connection may stay idle, from the server's `Keep-Alive` header;
+/// `None` when it may not. undici's rule: 4 s, or 2 s less than the server
+/// says, so that a request does not meet a connection the server is closing.
+pub(super) fn idle_time(keep_alive: Option<&[u8]>) -> Option<Duration> {
+    let text = String::from_utf8_lossy(keep_alive.unwrap_or_default()).to_ascii_lowercase();
+    let seconds = text.match_indices("timeout=").find_map(|(at, name)| {
+        let digits = &text[at + name.len()..];
+        let end = digits.bytes().take_while(u8::is_ascii_digit).count();
+        // Digits that do not fit are a very long time.
+        (end > 0).then(|| digits[..end].parse().unwrap_or(u64::MAX))
+    });
+    match seconds {
+        None => Some(Duration::from_secs(4)),
+        Some(0..=2) => None,
+        Some(seconds) => Some(Duration::from_secs(seconds - 2).min(super::POOL_IDLE)),
+    }
+}
+
+/// Hand a finished connection back to the pool for the time `idle`, or close
+/// it. Then start whatever was queued behind it.
+fn release(engine: &mut Engine, conn_id: i64, idle: Option<Duration>) {
     let Some(conn) = engine.conns.get(&conn_id) else {
         return;
     };
     let pool_id = conn.pool_id;
     let origin = conn.key.origin.clone();
     let now = Instant::now();
-    trace!("release conn={conn_id} reusable={reusable}");
-    let _ = engine.pool().release(pool_id, reusable, now);
-    if reusable {
+    trace!("release conn={conn_id} idle={idle:?}");
+    let _ = engine.pool().release(pool_id, idle.is_some(), now);
+    if let Some(idle) = idle {
         // An idle pooled socket must not keep the process alive on its own, and
         // it must not stay open forever: unreference it and arm the pool's own
         // idle deadline as a turnloop timer (P5's `NET_TIMER`).
         let _ = tl::set_ref(conn_id, false);
+        if let Some(conn) = engine.conns.get_mut(&conn_id) {
+            conn.reuse_until = now.checked_add(idle);
+        }
         arm_idle_timer(engine, conn_id);
     } else {
         close_conn(engine, conn_id);
@@ -1436,7 +1468,6 @@ fn on_closed(engine: &mut Engine, conn_id: i64) {
         fail_request(
             engine,
             req_id,
-            conn.used,
             ClientError::new("ECONNRESET", "socket hang up"),
         );
     }
@@ -1471,7 +1502,6 @@ fn on_eof(engine: &mut Engine, conn_id: i64) {
         let _ = feed(engine, conn_id, &[]);
         return;
     }
-    let reused = conn.used;
     // Detached for the same reason as in `fail_conn`.
     let req_id = conn.request.take();
     close_conn(engine, conn_id);
@@ -1479,7 +1509,6 @@ fn on_eof(engine: &mut Engine, conn_id: i64) {
         fail_request(
             engine,
             req_id,
-            reused,
             ClientError::new("ECONNRESET", "socket hang up"),
         );
     }
@@ -1499,20 +1528,19 @@ fn fail_conn(engine: &mut Engine, conn_id: i64, error: ClientError) {
     // produced one, which is exactly the `getaddrinfo ENOTFOUND` case), and
     // that path reports a generic socket hang-up. Delivering it first would
     // win the exactly-once guard and throw away the real error.
-    let (req_id, reused) = match engine.conns.get_mut(&conn_id) {
-        Some(conn) => (conn.request.take(), conn.used),
-        None => (None, false),
-    };
+    let req_id = engine
+        .conns
+        .get_mut(&conn_id)
+        .and_then(|conn| conn.request.take());
     close_conn(engine, conn_id);
     if let Some(req_id) = req_id {
-        fail_request(engine, req_id, reused, error);
+        fail_request(engine, req_id, error);
     }
 }
 
-/// Fail a request, retrying once on a fresh connection when the failure landed
-/// on a *reused* socket before any response byte — the idle-connection race
-/// every pooling client has to absorb.
-fn fail_request(engine: &mut Engine, req_id: u64, reused: bool, mut error: ClientError) {
+/// Never sent again, whatever its method (undici's rule): the server may have
+/// read the request that the lost connection carried.
+fn fail_request(engine: &mut Engine, req_id: u64, mut error: ClientError) {
     // Node's `getaddrinfo ENOTFOUND <host>` names the host it could not
     // resolve, and callers match on that text. The socket layer reports the
     // code and the syscall; the host is the request's, so it is appended here
@@ -1527,21 +1555,6 @@ fn fail_request(engine: &mut Engine, req_id: u64, reused: bool, mut error: Clien
                 error.message = format!("{} {host}", error.message);
             }
         }
-    }
-    let retry = engine.requests.get(&req_id).is_some_and(|req| {
-        reused && !req.retried && req.head.is_none() && req.request.replayable && !req.delivered
-    });
-    if retry {
-        if let Some(req) = engine.requests.get_mut(&req_id) {
-            req.retried = true;
-            req.conn = None;
-            req.head = None;
-            req.body.clear();
-            req.decoded.clear();
-            req.decoder = None;
-        }
-        start_locked(engine, req_id);
-        return;
     }
     deliver(engine, req_id, Outcome::Err(error));
 }

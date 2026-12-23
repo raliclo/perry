@@ -457,6 +457,10 @@ fn with_handle<T>(
             .ok_or_else(|| errors::from_os(libc::EBADF, syscall))?)
     })
 }
+/// The native loop's query; no idle socket is looked at here.
+pub fn readable(_id: i64) -> bool {
+    false
+}
 pub fn accept_start(id: i64) -> NetResult<()> {
     with_handle(id, "accept", |h| {
         if !h.listener {

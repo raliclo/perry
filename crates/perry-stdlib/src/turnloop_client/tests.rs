@@ -209,6 +209,24 @@ fn redirects_rewrite_and_strip_the_way_fetch_requires() {
         .is_err());
 }
 
+/// Node 26's undici, measured with a server that sends each header.
+#[test]
+fn an_idle_connection_is_kept_as_long_as_undici_keeps_it() {
+    let seconds = |header: Option<&str>| {
+        exchange::idle_time(header.map(str::as_bytes)).map(|idle| idle.as_secs())
+    };
+    assert_eq!(seconds(None), Some(4));
+    assert_eq!(seconds(Some("max=5")), Some(4));
+    assert_eq!(seconds(Some("timeout=x")), Some(4));
+    assert_eq!(seconds(Some("timeout = 1")), Some(4));
+    assert_eq!(seconds(Some("timeout=5")), Some(3));
+    assert_eq!(seconds(Some("max=5, TIMEOUT=20")), Some(18));
+    assert_eq!(seconds(Some("timeout=99999999999999999999")), Some(90));
+    for short in ["timeout=0", "timeout=1.9", "timeout=2"] {
+        assert_eq!(seconds(Some(short)), None, "{short}");
+    }
+}
+
 /// The pool reuses an idle connection for the same origin, refuses to overbook,
 /// and ages one out — the three behaviours that decide how many sockets a
 /// long-running service opens.
