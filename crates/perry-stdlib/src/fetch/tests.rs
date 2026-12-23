@@ -729,7 +729,7 @@ fn a_bun_file_body_is_the_files_bytes_and_type() {
         Some(&b"hello file\n"[..])
     );
     assert_eq!(
-        take_pending_fetch_body_content_type(),
+        take_pending_fetch_body_content_type().as_deref(),
         Some("text/plain;charset=utf-8")
     );
     let _ = std::fs::remove_dir_all(&dir);

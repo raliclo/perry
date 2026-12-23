@@ -3,6 +3,26 @@
 use super::*;
 use perry_runtime::closure::{ClosureHeader, JsThis};
 
+/// A blob the runtime made itself (`fs.openAsBlob`, `sea.getAssetAsBlob`,
+/// `node:stream/consumers`) as a Blob of this registry, its bytes read now; any
+/// other value unchanged. A file that can no longer be read throws its error.
+pub(crate) fn registry_blob(value: f64) -> f64 {
+    match perry_runtime::node_submodules::blob::object_blob_contents(value) {
+        None => value,
+        Some(Ok((body, content_type))) => {
+            handle_to_f64(alloc_blob(BlobData::blob(body, content_type)))
+        }
+        Some(Err(error)) => perry_runtime::exception::throw_open(error),
+    }
+}
+
+/// The bytes and the type of a registry Blob or File.
+pub(super) fn body_and_type(id: usize) -> Option<(Vec<u8>, String)> {
+    let blobs = BLOB_REGISTRY.lock().unwrap();
+    let blob = blobs.get(&id)?;
+    Some((blob.body.clone(), blob.content_type.clone()))
+}
+
 fn receiver(this: JsThis) -> f64 {
     let handle = perry_runtime::object::js_fetch_unwrap_handle(this.as_f64());
     if !BLOB_REGISTRY

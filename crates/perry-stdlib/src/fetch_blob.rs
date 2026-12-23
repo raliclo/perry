@@ -112,6 +112,7 @@ unsafe fn append_blob_parts(parts: f64, out: &mut Vec<u8>, native_endings: bool)
 /// anything else is stringified via `ToString` and UTF-8 encoded. Does
 /// NOT recurse into nested arrays (those stringify like any other value).
 unsafe fn append_one_blob_part(part: f64, out: &mut Vec<u8>, native_endings: bool) {
+    let part = crate::fetch::blob::registry_blob(part);
     let bits = part.to_bits();
     let top16 = bits >> 48;
     // A Blob subclass instance keeps its native handle in its backing.
@@ -322,6 +323,7 @@ pub extern "C" fn js_file_last_modified(handle: f64) -> f64 {
 /// fresh `blob:nodedata:<uuid-shaped-id>` URL and return the URL string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_url_create_object_url(blob_handle: f64) -> *mut StringHeader {
+    let blob_handle = crate::fetch::blob::registry_blob(blob_handle);
     let id = handle_id(blob_handle);
     if id == 0 || !BLOB_REGISTRY.lock().unwrap().contains_key(&id) {
         throw_invalid_object_url_blob(blob_handle);

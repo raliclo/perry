@@ -218,7 +218,7 @@ pub unsafe extern "C" fn js_request_new_from_input(input: f64, init: f64) -> f64
                     throw_fetch_type_error("Streaming requests require same-origin or cors mode");
                 }
             }
-            let content_type = take_pending_fetch_body_content_type().map(str::to_owned);
+            let content_type = take_pending_fetch_body_content_type().map(|t| t.into_owned());
             set_pending_fetch_body_content_type(outer_content_type);
             // Non-body handles (e.g. Headers) are synthetic addresses, not
             // StringHeaders. Match the URL constructor's guarded fallback.

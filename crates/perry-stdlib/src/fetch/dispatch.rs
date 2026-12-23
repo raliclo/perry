@@ -48,15 +48,12 @@ pub extern "C" fn js_response_body_init_reset() -> f64 {
 /// callbacks are declared on its constructor). Change them together.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
+    let value = blob::registry_blob(value);
     let _fetch_roots = lifecycle::pin_handles(&[value]);
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let rooted = scope.root_nanbox_f64(value);
     set_pending_fetch_body_bytes(None);
-    set_pending_fetch_body_content_type(
-        JSValue::from_bits(value.to_bits())
-            .is_any_string()
-            .then_some(BODY_CONTENT_TYPE_TEXT_PLAIN),
-    );
+    set_pending_fetch_body_content_type(None);
     // A binary body — Buffer / Uint8Array / typed array / ArrayBuffer — must
     // copy its RAW bytes. Such a value is a BufferHeader/TypedArrayHeader
     // pointer, NOT a StringHeader; passing it straight to `string_from_header`
@@ -77,11 +74,17 @@ pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
         let jsval = JSValue::from_bits(value.to_bits());
         if jsval.is_handle() {
             let addr = jsval.as_handle();
-            {
-                if let Some(bytes) = crate::fetch::blob_bytes_clone(addr) {
-                    set_pending_fetch_body_bytes(Some(bytes));
-                    return 0;
+            if let Some((bytes, content_type)) = blob::body_and_type(addr) {
+                set_pending_fetch_body_bytes(Some(bytes));
+                if !content_type.is_empty() {
+                    set_pending_fetch_body_content_type(Some(content_type.into()));
                 }
+                return 0;
+            }
+            if let Some((bytes, content_type)) = body_metadata::serialize_form_data(addr) {
+                set_pending_fetch_body_bytes(Some(bytes));
+                set_pending_fetch_body_content_type(Some(content_type.into()));
+                return 0;
             }
         }
     }
@@ -125,7 +128,7 @@ pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
     // as Bun types them. A BunFile is a plain object, so without this arm the
     // ToString fallback below sent `[object Object]`.
     if let Some(file) = perry_runtime::bun_compat::bun_file_body(value) {
-        set_pending_fetch_body_content_type(Some(file.mime));
+        set_pending_fetch_body_content_type(Some(file.mime.into()));
         match file.bytes {
             Ok(bytes) => set_pending_fetch_body_bytes(Some(bytes)),
             // Bun reads the file when the body is sent, so the read error
@@ -163,8 +166,23 @@ pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
                 set_pending_fetch_body_iterable(rooted.get_nanbox_f64());
                 return 0;
             }
-            return js_jsvalue_to_string(rooted.get_nanbox_f64()) as i64;
+            let object = rooted.get_nanbox_f64();
+            let params = perry_runtime::url_hooks::url_search_params_backing_of(object).is_some();
+            // ToString can run JS that builds another body.
+            let text = js_jsvalue_to_string(object) as i64;
+            set_pending_fetch_body_content_type(Some(
+                if params {
+                    BODY_CONTENT_TYPE_URL_ENCODED
+                } else {
+                    BODY_CONTENT_TYPE_TEXT_PLAIN
+                }
+                .into(),
+            ));
+            return text;
         }
+    }
+    if !matches!(value.to_bits(), TAG_UNDEFINED | TAG_NULL) {
+        set_pending_fetch_body_content_type(Some(BODY_CONTENT_TYPE_TEXT_PLAIN.into()));
     }
     js_get_string_pointer_unified(value)
 }

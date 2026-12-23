@@ -424,11 +424,11 @@ thread_local! {
     // in `take_pending_fetch_body_stream`, whose callers must not hold
     // unrooted heap pointers across the call. Visited by the fetch GC scanner.
     static PENDING_FETCH_BODY_ITERABLE: Cell<u64> = const { Cell::new(0) };
-    // Codegen coerces BodyInit to a StringHeader before js_response_new, so
-    // preserve whether the original value was a string long enough for the
-    // Response constructor to install Fetch's default Content-Type.
-    static PENDING_FETCH_BODY_CONTENT_TYPE: Cell<Option<&'static str>> =
-        const { Cell::new(None) };
+    // The Content-Type BodyInit brings with it, for the constructor or fetch
+    // to install when the headers name none: the body itself arrives there as
+    // a StringHeader or as bytes.
+    static PENDING_FETCH_BODY_CONTENT_TYPE: std::cell::RefCell<Option<BodyContentType>> =
+        const { std::cell::RefCell::new(None) };
     // A binary BodyInit (Buffer / typed array / ArrayBuffer / Blob /
     // IncomingMessage) copied to its raw bytes. Carried here, like a stream
     // body, instead of as a StringHeader: a body may be longer than the
@@ -438,16 +438,20 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-pub(super) const BODY_CONTENT_TYPE_TEXT_PLAIN: &str = "text/plain;charset=UTF-8";
+type BodyContentType = std::borrow::Cow<'static, str>;
 
-pub(super) fn set_pending_fetch_body_content_type(content_type: Option<&'static str>) {
-    PENDING_FETCH_BODY_CONTENT_TYPE.with(|pending| pending.set(content_type));
+pub(super) const BODY_CONTENT_TYPE_TEXT_PLAIN: &str = "text/plain;charset=UTF-8";
+pub(super) const BODY_CONTENT_TYPE_URL_ENCODED: &str =
+    "application/x-www-form-urlencoded;charset=UTF-8";
+
+pub(super) fn set_pending_fetch_body_content_type(content_type: Option<BodyContentType>) {
+    PENDING_FETCH_BODY_CONTENT_TYPE.with(|pending| pending.replace(content_type));
 }
 
 pub(super) fn reset_pending_fetch_body_init() {
     PENDING_FETCH_BODY_STREAM.with(|pending| pending.set(0));
     PENDING_FETCH_BODY_ITERABLE.with(|pending| pending.set(0));
-    PENDING_FETCH_BODY_CONTENT_TYPE.with(|pending| pending.set(None));
+    PENDING_FETCH_BODY_CONTENT_TYPE.with(|pending| pending.replace(None));
     PENDING_FETCH_BODY_BYTES.with(|pending| pending.replace(None));
 }
 
@@ -512,7 +516,7 @@ fn visit_pending_fetch_body_iterable<V: gc::FetchRootVisitor>(visitor: &mut V) {
     });
 }
 
-fn take_pending_fetch_body_content_type() -> Option<&'static str> {
+fn take_pending_fetch_body_content_type() -> Option<BodyContentType> {
     PENDING_FETCH_BODY_CONTENT_TYPE.with(|pending| pending.replace(None))
 }
 
@@ -804,6 +808,7 @@ pub unsafe extern "C" fn js_fetch_with_options(
     let form_data_content_type = form_data_body
         .as_ref()
         .map(|(_, content_type)| content_type.clone());
+    let pending_content_type = take_pending_fetch_body_content_type();
     let pending_bytes = take_pending_fetch_body_bytes();
     let body_bytes = form_data_body
         .map(|(body, _)| body)
@@ -829,7 +834,8 @@ pub unsafe extern "C" fn js_fetch_with_options(
             return promise;
         }
     };
-    if let Some(content_type) = form_data_content_type {
+    let content_type = form_data_content_type.or(pending_content_type.map(|t| t.into_owned()));
+    if let Some(content_type) = content_type {
         inputs.default_header("content-type", &content_type);
     }
 
