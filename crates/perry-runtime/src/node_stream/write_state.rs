@@ -177,7 +177,7 @@ pub(super) fn write_writable_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -
     // synchronously has already given its length back, and one that failed
     // synchronously left the stream errored or destroyed.
     let ret = writable_backpressure_return(s.get_nanbox_f64());
-    if stream_destroyed(s.get_nanbox_f64()) || readable_hidden_error(s.get_nanbox_f64()).is_some() {
+    if stream_destroyed(s.get_nanbox_f64()) || errored_value(s.get_nanbox_f64()).is_some() {
         return f64::from_bits(TAG_FALSE);
     }
     ret
@@ -205,8 +205,8 @@ fn reject_write_after_end(stream: f64, callback: f64) {
     }
     if !destroyed && stream_auto_destroy_enabled(s.get_nanbox_f64()) {
         destroy_stream(s.get_nanbox_f64(), err.get_nanbox_f64());
-    } else if readable_hidden_error(s.get_nanbox_f64()).is_none() {
-        set_hidden_value(s.get_nanbox_f64(), hidden_error_key(), err.get_nanbox_f64());
+    } else if errored_value(s.get_nanbox_f64()).is_none() {
+        set_hidden_value(s.get_nanbox_f64(), Slot::DestroyError, err.get_nanbox_f64());
         crate::builtins::js_queue_microtask(write_error_closure(
             crate::fn_info!(ns_emit_error_tick, 0),
             s.get_nanbox_f64(),
@@ -261,7 +261,7 @@ fn error_buffer(stream: f64) {
     let s = scope.root_nanbox_f64(stream);
     let fail = |callback: f64, method: &str| {
         let callback = scope.root_nanbox_f64(callback);
-        let err = readable_hidden_error(s.get_nanbox_f64())
+        let err = errored_value(s.get_nanbox_f64())
             .unwrap_or_else(|| writable_destroyed_error(method));
         call_write_callback(callback.get_nanbox_f64(), err);
     };

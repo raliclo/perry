@@ -486,7 +486,7 @@ extern "C" fn ns_writable_finish_microtask(
     // node's `needFinish`: an error or `destroy()` since `end()` cancels
     // `finish`, unless a `_final` (a Transform always has one) completed.
     let errored = destroyed
-        || (!stream_auto_destroy_enabled(stream) && readable_hidden_error(stream).is_some());
+        || (!stream_auto_destroy_enabled(stream) && errored_value(stream).is_some());
     let cancelled = errored
         && !is_transform_stream(stream)
         && !has_truthy_hidden(stream, hidden_writable_final_invoked_key());
@@ -495,7 +495,7 @@ extern "C" fn ns_writable_finish_microtask(
             let scope = crate::gc::RuntimeHandleScope::new();
             let stream = scope.root_nanbox_f64(stream);
             let callback = scope.root_nanbox_f64(callback);
-            let err = readable_hidden_error(stream.get_nanbox_f64())
+            let err = errored_value(stream.get_nanbox_f64())
                 .unwrap_or_else(|| write_state::writable_destroyed_error("end"));
             call_listener_args(stream.get_nanbox_f64(), callback.get_nanbox_f64(), &[err]);
         }
@@ -1778,7 +1778,7 @@ pub extern "C" fn js_node_stream_method_closed(stream_handle: i64) -> f64 {
 /// `stream.errored` property getter on typed stream instances.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_node_stream_method_errored(stream_handle: i64) -> f64 {
-    readable_hidden_error(stream_value_from_handle(stream_handle))
+    errored_value(stream_value_from_handle(stream_handle))
         .unwrap_or(f64::from_bits(TAG_NULL))
 }
 
@@ -1806,7 +1806,7 @@ pub extern "C" fn js_node_stream_method_writable(stream_handle: i64) -> f64 {
     if get_hidden_value(stream, hidden_writable_flag_key()).is_none() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    let unavailable = writable_side_ended(stream) || readable_hidden_error(stream).is_some();
+    let unavailable = writable_side_ended(stream) || errored_value(stream).is_some();
     f64::from_bits(if unavailable { TAG_FALSE } else { TAG_TRUE })
 }
 

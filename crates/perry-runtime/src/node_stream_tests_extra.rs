@@ -1536,7 +1536,8 @@ fn stream_native_receiver_methods_update_hidden_state() {
         box_pointer(destroy_listener.get_raw_const_ptr()),
     );
     let _ = js_node_stream_method_destroy(destroyed_handle(), err.get_nanbox_f64());
-    assert!(readable_hidden_error(destroyed.get_nanbox_f64()).is_some());
+    assert!(errored_value(destroyed.get_nanbox_f64()).is_some());
+    assert!(readable_hidden_error(destroyed.get_nanbox_f64()).is_none());
     let _ = crate::promise::js_promise_run_microtasks();
     assert!(js_node_stream_hidden_error_after_read(destroyed.get_nanbox_f64()).is_some());
 }

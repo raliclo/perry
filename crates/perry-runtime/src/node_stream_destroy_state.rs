@@ -99,9 +99,9 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
     // node's `destroy(err)`: `errored` reads the first error at once.
     if err.to_bits() != TAG_UNDEFINED
         && err.to_bits() != TAG_NULL
-        && super::readable_hidden_error(stream).is_none()
+        && super::errored_value(stream).is_none()
     {
-        set_hidden_value(stream, hidden_error_key(), err);
+        set_hidden_value(stream, Slot::DestroyError, err);
     }
     super::write_state::queue_error_buffer(rooted[0].get_nanbox_f64());
     let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
