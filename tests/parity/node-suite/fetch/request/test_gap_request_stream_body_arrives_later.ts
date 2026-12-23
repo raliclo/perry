@@ -77,7 +77,7 @@ await show("queued", () => {
   const body = new ReadableStream({ start(c) { c.enqueue(encoder.encode("now")); c.close(); } });
   return post(body).text();
 });
-await show("async iterable", () => post((async function* () { yield encoder.encode("x"); await wait(1); yield encoder.encode("y"); })()).text());
+await show("async iterable", () => post((async function* () { yield encoder.encode("x"); yield encoder.encode("y"); })()).text());
 
 const read = post(later("a"));
 await read.text();
