@@ -350,10 +350,9 @@ fn settle_readable_pull(controller: f64, stream: f64, result: f64) {
     ));
     if crate::value::js_is_truthy(done.get_nanbox_f64()) != 0 {
         if closed_before_end(stream.get_nanbox_f64()) {
-            error_web_readable(
-                controller.get_nanbox_f64(),
-                pipeline_premature_close_error(),
-            );
+            // Born before the controller is read: its allocation can move it.
+            let reason = scope.root_nanbox_f64(pipeline_premature_close_error());
+            error_web_readable(controller.get_nanbox_f64(), reason.get_nanbox_f64());
             return;
         }
         if let Some(close) = web_readable_close() {

@@ -128,6 +128,19 @@ await attempt("destroy after data", () => {
   setTimeout(() => source.destroy(), 10);
   return count(Readable.toWeb(source));
 });
+await attempt("many destroyed sources", async () => {
+  // Each error is born while its web stream's controller is live.
+  let rejected = 0;
+  for (let i = 0; i < 300; i++) {
+    const source = new PassThrough();
+    const reading = count(Readable.toWeb(source));
+    source.write("abc");
+    await null;
+    source.destroy();
+    await reading.catch((error) => (rejected += error.code === "ABORT_ERR" ? 1 : 0));
+  }
+  return rejected;
+});
 await attempt("error, there and back", async () => {
   const source = new PassThrough();
   source.write("abc");
