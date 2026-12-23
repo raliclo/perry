@@ -218,4 +218,67 @@ await attempt("back pressure", async () => {
   await web.cancel();
   return seen < 10;
 });
+const reasonOf = (error: any) => `${error.name}: ${error.message}`;
+const waiting = () => ({
+  next: () => new Promise<any>(() => {}),
+  return: () => ({ done: true }),
+  [Symbol.asyncIterator]() {
+    return this;
+  },
+});
+for (const [name, make] of [
+  ["an iterator", () => Readable.from(waiting() as any)],
+  ["a transform", () => new PassThrough()],
+] as [string, () => any][]) {
+  for (const error of [new Error("boom"), undefined]) {
+    await attempt(`destroy with a read waiting on ${name}, ${error?.message}`, async () => {
+      const source = make();
+      const reader = Readable.toWeb(source).getReader();
+      const read = reader.read().then(() => "resolved", reasonOf);
+      await wait(5);
+      source.destroy(error);
+      return Promise.race([read, wait(500).then(() => "still waiting")]);
+    });
+  }
+}
+await attempt("a promise as a chunk", async () => {
+  const payload = Promise.resolve("payload");
+  const queued = new PassThrough({ objectMode: true });
+  queued.end(payload);
+  const first = await Readable.toWeb(queued).getReader().read();
+  const later = new PassThrough({ objectMode: true });
+  const read = Readable.toWeb(later).getReader().read();
+  await wait(2);
+  later.end(payload);
+  return [first.value === payload, (await read).value === payload];
+});
+await attempt("promises from an iterable", async () => {
+  const seen: unknown[] = [];
+  const values = function* () {
+    yield Promise.resolve(1);
+    yield 2;
+  };
+  for (const source of [[Promise.resolve(1), 2], values()]) {
+    const reader = Readable.toWeb(Readable.from(source)).getReader();
+    for (let r = await reader.read(); !r.done; r = await reader.read()) seen.push(r.value);
+  }
+  return seen;
+});
+await attempt("an iterator that fails", async () => {
+  const reader = Readable.toWeb(
+    Readable.from(
+      (async function* () {
+        yield "one";
+        await wait(1);
+        throw new Error("late");
+      })(),
+    ),
+  ).getReader();
+  const seen: string[] = [];
+  for (;;) {
+    const r = await reader.read().catch((e: any) => ({ done: true, value: reasonOf(e) }));
+    seen.push(String(r.value));
+    if (r.done) return seen;
+  }
+});
 process.exit(0);

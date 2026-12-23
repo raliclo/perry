@@ -30,6 +30,10 @@ const FOREIGN_READABLE_KEY: &[u8] = b"__perryForeignReadable";
 /// does) would never be called. With this flag the iterator attaches and
 /// detaches through `stream.on(...)` / `stream.off(...)` instead.
 const METHOD_LISTENER_READABLE_KEY: &[u8] = b"__perryMethodListenerReadable";
+/// Marks the iterator behind `Readable.toWeb()`. It reads a `Readable.from()`
+/// source through the stream's events, so that destroying the stream settles a
+/// waiting `next()`, and it hands out a chunk that is a promise as it is.
+const READABLE_ITERATOR_WEB_ADAPTER_KEY: &[u8] = b"__perryReadableIteratorWebAdapter";
 const READABLE_ITERATOR_DATA_CB_KEY: &[u8] = b"__perryReadableIteratorDataCb";
 const READABLE_ITERATOR_END_CB_KEY: &[u8] = b"__perryReadableIteratorEndCb";
 const READABLE_ITERATOR_CLOSE_CB_KEY: &[u8] = b"__perryReadableIteratorCloseCb";
@@ -96,12 +100,19 @@ extern "C" fn ns_readable_source_iterator_rejected(
     rejected_promise(reason)
 }
 
+fn is_web_adapter(iterator: f64) -> bool {
+    has_truthy_hidden(
+        iterator,
+        crate::runtime_state_key!(READABLE_ITERATOR_WEB_ADAPTER_KEY),
+    )
+}
+
 /// Wrap a yielded chunk in a resolved `{value,done:false}` promise. A chunk that
 /// is itself a Promise (e.g. `Readable.from([Promise.resolve(x)])` whose element
 /// reached the queue unresolved) is awaited so the consumer sees the settled
 /// value — matching Node's async-iterator semantics.
-fn readable_iterator_chunk_result(value: f64) -> f64 {
-    if crate::promise::js_value_is_promise(value) == 0 {
+fn readable_iterator_chunk_result(iterator: f64, value: f64) -> f64 {
+    if crate::promise::js_value_is_promise(value) == 0 || is_web_adapter(iterator) {
         return resolved_promise(iterator_result(value, false));
     }
 
@@ -432,10 +443,10 @@ extern "C" fn ns_readable_iter_on_data(
         // `{ value: Promise, done:false }`. `js_promise_resolve` does not
         // assimilate thenables, so a promise chunk is adopted via
         // `js_promise_resolve_with_promise`.
-        if crate::promise::js_value_is_promise(chunk) == 0 {
+        if crate::promise::js_value_is_promise(chunk) == 0 || is_web_adapter(iterator) {
             crate::promise::js_promise_resolve(pending, iterator_result(chunk, false));
         } else {
-            let result = readable_iterator_chunk_result(chunk);
+            let result = readable_iterator_chunk_result(iterator, chunk);
             let inner = crate::value::js_nanbox_get_pointer(result) as *mut crate::promise::Promise;
             crate::promise::js_promise_resolve_with_promise(pending, inner);
         }
@@ -775,7 +786,9 @@ extern "C" fn ns_readable_iterator_next(
     };
     let stream = scope.root_nanbox_f64(stream);
 
-    if !readable_chunks_nonempty(stream.get_nanbox_f64()) {
+    if !is_web_adapter(iterator.get_nanbox_f64())
+        && !readable_chunks_nonempty(stream.get_nanbox_f64())
+    {
         if let Some(source_iterator) =
             get_hidden_value(stream.get_nanbox_f64(), READABLE_SOURCE_ITERATOR_KEY)
         {
@@ -833,7 +846,7 @@ extern "C" fn ns_readable_iterator_next(
     // A chunk is already buffered → resolve immediately.
     if let Some(chunk) = iterator_dequeue(iterator.get_nanbox_f64()) {
         note_yield(iterator.get_nanbox_f64());
-        return readable_iterator_chunk_result(chunk);
+        return readable_iterator_chunk_result(iterator.get_nanbox_f64(), chunk);
     }
 
     if !readable_chunks_nonempty(stream.get_nanbox_f64()) {
@@ -1072,6 +1085,18 @@ pub(super) fn build_readable_async_iterator(stream: f64, destroy_on_return: bool
     install_async_iterator_symbol(
         iterator.get_nanbox_f64(),
         crate::fn_info!(ns_readable_iterator_self, 0; with_declared(0)),
+    );
+    iterator.get_nanbox_f64()
+}
+
+/// The iterator behind `Readable.toWeb()`.
+pub(super) fn build_web_adapter_iterator(stream: f64) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iterator = scope.root_nanbox_f64(build_readable_async_iterator(stream, true));
+    set_rooted_iterator_value(
+        &iterator,
+        READABLE_ITERATOR_WEB_ADAPTER_KEY,
+        f64::from_bits(TAG_TRUE),
     );
     iterator.get_nanbox_f64()
 }

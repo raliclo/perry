@@ -3,3 +3,5 @@
   in parts, a socket, a transform or an http client response was cut short
   without an error. A source that is destroyed before its end now rejects the
   reader, and `cancel(reason)` no longer raises an unhandled `'error'`, as in Node.
+  Destroying a `Readable.from()` stream rejects a read that waits, and a promise
+  written to an object-mode stream arrives as the same promise.

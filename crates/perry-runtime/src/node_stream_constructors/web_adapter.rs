@@ -318,13 +318,10 @@ fn closed_before_end(stream: f64) -> bool {
             == TAG_FALSE
 }
 
-/// Error the web stream. A premature close is an AbortError there.
-fn error_web_readable(controller: f64, reason: f64) {
-    let Some(error) = web_readable_error() else {
-        return;
-    };
+/// A source's failure as its web stream reports it: a premature close is an
+/// AbortError there.
+fn web_error_of(reason: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let controller = scope.root_nanbox_f64(controller);
     let reason = scope.root_nanbox_f64(reason);
     let premature = JSValue::from_bits(reason.get_nanbox_u64()).is_pointer() && {
         let expected = scope.root_nanbox_f64(string_value(b"ERR_STREAM_PREMATURE_CLOSE"));
@@ -332,8 +329,18 @@ fn error_web_readable(controller: f64, reason: f64) {
         crate::string::js_string_equals_value(code, expected.get_nanbox_f64()) != 0
     };
     if premature {
-        reason.set_nanbox_f64(crate::event_target::abort::js_abort_error_value());
+        return crate::event_target::abort::js_abort_error_value();
     }
+    reason.get_nanbox_f64()
+}
+
+fn error_web_readable(controller: f64, reason: f64) {
+    let Some(error) = web_readable_error() else {
+        return;
+    };
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let controller = scope.root_nanbox_f64(controller);
+    let reason = scope.root_nanbox_f64(web_error_of(reason));
     unsafe {
         error(controller.get_nanbox_f64(), reason.get_nanbox_f64());
     }
@@ -507,9 +514,8 @@ fn cancel_info(node_stream: f64) -> *const crate::closure::JsFunctionInfo {
 fn adapter_iterator(node_stream: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let node_stream = scope.root_nanbox_f64(node_stream);
-    let iterator = scope.root_nanbox_f64(async_iterator::build_readable_async_iterator(
+    let iterator = scope.root_nanbox_f64(async_iterator::build_web_adapter_iterator(
         node_stream.get_nanbox_f64(),
-        true,
     ));
     if !async_iterator::is_foreign_readable(node_stream.get_nanbox_f64()) {
         let ignore = scope.root_raw_mut_ptr(js_closure_alloc(
@@ -580,12 +586,16 @@ extern "C" fn fallback_foreign_reader_read(
         crate::fn_info!(fallback_read_result, 1; with_declared(1)),
         0,
     ));
+    let failed = scope.root_raw_mut_ptr(js_closure_alloc(
+        crate::fn_info!(fallback_read_rejected, 1; with_declared(1)),
+        0,
+    ));
     let next = scope
         .root_raw_mut_ptr(crate::value::js_nanbox_get_pointer(next.get_nanbox_f64())
             as *mut crate::promise::Promise);
     let read = next.with_mut_ptr(|next| {
         reaction.with_const_ptr(|reaction| {
-            crate::promise::js_promise_then(next, reaction, std::ptr::null())
+            failed.with_const_ptr(|failed| crate::promise::js_promise_then(next, reaction, failed))
         })
     });
     box_pointer(read as *const u8)
@@ -597,6 +607,14 @@ extern "C" fn fallback_read_result(
     result: f64,
 ) -> f64 {
     web_read_result_of(result)
+}
+
+extern "C" fn fallback_read_rejected(
+    _closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    reason: f64,
+) -> f64 {
+    rejected_promise(web_error_of(reason))
 }
 
 /// An iterator's `{ value, done }` as a reader's `{ done, value }`.
