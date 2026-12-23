@@ -2,6 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use super::*;
 
+/// Are objects of a class replaced by plain values at all? Off unless
+/// `PERRY_SCALAR_NEW=1`: every construction then allocates its object.
+fn scalar_news_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| cfg!(test) || std::env::var("PERRY_SCALAR_NEW").as_deref() == Ok("1"))
+}
+
 pub fn collect_non_escaping_news(
     stmts: &[perry_hir::Stmt],
     boxed_vars: &HashSet<u32>,
@@ -9,6 +16,9 @@ pub fn collect_non_escaping_news(
     classes: &std::collections::HashMap<String, &perry_hir::Class>,
     module_dispatch: &super::ModuleDispatchFacts,
 ) -> std::collections::HashMap<u32, String> {
+    if !scalar_news_enabled() {
+        return HashMap::new();
+    }
     // Pass 1: find candidates — Let bindings of New that aren't boxed/global.
     let mut candidates: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
     find_new_candidates(stmts, boxed_vars, module_globals, &mut candidates);
