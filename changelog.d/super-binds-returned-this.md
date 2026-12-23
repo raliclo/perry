@@ -1,1 +1,1 @@
-fix(codegen): `super()` to an imported constructor that returns an object binds `this` in an arrow function too, and a refused second `super()` keeps the first `this`.
+fix(codegen): `super()` to an imported constructor that returns an object no longer throws when an arrow function calls it, and a refused second `super()` keeps the first `this`.
