@@ -69,6 +69,7 @@ pub(crate) fn request(closed: bool) -> Handle {
         socket_handle: 0,
         socket_snapshot: None,
         abort_signal_bits: 0,
+        has_signal: false,
         abort_listener_bits: 0,
         connect_options_bits: 0,
         queued_options_bits: 0,

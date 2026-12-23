@@ -474,6 +474,9 @@ pub struct ClientRequestHandle {
     socket_snapshot: Option<perry_ffi::turnloop_net::HandleSnapshot>,
     abort_signal_bits: u64,
     abort_listener_bits: u64,
+    /// The request was made with a `signal`. Node's abort support listens for
+    /// `'error'` on such a request, so its error is never unhandled.
+    has_signal: bool,
     /// A copy of the request's resolution options (`lookup`, `family`,
     /// `hints`, `autoSelectFamily*`), which a fresh dial passes to
     /// `Socket#connect`.
@@ -722,6 +725,7 @@ fn make_request_handle(
         socket_snapshot: None,
         abort_signal_bits: 0,
         abort_listener_bits: 0,
+        has_signal: false,
         connect_options_bits: 0,
         queued_options_bits: 0,
         queued_options_merged: false,

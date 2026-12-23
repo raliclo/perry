@@ -36,6 +36,9 @@ pub(crate) unsafe fn attach_request_signal(request_handle: Handle, options: f64)
         if signal.is_null() {
             return;
         }
+        with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |request| {
+            request.has_signal = true;
+        });
         if js_abort_signal_is_aborted(signal) != 0 {
             push_event(PendingHttpEvent::SignalAbort { request_handle });
             return;
