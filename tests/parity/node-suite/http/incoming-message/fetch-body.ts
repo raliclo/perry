@@ -11,7 +11,9 @@ const bodies: Record<string, (request: any) => Promise<ArrayBuffer>> = {
 };
 const server = http.createServer(async (request, response) => {
   const [, name, late] = request.url!.split("/");
-  if (late) await wait(15);
+  if (late === "tick") await null;
+  else if (late === "turn") await new Promise((resolve) => setImmediate(resolve));
+  else if (late) await wait(15);
   const bytes = Buffer.from(await bodies[`/${name}`](request));
   let sum = 0;
   for (const byte of bytes) sum = (sum * 31 + byte) >>> 0;
@@ -34,10 +36,10 @@ const post = (path: string, body: Buffer, parts: number) =>
       socket.write(body.subarray(at, at + size));
     }
   });
-for (const size of [1000, 200_000]) {
+for (const size of [5, 1000, 200_000]) {
   const body = Buffer.from(Array.from({ length: size }, (_, i) => (i * 7) & 255));
   for (const path of ["/response", "/request"])
-    for (const late of ["", "/late"])
+    for (const late of ["", "/tick", "/turn", "/late"])
       for (const parts of [0, 1, 4]) console.log(path + late, parts, await post(path + late, body, parts));
 }
 server.close();

@@ -517,16 +517,17 @@ pub extern "C" fn js_node_http_im_raw_body(handle: i64) -> f64 {
 /// (`js_register_http_incoming_body_reader`) for fetch's `new Request(url,
 /// { body: req })`: a server request's buffered body as a Buffer, or
 /// `undefined` for any other value. The body stays buffered for the request's
-/// own readers. A request whose body streams in is `undefined` too: only the
-/// part that came with its head is here, so fetch reads it as the async
-/// iterable it is.
+/// own readers. Two requests are `undefined` too, and fetch reads them as the
+/// async iterables they are: one whose body streams in, and one whose bytes
+/// have moved to its own stream, which happens once the handler has returned
+/// or awaited.
 pub(crate) unsafe extern "C" fn incoming_body_reader(value: f64) -> f64 {
     let undefined = f64::from_bits(crate::server::types::TAG_UNDEFINED);
     if !JsValue::from_bits(value.to_bits()).is_pointer() {
         return undefined;
     }
     let handle = (value.to_bits() & crate::server::types::PTR_MASK) as i64;
-    let Some(im) = message(handle).filter(|im| !im.body_open) else {
+    let Some(im) = message(handle).filter(|im| !im.body_open && !im.data_emitted) else {
         return undefined;
     };
     let buf = alloc_buffer(&im.body_bytes);
