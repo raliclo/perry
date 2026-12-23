@@ -15,12 +15,12 @@ use perry_runtime::gc::{RuntimeHandle, RuntimeHandleScope};
 
 const UNDEFINED: f64 = f64::from_bits(TAG_UNDEFINED);
 
-/// Captures of the pull closure, the first two shared by the cancel closure.
+/// Captures of the pull and the cancel closure.
 const ITERATOR: u32 = 0;
-/// 1 for a sync iterator, whose values may themselves be promises.
+/// Pull: the iterator's `next`, read once (GetIterator's [[NextMethod]]).
+const NEXT: u32 = 1;
+/// Cancel: 1 for a sync iterator, whose `return` may be null.
 const SYNC: u32 = 1;
-/// The iterator's `next`, read once (GetIterator's [[NextMethod]]).
-const NEXT: u32 = 2;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_readable_stream_from_iterable(value: f64) -> f64 {
@@ -30,7 +30,7 @@ pub unsafe extern "C" fn js_readable_stream_from_iterable(value: f64) -> f64 {
     let next = scope.root_nanbox_f64(stream_object_field(iterator.get_nanbox_f64(), b"next"));
     let pull = scope.root_raw_mut_ptr(js_closure_alloc(
         perry_runtime::fn_info!(from_iterable_pull, 1; with_declared(1)),
-        3,
+        2,
     ));
     let cancel = scope.root_raw_mut_ptr(js_closure_alloc(
         perry_runtime::fn_info!(from_iterable_cancel, 1; with_declared(1)),
@@ -39,10 +39,10 @@ pub unsafe extern "C" fn js_readable_stream_from_iterable(value: f64) -> f64 {
     for closure in [&pull, &cancel] {
         closure.with_mut_ptr(|closure| {
             capture(closure, ITERATOR, iterator.get_nanbox_f64());
-            capture(closure, SYNC, f64::from(u8::from(sync)));
         });
     }
     pull.with_mut_ptr(|pull| capture(pull, NEXT, next.get_nanbox_f64()));
+    cancel.with_mut_ptr(|cancel| capture(cancel, SYNC, f64::from(u8::from(sync))));
     let id = pull.with_mut_ptr(|pull: *mut ClosureHeader| {
         cancel.with_mut_ptr(|cancel: *mut ClosureHeader| {
             alloc_readable(0, pull as i64, cancel as i64, 0.0)
@@ -170,9 +170,10 @@ fn is_readable(controller: f64) -> bool {
     .unwrap_or(false)
 }
 
-/// The pull algorithm. A step that needs no wait is delivered at once, and the
-/// next one is taken while a consumer still wants a chunk; a step that is a
-/// promise ends the pull with the promise of its delivery.
+/// The pull algorithm, which awaits the step and then its value, as Node does
+/// for sync and async iterators alike. What needs no wait is delivered at once,
+/// and the next step is taken while a consumer still wants a chunk; a promise
+/// ends the pull with the promise of its delivery.
 extern "C" fn from_iterable_pull(
     closure: *const ClosureHeader,
     _this: JsThis,
@@ -183,36 +184,22 @@ extern "C" fn from_iterable_pull(
         let controller = scope.root_nanbox_f64(controller);
         let iterator = scope.root_nanbox_f64(captured(closure, ITERATOR));
         let next = scope.root_nanbox_f64(captured(closure, NEXT));
-        let sync = captured(closure, SYNC) != 0.0;
         loop {
             let step_scope = RuntimeHandleScope::new();
             let step = call_iterator_next(iterator.get_nanbox_f64(), next.get_nanbox_f64());
-            // An async iterator's step is awaited; a sync iterator's value is.
-            let awaited = if sync {
-                let step = step_scope.root_nanbox_f64(step);
-                match step_value(&step, "next") {
-                    Some(value) => value,
-                    None => {
-                        close(controller.get_nanbox_f64());
-                        return UNDEFINED;
-                    }
-                }
+            let step = step_scope.root_nanbox_f64(js_assimilate_thenable(step));
+            let delivery = if js_value_is_promise(step.get_nanbox_f64()) != 0 {
+                Some(then(
+                    &step_scope,
+                    &step,
+                    perry_runtime::fn_info!(from_iterable_step_settled, 1; with_declared(1)),
+                    controller.get_nanbox_f64(),
+                ))
             } else {
-                step
+                deliver(&controller, &step)
             };
-            let awaited = step_scope.root_nanbox_f64(js_assimilate_thenable(awaited));
-            if js_value_is_promise(awaited.get_nanbox_f64()) != 0 {
-                let info = if sync {
-                    perry_runtime::fn_info!(from_iterable_value_settled, 1; with_declared(1))
-                } else {
-                    perry_runtime::fn_info!(from_iterable_step_settled, 1; with_declared(1))
-                };
-                return then(&step_scope, &awaited, info, controller.get_nanbox_f64());
-            }
-            if sync {
-                enqueue(controller.get_nanbox_f64(), awaited.get_nanbox_f64());
-            } else {
-                deliver(&controller, &awaited);
+            if let Some(delivery) = delivery {
+                return delivery;
             }
             if !is_wanted(controller.get_nanbox_f64()) {
                 return UNDEFINED;
@@ -243,8 +230,7 @@ extern "C" fn from_iterable_step_settled(
     let scope = RuntimeHandleScope::new();
     let controller = scope.root_nanbox_f64(captured(closure, 0));
     let step = scope.root_nanbox_f64(step);
-    unsafe { deliver(&controller, &step) };
-    UNDEFINED
+    unsafe { deliver(&controller, &step) }.unwrap_or(UNDEFINED)
 }
 
 extern "C" fn from_iterable_value_settled(
@@ -256,12 +242,25 @@ extern "C" fn from_iterable_value_settled(
     UNDEFINED
 }
 
-/// Hand one settled iterator result to the stream.
-unsafe fn deliver(controller: &RuntimeHandle<'_>, step: &RuntimeHandle<'_>) {
-    match step_value(step, "next") {
-        Some(value) => enqueue(controller.get_nanbox_f64(), value),
-        None => close(controller.get_nanbox_f64()),
+/// Hand one settled iterator result to the stream: the promise of its delivery
+/// when its value is a promise.
+unsafe fn deliver(controller: &RuntimeHandle<'_>, step: &RuntimeHandle<'_>) -> Option<f64> {
+    let Some(value) = step_value(step, "next") else {
+        close(controller.get_nanbox_f64());
+        return None;
+    };
+    let scope = RuntimeHandleScope::new();
+    let value = scope.root_nanbox_f64(js_assimilate_thenable(value));
+    if js_value_is_promise(value.get_nanbox_f64()) != 0 {
+        return Some(then(
+            &scope,
+            &value,
+            perry_runtime::fn_info!(from_iterable_value_settled, 1; with_declared(1)),
+            controller.get_nanbox_f64(),
+        ));
     }
+    enqueue(controller.get_nanbox_f64(), value.get_nanbox_f64());
+    None
 }
 
 /// The stream may have been cancelled while the step was pending: it takes
@@ -299,12 +298,8 @@ extern "C" fn from_iterable_cancel(
         }
         let args = [reason.get_nanbox_f64()];
         let result = js_native_call_value(method, iterator.get_nanbox_f64(), args.as_ptr(), 1);
-        let result = scope.root_nanbox_f64(if sync {
-            result
-        } else {
-            js_assimilate_thenable(result)
-        });
-        if !sync && js_value_is_promise(result.get_nanbox_f64()) != 0 {
+        let result = scope.root_nanbox_f64(js_assimilate_thenable(result));
+        if js_value_is_promise(result.get_nanbox_f64()) != 0 {
             return then(
                 &scope,
                 &result,
