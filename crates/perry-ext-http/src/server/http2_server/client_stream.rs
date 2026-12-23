@@ -24,7 +24,7 @@ pub(super) unsafe fn dispatch(handle: i64, method: &str, args: &[f64]) -> Option
     let (chunk, callback) = unsafe { write_arguments(&roots, args) };
     let stream = get_handle_mut::<Http2StreamHandle>(handle)?;
     let answer = if method == "write" {
-        if stream.request_started || stream.turnloop_responded {
+        if stream.request_started {
             queue_turnloop_stream_error(handle, "ERR_STREAM_WRITE_AFTER_END");
             return Some(bool_value(false));
         }
