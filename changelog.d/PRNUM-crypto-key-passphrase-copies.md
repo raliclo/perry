@@ -1,0 +1,1 @@
+**fix(crypto): a failed key export or generation leaves no copy of its passphrase in memory.** `privateKey.export`, `generateKeyPair` and `generateKeyPairSync` leaked the passphrase of the encoding, or the key text, when a later option was refused or a getter threw. The passphrase is now copied when the key is encoded, so a getter that changes it is seen, as in Node.

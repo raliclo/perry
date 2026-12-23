@@ -11,13 +11,14 @@ enum KeyFormat {
     Jwk,
 }
 
-/// A checked encoding. It owns all it needs, so encoding a key runs no program
-/// code between the check and the use.
-pub(crate) struct KeyEncoding {
+/// A checked encoding. Encoding a key runs no program code. The passphrase is
+/// copied then and not before: a later option can throw, which skips the
+/// destructor of a copy.
+pub(crate) struct KeyEncoding<'s> {
     format: KeyFormat,
     /// `spki`, `pkcs8`, `pkcs1` or `sec1`; empty for a JWK that names none.
     kind: &'static str,
-    passphrase: Option<Zeroizing<Vec<u8>>>,
+    passphrase: Option<perry_runtime::gc::RuntimeHandle<'s>>,
 }
 
 fn throw_incompatible(encoding: &str, reason: &str) -> ! {
@@ -34,13 +35,13 @@ pub(super) unsafe fn throw_invalid(name: &str, value: f64) -> ! {
 
 /// Node's `parseKeyEncoding` for a key being written. `name` is Node's spelling
 /// of the options, `key_type` the `asymmetricKeyType`.
-pub(crate) unsafe fn parse_key_encoding(
+pub(crate) unsafe fn parse_key_encoding<'s>(
+    scope: &'s perry_runtime::gc::RuntimeHandleScope,
     options: f64,
     name: &str,
     key_kind: KeyKind,
     key_type: &str,
-) -> KeyEncoding {
-    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+) -> KeyEncoding<'s> {
     let options = scope.root_nanbox_f64(options);
     let read = |field: &[u8]| {
         let value = object_field_value(options.get_nanbox_f64().to_bits(), field);
@@ -83,17 +84,18 @@ pub(crate) unsafe fn parse_key_encoding(
     KeyEncoding {
         format,
         kind,
-        passphrase: passphrase.map(Zeroizing::new),
+        passphrase: passphrase.map(|value| scope.root_nanbox_f64(value)),
     }
 }
 
 /// `publicKeyEncoding` or `privateKeyEncoding` of `generateKeyPair`'s options,
 /// `None` when the key is returned as a KeyObject.
-pub(super) unsafe fn keygen_encoding(
+pub(super) unsafe fn keygen_encoding<'s>(
+    scope: &'s perry_runtime::gc::RuntimeHandleScope,
     options: f64,
     key_kind: KeyKind,
     key_type: &str,
-) -> Option<KeyEncoding> {
+) -> Option<KeyEncoding<'s>> {
     let field = match key_kind {
         KeyKind::Public => "publicKeyEncoding",
         KeyKind::Private => "privateKeyEncoding",
@@ -107,12 +109,19 @@ pub(super) unsafe fn keygen_encoding(
     if !value_is_object(value) {
         throw_invalid(&name, value);
     }
-    let encoding = parse_key_encoding(value, &name, key_kind, key_type);
+    let encoding = parse_key_encoding(scope, value, &name, key_kind, key_type);
     // Node returns such a JWK in the clear; this refuses the request.
     if encoding.format == KeyFormat::Jwk && encoding.passphrase.is_some() {
         throw_jwk_encryption();
     }
     Some(encoding)
+}
+
+unsafe fn throw_not_encodable() -> ! {
+    perry_runtime::fs::validate::throw_error_with_code(
+        "The key cannot be encoded",
+        "ERR_CRYPTO_UNSUPPORTED_OPERATION",
+    )
 }
 
 /// `typeof value === "object"`, for a value that is not `null`.
@@ -122,37 +131,44 @@ unsafe fn value_is_object(value: f64) -> bool {
         && perry_runtime::symbol::js_is_symbol(value) == 0
 }
 
-impl KeyEncoding {
-    /// The key a KeyObject holds as `text`, in this encoding.
-    pub(crate) unsafe fn encode(&self, text: &str, key_kind: KeyKind, asym_type: u8) -> f64 {
+impl KeyEncoding<'_> {
+    /// The key a KeyObject holds as `text`, in this encoding. The error is what
+    /// throws, for the caller to call once `text` is gone.
+    pub(crate) unsafe fn encode(
+        &self,
+        text: &str,
+        key_kind: KeyKind,
+        asym_type: u8,
+    ) -> Result<f64, unsafe fn() -> !> {
         if self.format == KeyFormat::Jwk {
             return crate::webcrypto::key_object_jwk(text, key_kind, asym_type);
         }
+        let passphrase = self
+            .passphrase
+            .as_ref()
+            .map(|value| Zeroizing::new(argument_bytes(value.get_nanbox_f64())));
         // shortcut: an encrypted `pkcs1` / `sec1` PEM is written as encrypted
         // PKCS#8, not as OpenSSL's `DEK-Info` PEM; needs that KDF to change.
-        let kind = match &self.passphrase {
+        let kind = match &passphrase {
             Some(_) => "pkcs8",
             None => self.kind,
         };
         let pem = key_pem(text, key_kind, asym_type, kind)
             .map(Zeroizing::new)
-            .and_then(|pem| match &self.passphrase {
+            .and_then(|pem| match &passphrase {
                 Some(passphrase) => encrypt_private_pem(&pem, passphrase).map(Zeroizing::new),
                 None => Some(pem),
             });
         let Some(pem) = pem else {
-            perry_runtime::fs::validate::throw_error_with_code(
-                "The key cannot be encoded",
-                "ERR_CRYPTO_UNSUPPORTED_OPERATION",
-            )
+            return Err(throw_not_encodable);
         };
         if self.format == KeyFormat::Pem {
-            return string_value(pem.as_bytes());
+            return Ok(string_value(pem.as_bytes()));
         }
         let der = pem::decode_vec(pem.as_bytes()).map(|(_, der)| der);
-        nanbox_ptr(alloc_buffer_from_slice(&Zeroizing::new(
+        Ok(nanbox_ptr(alloc_buffer_from_slice(&Zeroizing::new(
             der.unwrap_or_default(),
-        )))
+        ))))
     }
 }
 

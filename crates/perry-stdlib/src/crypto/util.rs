@@ -240,8 +240,8 @@ pub(super) fn decrypt_private_der(der: &[u8], passphrase: &[u8]) -> Option<Strin
     pem::encode_string(PRIVATE_KEY_LABEL, pem::LineEnding::LF, key.as_bytes()).ok()
 }
 
-/// The passphrase an encoding option bag encrypts a private key with, `None`
-/// when it asks for no encryption. Any other request throws as node's
+/// The passphrase an encoding option bag encrypts a private key with, as the
+/// value given and unrooted, `None` when it asks for no encryption. Any other request throws as node's
 /// `parseKeyEncoding` does. `options_name` is node's spelling of the bag;
 /// `check_type` runs once a cipher is named, and throws for a type that has no
 /// encrypted form.
@@ -249,7 +249,7 @@ pub(super) unsafe fn encryption_passphrase(
     encoding_bits: u64,
     options_name: &str,
     check_type: impl FnOnce(),
-) -> Option<Vec<u8>> {
+) -> Option<f64> {
     use perry_runtime::validators::throw_invalid_arg_value;
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let encoding = scope.root_nanbox_f64(f64::from_bits(encoding_bits));
@@ -275,14 +275,10 @@ pub(super) unsafe fn encryption_passphrase(
     check_type();
     let cipher = string_from_jsvalue(cipher_value.bits()).unwrap_or_default();
     let value = field(b"passphrase");
-    let passphrase = if value.is_any_string() {
-        bytes_from_value_bits(value.bits())
-    } else {
-        super::mac::buffer_source_bytes(f64::from_bits(value.bits()))
-    };
-    let Some(passphrase) = passphrase else {
+    let passphrase = f64::from_bits(value.bits());
+    if !is_byte_source(passphrase) {
         refuse("passphrase", "is invalid", value);
-    };
+    }
     if !cipher.eq_ignore_ascii_case("aes-256-cbc") {
         perry_runtime::fs::validate::throw_error_with_code(
             "Unknown cipher",

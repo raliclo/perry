@@ -629,8 +629,9 @@ unsafe fn generate_key_pair(
     if !JSValue::from_bits(options.get_nanbox_f64().to_bits()).is_undefined() {
         perry_runtime::validators::validate_object(options.get_nanbox_f64(), "options");
     }
-    let public_encoding = keygen_encoding(options.get_nanbox_f64(), KeyKind::Public, key_type);
-    let private_encoding = keygen_encoding(options.get_nanbox_f64(), KeyKind::Private, key_type);
+    let encoding = |kind| keygen_encoding(&scope, options.get_nanbox_f64(), kind, key_type);
+    let (public_encoding, private_encoding) =
+        (encoding(KeyKind::Public), encoding(KeyKind::Private));
     let (public, private, asym_type) = match key_type {
         "ec" => {
             let key = EcSigningKey::generate(keygen_named_curve(options.get_nanbox_f64()));
@@ -680,12 +681,19 @@ unsafe fn generate_key_pair(
         return Ok(std::ptr::null_mut());
     };
     let pair = scope.root_raw_mut_ptr(js_object_alloc(0, 2));
+    let mut refused = None;
     for (name, text, kind, encoding) in [
         (&b"publicKey"[..], &public, KeyKind::Public, public_encoding),
         (b"privateKey", &*private, KeyKind::Private, private_encoding),
     ] {
         let key = match encoding {
-            Some(encoding) => encoding.encode(text, kind, asym_type),
+            Some(encoding) => match encoding.encode(text, kind, asym_type) {
+                Ok(key) => key,
+                Err(throw) => {
+                    refused = Some(throw);
+                    break;
+                }
+            },
             None => {
                 let key = js_string_from_bytes(text.as_ptr(), text.len() as u32);
                 mark_keyobject_string(key, kind, asym_type);
@@ -693,6 +701,10 @@ unsafe fn generate_key_pair(
             }
         };
         set_object_value_field(pair.get_raw_mut_ptr(), name, key);
+    }
+    drop(private);
+    if let Some(throw) = refused {
+        throw();
     }
     Ok(pair.get_raw_mut_ptr())
 }

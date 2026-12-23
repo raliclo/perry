@@ -176,11 +176,26 @@ pub(super) unsafe fn js_webcrypto_key_object_to_crypto_key(
 /// `asymmetricKeyObject.export({ format: "jwk" })`. A private key throws when
 /// `options` has a `passphrase`, because a JWK cannot be encrypted.
 pub(super) unsafe fn js_webcrypto_key_object_export_jwk(key_bits: f64, options: f64) -> f64 {
-    let (text, kind, asym_type) = key_object_text(key_bits);
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let key = scope.root_nanbox_f64(key_bits);
+    // Reading the passphrase can run a getter, so no key text is live then.
+    let (_, kind, _) = key_object_text(key_bits);
     if matches!(kind, KeyObjectKind::Private) {
         crate::crypto::util::refuse_jwk_export_encryption(options.to_bits());
     }
-    key_object_jwk(&text, kind, asym_type)
+    let jwk = {
+        let (text, kind, asym_type) = key_object_text(key.get_nanbox_f64());
+        key_object_jwk(&text, kind, asym_type)
+    };
+    jwk.unwrap_or_else(|throw| throw())
+}
+
+unsafe fn throw_jwk_unsupported() -> ! {
+    throw_type_error("KeyObject.export({ format: \"jwk\" }) is not supported for this key type")
+}
+
+unsafe fn throw_jwk_invalid() -> ! {
+    throw_dom_exception("DataError", "The key data is invalid")
 }
 
 /// The text, kind and type id of an asymmetric KeyObject.
@@ -199,8 +214,13 @@ unsafe fn key_object_text(key: f64) -> (Zeroizing<String>, KeyObjectKind, u8) {
     (Zeroizing::new(text), kind, asym_type)
 }
 
-/// The JWK of the key a KeyObject holds as `text`.
-pub(crate) unsafe fn key_object_jwk(text: &str, kind: KeyObjectKind, asym_type: u8) -> f64 {
+/// The JWK of the key a KeyObject holds as `text`. The error is what throws, for
+/// the caller to call once `text` is gone.
+pub(crate) unsafe fn key_object_jwk(
+    text: &str,
+    kind: KeyObjectKind,
+    asym_type: u8,
+) -> Result<f64, unsafe fn() -> !> {
     use crate::crypto::ec_sign::{
         is_ec_asym_type, parse_ec_public_key_pem, parse_ec_signing_key_pem,
     };
@@ -228,14 +248,11 @@ pub(crate) unsafe fn key_object_jwk(text: &str, kind: KeyObjectKind, asym_type: 
             let secret = parse_x25519_private_surrogate(text);
             okp_jwk_object("X25519", &public, secret.as_ref())
         }),
-        _ => throw_type_error(
-            "KeyObject.export({ format: \"jwk\" }) is not supported for this key type",
-        ),
+        _ => return Err(throw_jwk_unsupported),
     };
-    match object {
-        Some(obj) => f64::from_bits(JSValue::pointer(obj as *const u8).bits()),
-        None => throw_dom_exception("DataError", "The key data is invalid"),
-    }
+    object
+        .map(|obj| f64::from_bits(JSValue::pointer(obj as *const u8).bits()))
+        .ok_or(throw_jwk_invalid)
 }
 
 /// node's OKP JWK member order: `kty`, `crv`, `x`, then `d` for a private key.
@@ -267,8 +284,12 @@ pub(super) unsafe fn js_webcrypto_key_object_export_pem(key: f64, options: f64) 
         _ => "",
     };
     let encoding =
-        crate::crypto::key_encoding::parse_key_encoding(options, "options", kind, key_type);
-    encoding.encode(&key_object_text(key.get_nanbox_f64()).0, kind, asym_type)
+        crate::crypto::key_encoding::parse_key_encoding(&scope, options, "options", kind, key_type);
+    let encoded = {
+        let text = key_object_text(key.get_nanbox_f64()).0;
+        encoding.encode(&text, kind, asym_type)
+    };
+    encoded.unwrap_or_else(|throw| throw())
 }
 
 /// Read a registered CryptoKey's raw material straight out of its BufferHeader.

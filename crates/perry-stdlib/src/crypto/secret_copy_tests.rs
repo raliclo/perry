@@ -305,3 +305,40 @@ fn a_passphrase_with_a_nul_is_cut_in_the_error() {
         assert!(message.ends_with("xxx..."));
     }
 }
+
+unsafe fn generate_ec([options]: [f64; 1]) {
+    js_crypto_generate_key_pair_sync_ec_p256(options);
+}
+
+/// The passphrase of `privateKeyEncoding` outlives neither its own errors nor
+/// those of the options read after it.
+#[test]
+fn a_refused_key_generation_leaves_no_passphrase() {
+    for (format, cipher, getter, code) in [
+        ("pem", "nope", None, "ERR_CRYPTO_UNKNOWN_CIPHER"),
+        (
+            "jwk",
+            "aes-256-cbc",
+            None,
+            "ERR_CRYPTO_INCOMPATIBLE_KEY_OPTIONS",
+        ),
+        ("pem", "aes-256-cbc", None, "ERR_INVALID_ARG_TYPE"),
+        ("pem", "aes-256-cbc", Some("namedCurve"), "ERR_GETTER"),
+    ] {
+        let scope = RuntimeHandleScope::new();
+        let passphrase = scope.root_nanbox_f64(bytes(&[7; SECRET_LEN]));
+        let [format, cipher, encoding] = [format, cipher, "pkcs8"]
+            .map(|text| scope.root_nanbox_f64(unsafe { string_value(text.as_bytes()) }));
+        let members = [
+            ("format", format.get_nanbox_f64()),
+            ("type", encoding.get_nanbox_f64()),
+            ("cipher", cipher.get_nanbox_f64()),
+            ("passphrase", passphrase.get_nanbox_f64()),
+        ];
+        let options = unsafe {
+            let encoding = object(&members, None);
+            object(&[("privateKeyEncoding", encoding)], getter)
+        };
+        assert_no_copy_left(Some(code), [options], generate_ec);
+    }
+}
