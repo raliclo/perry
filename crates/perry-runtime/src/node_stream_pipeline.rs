@@ -734,15 +734,28 @@ pub(super) fn complete_collected_pipeline(callback: f64, value: f64) {
     }
 }
 
-/// A pipeline with a function stage whose source is a live Readable: its data
-/// can arrive after the pipeline starts, so no stage may be handed a snapshot
-/// of the chunks present now. Every other stage is a stream.
+/// A pipeline with a function stage where every later stage is a function or a
+/// stream. Such a pipeline runs live: no stage is handed a snapshot of the
+/// chunks present now, and no destination is written faster than it takes.
 fn pipeline_is_live(stages: &crate::gc::RuntimeHandle<'_>) -> bool {
-    async_iterator::is_live_readable(rooted_array_at(stages, 0))
-        && (1..rooted_array_len(stages)).all(|i| {
-            let stage = rooted_array_at(stages, i);
-            is_callable_value(stage) || is_pipeline_stream(stage)
-        })
+    (1..rooted_array_len(stages)).all(|i| {
+        let stage = rooted_array_at(stages, i);
+        is_callable_value(stage) || is_pipeline_stream(stage)
+    })
+}
+
+/// The pipeline's source as a Readable: a stream is one already, and a
+/// function's result or any other iterable becomes one.
+fn live_pipeline_source(source: f64) -> Result<f64, f64> {
+    if get_hidden_value(source, hidden_readable_flag_key()).is_some() {
+        return Ok(source);
+    }
+    let iterable = if is_callable_value(source) {
+        call_live_function_stage(source, f64::from_bits(TAG_UNDEFINED))?
+    } else {
+        source
+    };
+    catch_pipeline_throw(|| js_node_stream_readable_from(iterable))
 }
 
 /// Call a function stage with the live stream before it.
@@ -864,6 +877,13 @@ fn run_live_pipeline(
     let scope = crate::gc::RuntimeHandleScope::new();
     let ends_in_function = is_callable_value(rooted_array_at(stages, last));
     let returned = scope.root_nanbox_f64(rooted_array_at(stages, last));
+    match live_pipeline_source(rooted_array_at(stages, 0)) {
+        Ok(source) => rooted_array_set(stages, 0, source),
+        Err(err) => {
+            fail_collected_pipeline(stages, callback, err);
+            return returned.get_nanbox_f64();
+        }
+    }
     let mut piped = vec![false; len as usize];
     for i in 1..len {
         let stage = rooted_array_at(stages, i);
