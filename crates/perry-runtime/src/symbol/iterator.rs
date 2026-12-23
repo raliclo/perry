@@ -235,7 +235,7 @@ pub extern "C" fn js_get_iterator(val_f64: f64) -> f64 {
 
 /// Consumers differ in how they describe a missing method. Probing for it
 /// before GetIterator would run a getter or Proxy trap twice.
-pub(crate) fn get_iterator_or_throw(val_f64: f64, missing: fn(f64) -> !) -> f64 {
+pub fn get_iterator_or_throw(val_f64: f64, missing: fn(f64) -> !) -> f64 {
     #[cfg(any(test, all(target_os = "wasi", target_env = "p1")))]
     if let Some(iterator) = crate::web_ffi::members::iterator(val_f64) {
         return iterator;

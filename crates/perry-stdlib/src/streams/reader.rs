@@ -2,47 +2,16 @@
 
 use super::{
     box_promise, build_iter_result, close_pending, js_array_alloc, js_array_push, js_closure_alloc,
-    js_closure_get_capture_ptr, js_closure_set_capture_ptr, js_nanbox_get_pointer, js_object_alloc,
-    js_object_set_field, js_object_set_keys, js_promise_new, js_promise_reason, js_promise_reject,
-    js_promise_resolve, js_promise_state, js_promise_then, js_promise_value,
+    js_closure_get_capture_ptr, js_closure_set_capture_ptr, js_object_alloc, js_object_set_field,
+    js_object_set_keys, js_promise_new, js_promise_reject, js_promise_resolve, js_promise_then,
     js_readable_stream_cancel_inner, js_readable_stream_get_reader, js_stream_unwrap_handle,
-    js_string_from_bytes, js_value_is_promise, maybe_pull, provider_js_ffi_root_get_nanbox,
+    js_string_from_bytes, maybe_pull, provider_js_ffi_root_get_nanbox,
     provider_js_ffi_root_push_nanbox, provider_js_ffi_root_scope_enter,
     provider_js_ffi_root_scope_exit, reader_rec, reject_type_error, rejected_type_error, rs_rec,
-    state, stream_id, stream_value, transform, ArrayHeader, ClosureHeader, JSValue, JsFunctionInfo,
-    ObjectHeader, Promise, ReadableState, ReaderRef, RsRef, POINTER_MASK, TAG_UNDEFINED,
+    state, stream_id, stream_object_field, stream_value, transform, ArrayHeader, ClosureHeader,
+    JSValue, JsFunctionInfo, ObjectHeader, Promise, ReadableState, ReaderRef, RsRef, POINTER_MASK,
+    TAG_UNDEFINED,
 };
-
-pub(super) extern "C" fn readable_from_chunk_fulfilled(
-    closure: *const ClosureHeader,
-    _this: perry_runtime::closure::JsThis,
-    value: f64,
-) -> f64 {
-    if closure.is_null() {
-        return f64::from_bits(TAG_UNDEFINED);
-    }
-    let promise = perry_runtime::closure::closure_capture_ref(closure, 0) as *mut Promise;
-    unsafe {
-        let scope = perry_runtime::gc::RuntimeHandleScope::new();
-        let promise = scope.root_raw_mut_ptr(promise);
-        let result = build_iter_result(value.to_bits(), false);
-        js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
-    }
-    f64::from_bits(TAG_UNDEFINED)
-}
-
-pub(super) extern "C" fn readable_from_chunk_rejected(
-    closure: *const ClosureHeader,
-    _this: perry_runtime::closure::JsThis,
-    reason: f64,
-) -> f64 {
-    if closure.is_null() {
-        return f64::from_bits(TAG_UNDEFINED);
-    }
-    let promise = perry_runtime::closure::closure_capture_ref(closure, 0) as *mut Promise;
-    js_promise_reject(promise, reason);
-    f64::from_bits(TAG_UNDEFINED)
-}
 
 pub(super) unsafe fn resolve_reader_read_value(promise: *mut Promise, value_bits: u64) {
     if std::env::var("PERRY_JSON_PATH").as_deref() == Ok("1") {
@@ -54,58 +23,8 @@ pub(super) unsafe fn resolve_reader_read_value(promise: *mut Promise, value_bits
     }
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let promise = scope.root_raw_mut_ptr(promise);
-    let value_root = scope.root_nanbox_u64(value_bits);
-    let value = f64::from_bits(value_root.get_nanbox_u64());
-    if js_value_is_promise(value) == 0 {
-        let result = build_iter_result(value_bits, false);
-        js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
-        return;
-    }
-
-    let inner = js_nanbox_get_pointer(value) as *mut Promise;
-    if inner.is_null() {
-        let result = build_iter_result(value_bits, false);
-        js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
-        return;
-    }
-
-    let inner = scope.root_raw_mut_ptr(inner);
-    match js_promise_state(inner.get_raw_mut_ptr()) {
-        1 => {
-            let value = js_promise_value(inner.get_raw_mut_ptr());
-            let result = build_iter_result(value.to_bits(), false);
-            js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
-        }
-        2 => {
-            js_promise_reject(
-                promise.get_raw_mut_ptr(),
-                js_promise_reason(inner.get_raw_mut_ptr()),
-            );
-        }
-        _ => {
-            let fulfill =
-                js_closure_alloc(perry_runtime::fn_info!(readable_from_chunk_fulfilled, 1), 1);
-            let fulfill = scope.root_raw_mut_ptr(fulfill);
-            let reject =
-                js_closure_alloc(perry_runtime::fn_info!(readable_from_chunk_rejected, 1), 1);
-            let reject = scope.root_raw_mut_ptr(reject);
-            perry_runtime::closure::closure_set_capture_ref(
-                fulfill.get_raw_mut_ptr(),
-                0,
-                promise.get_raw_mut_ptr::<Promise>() as i64,
-            );
-            perry_runtime::closure::closure_set_capture_ref(
-                reject.get_raw_mut_ptr(),
-                0,
-                promise.get_raw_mut_ptr::<Promise>() as i64,
-            );
-            let _ = js_promise_then(
-                inner.get_raw_mut_ptr(),
-                fulfill.get_raw_mut_ptr(),
-                reject.get_raw_mut_ptr(),
-            );
-        }
-    }
+    let result = build_iter_result(value_bits, false);
+    js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
 }
 
 #[unsafe(no_mangle)]
@@ -211,11 +130,12 @@ pub unsafe extern "C" fn js_reader_read(reader_handle: f64) -> *mut Promise {
     promise.get_raw_mut_ptr()
 }
 
-pub(super) fn resolved_done_promise() -> f64 {
+fn resolved_done_promise(value: f64) -> f64 {
     unsafe {
         let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let value = scope.root_nanbox_f64(value);
         let promise = scope.root_raw_mut_ptr(js_promise_new());
-        let result = build_iter_result(TAG_UNDEFINED, true);
+        let result = build_iter_result(value.get_nanbox_u64(), true);
         js_promise_resolve(promise.get_raw_mut_ptr(), f64::from_bits(result));
         box_promise(promise.get_raw_mut_ptr())
     }
@@ -245,23 +165,66 @@ pub(super) extern "C" fn readable_stream_iterator_next(
     _this: perry_runtime::closure::JsThis,
 ) -> f64 {
     let reader = closure_capture_value_get(closure);
-    if reader.to_bits() == TAG_UNDEFINED {
-        return resolved_done_promise();
+    if !iterator_holds_lock(reader) {
+        return resolved_done_promise(f64::from_bits(TAG_UNDEFINED));
     }
     unsafe { box_promise(js_reader_read(reader)) }
 }
 
+/// The iterator's reader is released by `return()` only, which ends it.
+fn iterator_holds_lock(reader: f64) -> bool {
+    reader_rec(ReaderRef(stream_id(reader)))
+        .as_deref()
+        .is_some_and(|r| r.locked)
+}
+
+/// `return(value)`: cancels the stream with `value`, releases it, and answers
+/// `{ value, done: true }` once the cancel settled.
 pub(super) extern "C" fn readable_stream_iterator_return(
     closure: *const ClosureHeader,
     _this: perry_runtime::closure::JsThis,
+    value: f64,
 ) -> f64 {
-    let reader = closure_capture_value_get(closure);
-    if reader.to_bits() != TAG_UNDEFINED {
-        unsafe {
-            let _ = js_reader_release_lock(reader);
-        }
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let value = scope.root_nanbox_f64(value);
+    let reader = scope.root_nanbox_f64(closure_capture_value_get(closure));
+    if !iterator_holds_lock(reader.get_nanbox_f64()) {
+        return resolved_done_promise(value.get_nanbox_f64());
     }
-    resolved_done_promise()
+    unsafe {
+        let cancelled = scope.root_raw_mut_ptr(js_reader_cancel(
+            reader.get_nanbox_f64(),
+            value.get_nanbox_f64(),
+        ));
+        js_reader_release_lock(reader.get_nanbox_f64());
+        let done = closure_capture_value(
+            perry_runtime::fn_info!(readable_stream_iterator_returned, 0; with_declared(0)),
+            value.get_nanbox_f64(),
+        );
+        box_promise(js_promise_then(
+            cancelled.get_raw_mut_ptr(),
+            done,
+            std::ptr::null_mut(),
+        ))
+    }
+}
+
+/// `return(value)` of an iterator made with `preventCancel`.
+extern "C" fn readable_stream_iterator_release(
+    closure: *const ClosureHeader,
+    _this: perry_runtime::closure::JsThis,
+    value: f64,
+) -> f64 {
+    unsafe { js_reader_release_lock(closure_capture_value_get(closure)) };
+    resolved_done_promise(value)
+}
+
+extern "C" fn readable_stream_iterator_returned(
+    closure: *const ClosureHeader,
+    _this: perry_runtime::closure::JsThis,
+) -> f64 {
+    let value = closure_capture_value_get(closure);
+    f64::from_bits(unsafe { build_iter_result(value.to_bits(), true) })
 }
 
 pub(super) extern "C" fn readable_stream_iterator_self(
@@ -271,8 +234,17 @@ pub(super) extern "C" fn readable_stream_iterator_self(
     closure_capture_value_get(closure)
 }
 
-pub(super) unsafe fn build_readable_stream_iterator(stream_handle: f64) -> f64 {
-    let reader = js_readable_stream_get_reader(stream_handle);
+/// `stream.values(options)`; `for await` passes no options.
+pub(super) unsafe fn build_readable_stream_iterator(stream_handle: f64, options: f64) -> f64 {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream_handle);
+    let prevent_cancel = stream_object_field(options, b"preventCancel");
+    let return_info = if perry_runtime::value::js_is_truthy(prevent_cancel) != 0 {
+        perry_runtime::fn_info!(readable_stream_iterator_release, 1; with_declared(1))
+    } else {
+        perry_runtime::fn_info!(readable_stream_iterator_return, 1; with_declared(1))
+    };
+    let reader = js_readable_stream_get_reader(stream.get_nanbox_f64());
     // Every allocation and store below can collect: the iterator object, its
     // key list and the key strings live in root slots and are re-read from
     // them after each such call.
@@ -296,7 +268,7 @@ pub(super) unsafe fn build_readable_stream_iterator(stream_handle: f64) -> f64 {
     }
     for (index, info) in [
         perry_runtime::fn_info!(readable_stream_iterator_next, 0; with_declared(0)),
-        perry_runtime::fn_info!(readable_stream_iterator_return, 0; with_declared(0)),
+        return_info,
     ]
     .into_iter()
     .enumerate()
@@ -335,7 +307,7 @@ pub(super) unsafe fn build_readable_stream_iterator(stream_handle: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_readable_stream_values(stream_handle: f64) -> f64 {
-    build_readable_stream_iterator(stream_handle)
+    build_readable_stream_iterator(stream_handle, f64::from_bits(TAG_UNDEFINED))
 }
 
 #[unsafe(no_mangle)]

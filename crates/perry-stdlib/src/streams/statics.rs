@@ -52,9 +52,11 @@ mod tests {
             let id = source;
             assert!(js_stream_handle_is_registered(stream_id(id)));
             let reader = js_readable_stream_get_reader(id);
-            let result = js_reader_read(reader);
-            assert!(!result.is_null());
-            let result = scope.root_nanbox_f64(perry_runtime::promise::js_promise_result(result));
+            let read = scope.root_raw_mut_ptr(js_reader_read(reader));
+            while js_promise_run_microtasks() != 0 {}
+            let result = scope.root_nanbox_f64(perry_runtime::promise::js_promise_result(
+                read.get_raw_mut_ptr(),
+            ));
             let key = perry_runtime::js_string_from_bytes(b"value".as_ptr(), 5);
             let value = perry_runtime::js_object_get_field_by_name(
                 perry_runtime::js_nanbox_get_pointer(result.get_nanbox_f64())

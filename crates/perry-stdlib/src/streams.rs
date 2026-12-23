@@ -41,14 +41,10 @@ unsafe extern "C" {
     fn provider_js_array_push(array: *mut ArrayHeader, value: JSValue) -> *mut ArrayHeader;
     #[link_name = "js_array_get"]
     fn provider_js_array_get(array: *const ArrayHeader, index: u32) -> JSValue;
-    #[link_name = "js_array_is_array"]
-    fn provider_js_array_is_array(value: f64) -> f64;
     #[link_name = "js_array_length"]
     fn provider_js_array_length(array: *const ArrayHeader) -> u32;
     #[link_name = "js_array_push_f64"]
     fn provider_js_array_push_f64(array: *mut ArrayHeader, value: f64) -> *mut ArrayHeader;
-    #[link_name = "js_iterator_to_array"]
-    fn provider_js_iterator_to_array(iterator: f64) -> *mut ArrayHeader;
     #[link_name = "js_assimilate_thenable"]
     fn provider_js_assimilate_thenable(value: f64) -> f64;
     #[link_name = "js_closure_alloc"]
@@ -157,20 +153,12 @@ fn js_array_get(array: *const ArrayHeader, index: u32) -> JSValue {
     provider_call!(provider_js_array_get(array, index))
 }
 
-fn js_array_is_array(value: f64) -> f64 {
-    provider_call!(provider_js_array_is_array(value))
-}
-
 fn js_array_length(array: *const ArrayHeader) -> u32 {
     provider_call!(provider_js_array_length(array))
 }
 
 fn js_array_push_f64(array: *mut ArrayHeader, value: f64) -> *mut ArrayHeader {
     provider_call!(provider_js_array_push_f64(array, value))
-}
-
-fn js_iterator_to_array(iterator: f64) -> *mut ArrayHeader {
-    provider_call!(provider_js_iterator_to_array(iterator))
 }
 
 fn js_assimilate_thenable(value: f64) -> f64 {
@@ -377,6 +365,7 @@ mod expando;
 mod native_properties;
 pub(crate) use native_properties::{native_property_bag, set_native_property_bag};
 mod controller;
+mod from_iterable;
 mod from_source;
 mod gc;
 mod idalloc;
@@ -400,12 +389,10 @@ pub use controller::{
     js_readable_stream_controller_close, js_readable_stream_controller_desired_size,
     js_readable_stream_controller_enqueue, js_readable_stream_controller_error,
 };
-#[cfg(test)]
-use from_source::call_iterator_next;
+pub use from_iterable::js_readable_stream_from_iterable;
 pub(crate) use from_source::has_async_iterator;
 pub use from_source::{
-    js_jsx_render_stream_from_value, js_readable_stream_from_blob,
-    js_readable_stream_from_iterable, js_readable_stream_from_response,
+    js_jsx_render_stream_from_value, js_readable_stream_from_blob, js_readable_stream_from_response,
 };
 pub(crate) use readable::{
     alloc_closed_readable, alloc_errored_readable, alloc_readable_from_bytes,
