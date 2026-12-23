@@ -130,6 +130,19 @@ fn a_constant_table_member_is_not_claimed_absent() {
         );
         let l = site(&src, "yes");
         assert!(!l.contains("verdict=dead"), "{module}.{member}: {l}");
+        // The same member read by a key the program computes.
+        let (table, name) = member.split_once('.').expect("table.member");
+        let src = format!(
+            r#"
+            import * as m from "node:{module}";
+            const plain: any = {{ yes: 1, no: 2 }};
+            const key: string = process.argv.length > 99 ? "none" : "{name}";
+            const c: any = (m.{table} as any)[key];
+            if (c) console.log(plain.yes);
+            "#
+        );
+        let l = site(&src, "yes");
+        assert!(!l.contains("verdict=dead"), "{module}.{table}[key]: {l}");
     }
     let src = r#"
         import * as os from "node:os";

@@ -147,6 +147,8 @@ fn realmval_every_host_member_has_a_value() {
         // states none: that read is unknown.
         let entry = crate::builtins::members::realm_entry(md).expect("declared");
         if crate::builtins::members::members_unstated(entry) {
+            let read = format!("(M{i} as any)[k]");
+            assert_eq!(top_reads(&prelude, vec![read.clone()]), [read], "{md}");
             skipped.push(md);
         } else {
             reads.push(format!("(M{i} as any)[k]"));
