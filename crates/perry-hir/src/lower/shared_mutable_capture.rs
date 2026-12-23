@@ -1619,11 +1619,85 @@ fn rewrite_stmt(stmt: &mut Stmt, shared: &HashSet<LocalId>, index_uses: &HashSet
     }
 }
 
+/// The list and set nodes that name their receiver by its local
+/// (`ArrayPush { array_id }`), as the method call they came from: the local of
+/// a cell holds the cell, not the list.
+fn list_method_call(expr: &mut Expr, cells: &HashSet<LocalId>) -> Option<Expr> {
+    let id = match expr {
+        Expr::ArrayPush { array_id: id, .. }
+        | Expr::ArrayPushSpread { array_id: id, .. }
+        | Expr::ArrayUnshift { array_id: id, .. }
+        | Expr::ArraySplice { array_id: id, .. }
+        | Expr::ArrayCopyWithin { array_id: id, .. }
+        | Expr::SetAdd { set_id: id, .. }
+        | Expr::ArrayPop(id)
+        | Expr::ArrayShift(id) => *id,
+        _ => return None,
+    };
+    if !cells.contains(&id) {
+        return None;
+    }
+    let method = |name: &str| {
+        Box::new(Expr::PropertyGet {
+            object: Box::new(Expr::LocalGet(id)),
+            property: name.to_string(),
+            byte_offset: 0,
+            byte_end: 0,
+        })
+    };
+    let (name, args) = match std::mem::replace(expr, Expr::Undefined) {
+        Expr::ArrayPushSpread { source, .. } => {
+            return Some(Expr::CallSpread {
+                callee: method("push"),
+                args: vec![CallArg::Spread(*source)],
+                type_args: Vec::new(),
+                byte_offset: 0,
+                byte_end: 0,
+                callee_text: None,
+            });
+        }
+        Expr::ArrayPush { value, .. } => ("push", vec![*value]),
+        Expr::ArrayUnshift { value, .. } => ("unshift", vec![*value]),
+        Expr::SetAdd { value, .. } => ("add", vec![*value]),
+        Expr::ArraySplice {
+            start,
+            delete_count,
+            items,
+            ..
+        } => {
+            let mut args = vec![*start];
+            args.extend(delete_count.map(|count| *count));
+            args.extend(items);
+            ("splice", args)
+        }
+        Expr::ArrayCopyWithin {
+            target, start, end, ..
+        } => {
+            let mut args = vec![*target, *start];
+            args.extend(end.map(|end| *end));
+            ("copyWithin", args)
+        }
+        Expr::ArrayPop(_) => ("pop", Vec::new()),
+        _ => ("shift", Vec::new()),
+    };
+    Some(Expr::Call {
+        callee: method(name),
+        args,
+        type_args: Vec::new(),
+        byte_offset: 0,
+        byte_end: 0,
+        callee_text: None,
+    })
+}
+
 pub(super) fn rewrite_expr(
     expr: &mut Expr,
     shared: &HashSet<LocalId>,
     index_uses: &HashSet<LocalId>,
 ) {
+    if let Some(call) = list_method_call(expr, index_uses) {
+        *expr = call;
+    }
     match expr {
         // A member's write to a captured local arrives wrapped by the field
         // propagation of `synthesize_class_captures`:

@@ -86,3 +86,23 @@ fn a_closure_of_the_head_keeps_the_binding_of_the_head() {
         if matches!(init.as_ref(), Stmt::Expr(Expr::LocalSet(_, value))
             if matches!(value.as_ref(), Expr::Array(..))))));
 }
+
+/// `q.push(x)` names `q` in the node itself; on a cell it is a method call on
+/// the list, and no node pushes onto the cell.
+#[test]
+fn a_list_in_a_cell_is_reached_by_method_calls() {
+    let hir = lower(
+        "for (let q = [3]; q.length; (() => { q = q.slice(1); })()) { q.push(1); q.push(...[2]); q.unshift(0); q.splice(0, 1, 5); q.pop(); q.shift(); q.copyWithin(0, 1); }",
+    );
+    let text = format!("{:?}", hir.init);
+    for node in [
+        "ArrayPush",
+        "ArrayUnshift",
+        "ArraySplice",
+        "ArrayPop",
+        "ArrayShift",
+        "ArrayCopyWithin {",
+    ] {
+        assert!(!text.contains(node), "{node}: {text}");
+    }
+}
