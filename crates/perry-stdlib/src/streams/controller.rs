@@ -235,14 +235,18 @@ pub unsafe extern "C" fn js_readable_stream_controller_error(
     stream_handle: f64,
     reason: f64,
 ) -> f64 {
-    let id = controller_stream_id(stream_handle);
-    // #5989: erroring a tee'd source errors both branches.
-    if tee_branches_of(id).is_some() {
-        tee_error_branches(id, reason.to_bits());
-        return f64::from_bits(TAG_UNDEFINED);
-    }
-    error_readable_stream(id, reason.to_bits());
+    error_source(controller_stream_id(stream_handle), reason.to_bits());
     f64::from_bits(TAG_UNDEFINED)
+}
+
+/// ReadableStreamDefaultControllerError, from `controller.error()` or a pull
+/// that threw or rejected. A tee'd source errors both branches (#5989).
+pub(super) unsafe fn error_source(stream_id: usize, reason_bits: u64) {
+    if tee_branches_of(stream_id).is_some() {
+        tee_error_branches(stream_id, reason_bits);
+    } else {
+        error_readable_stream(stream_id, reason_bits);
+    }
 }
 
 #[unsafe(no_mangle)]

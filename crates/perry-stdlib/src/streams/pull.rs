@@ -1,7 +1,7 @@
 //! The readable side's underlying-source driver: `start()`, the pull microtask and its settlement, and draining the read requests a close or error leaves pending.
 
 use super::{
-    build_iter_result, byob, controller_value, error_readable_stream, js_closure_alloc,
+    build_iter_result, byob, controller::error_source, controller_value, js_closure_alloc,
     js_closure_call0, js_closure_call1, js_closure_get_capture_ptr, js_closure_set_capture_ptr,
     js_promise_reject, js_promise_resolve, js_promise_then, js_readable_stream_controller_close,
     js_readable_stream_controller_enqueue, js_value_is_promise, native, readable_clear_algorithms,
@@ -110,7 +110,7 @@ pub(super) extern "C" fn readable_pull_microtask(
                     if let Some(s) = rs_rec(RsRef(stream_id)).as_deref_mut() {
                         s.pulling = false;
                     }
-                    error_readable_stream(stream_id, exc.to_bits());
+                    error_source(stream_id, exc.to_bits());
                 }
             }
         }
@@ -159,7 +159,7 @@ pub(super) extern "C" fn readable_pull_rejected(
             }
         };
         if should_error {
-            error_readable_stream(stream_id, reason.to_bits());
+            error_source(stream_id, reason.to_bits());
         }
     }
     f64::from_bits(TAG_UNDEFINED)
