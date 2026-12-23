@@ -1087,6 +1087,8 @@ unsafe fn dispatch_decoded(this: f64, method: &str, data: f64, encoding: f64) ->
     let this = scope.root_nanbox_f64(this);
     let bytes = encoded_argument_bytes(data, Some(tag));
     let data = nanbox_pointer_f64(alloc_buffer_from_slice(&bytes) as usize);
+    // The setter can throw, and a throw runs no destructors.
+    drop(bytes);
     dispatch_cipher(this.get_nanbox_f64(), method, &[data])
 }
 
