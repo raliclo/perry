@@ -431,6 +431,10 @@ fn a_program_that_may_take_an_uncaught_error_is_detected() {
         "for (const name of process.argv) { process.addListener(name as any, () => {}); }",
         "function f(name: any) { return () => process.prependListener(name, () => {}); } f(1)();",
         "import proc from \"node:process\"; proc.once(proc.argv[2] as any, () => {});",
+        "process?.on(process.argv[2] as any, () => {});",
+        "process.once?.(process.argv[2] as any, () => {});",
+        "process?.addListener?.(process.argv[2] as any, () => {});",
+        "function f(name: any) { return () => globalThis.process?.on(name, () => {}); } f(1)();",
     ] {
         assert!(detect_for_source(source).may_take_uncaught, "{source}");
     }
@@ -438,6 +442,8 @@ fn a_program_that_may_take_an_uncaught_error_is_detected() {
         "console.log(1);",
         "process.on(\"exit\", () => console.log(process.argv[2]));",
         "import { EventEmitter } from \"node:events\"; const e = new EventEmitter(); e.on(process.argv[2], () => {});",
+        "import { EventEmitter } from \"node:events\"; const e = new EventEmitter(); e?.on(process.argv[2], () => {});",
+        "process?.on(\"exit\", () => console.log(process.argv[2]));",
     ] {
         assert!(!detect_for_source(source).may_take_uncaught, "{source}");
     }

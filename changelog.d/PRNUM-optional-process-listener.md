@@ -1,0 +1,1 @@
+An error thrown by top-level code reaches an `uncaughtException` listener that was registered with a computed event name through an optional chain (`process?.on(name, ..)`, `process.on?.(name, ..)`) or through `globalThis.process`. The program ended without asking the listener.
