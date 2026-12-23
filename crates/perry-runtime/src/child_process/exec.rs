@@ -7,7 +7,6 @@ use sync_run::{
     cp_run_to_completion,
 };
 
-use crate::buffer::StringTooLong;
 use crate::closure::{
     js_closure_alloc, js_closure_get_capture_ptr, js_closure_set_capture_ptr, ClosureHeader,
 };
@@ -249,8 +248,8 @@ crate::realm_decl! { "node:child_process.exec", effects = { coerce(arg(0), ToPri
 ///
 /// `arg1`/`arg2` carry `(options, callback)`. The callback can sit in either
 /// slot — `exec(cmd, cb)` puts it in `arg1`, `exec(cmd, options, cb)` in
-/// `arg2` — so it's located the same way the fs callbacks disambiguate. With
-/// no callback we preserve the legacy behavior of returning the stdout string.
+/// `arg2` — so it's located the same way the fs callbacks disambiguate. It may
+/// be left out: the call returns the ChildProcess either way.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_child_process_exec(cmd_ptr: *const StringHeader, arg1: f64, arg2: f64) -> f64 {
     cp_require_process_support();
@@ -310,35 +309,9 @@ pub extern "C" fn js_child_process_exec(cmd_ptr: *const StringHeader, arg1: f64,
     cp_apply_options(&mut command, arg1);
     let run_options = cp_read_async_run_options(arg1);
 
-    if cb.is_null() {
-        // Legacy no-callback shape — run synchronously and return stdout
-        // (Buffer or string per `encoding`). Node returns a ChildProcess here;
-        // Perry keeps the historical buffered-stdout return for this form.
-        return cp_exec_buffered_stdout(command, run_options, mode).unwrap_or_else(
-            |StringTooLong| {
-                drop(cmd_str);
-                crate::string::throw_invalid_string_length()
-            },
-        );
-    }
-
-    // With a callback, run asynchronously: off the main thread, with the
-    // callback fired on a later event-loop tick (#4912).
+    // Run asynchronously: off the main thread, with the callback, if there is
+    // one, fired on a later event-loop tick (#4912).
     reactor::cp_exec_async(command, cmd_str, None, cb_val, run_options, mode)
-}
-
-/// The legacy no-callback `exec` / `execFile` form: run to completion and box
-/// stdout. Consumes the run's inputs so an over-long text releases the
-/// captured output before the caller throws `exec`'s `RangeError: Invalid
-/// string length` (node's join of the decoded chunks).
-fn cp_exec_buffered_stdout(
-    command: Command,
-    run_options: sync_run::CpRunOptions,
-    mode: CpOutput,
-) -> Result<f64, crate::buffer::StringTooLong> {
-    let run = cp_run_to_completion(command, &run_options);
-    let (stdout_bytes, _) = cp_exec_callback_output_bytes(&run, &run_options);
-    cp_try_box_output(stdout_bytes, &mode)
 }
 
 /// The `args`, `options` and `callback` of an `execFile` call, each of which may
@@ -365,9 +338,9 @@ fn exec_file_arguments(args: f64, opts: f64, cb: f64) -> (f64, f64, f64) {
 crate::realm_decl! { "node:child_process.execFile", effects = { coerce(arg(0), ToPrimitive); coerce(arg(0), ShallowInspect); reads(arg(1)); coerce(elems(arg(1)), ToPrimitive); coerce(arg(1), ShallowInspect); reads(values(arg(1))); coerce(values(arg(1)), ShallowInspect); path(field(arg(1), cwd)); coerce(field(arg(1), env), OwnKeys); coerce(values(field(arg(1), env)), ToPrimitive); coerce(values(proto(field(arg(1), env))), ToPrimitive); stores(prim(str) -> field(field(arg(1), env), NODE_V8_COVERAGE)); stores(prim(str) -> field(field(arg(1), env), NODE_OPTIONS)); reads(field(elems(field(arg(1), stdio)), fd), field(elems(field(arg(1), stdio)), _handle)); reads(field(field(arg(1), signal), aborted), field(field(arg(1), signal), reason)); calls(field(field(arg(1), signal), addEventListener), this = field(arg(1), signal), args = [prim(str), unknown, fresh(Object.prototype)]); reads(values(arg(2))); coerce(values(arg(2)), ShallowInspect); path(field(arg(2), cwd)); coerce(field(arg(2), env), OwnKeys); coerce(values(field(arg(2), env)), ToPrimitive); coerce(values(proto(field(arg(2), env))), ToPrimitive); stores(prim(str) -> field(field(arg(2), env), NODE_V8_COVERAGE)); stores(prim(str) -> field(field(arg(2), env), NODE_OPTIONS)); reads(field(elems(field(arg(2), stdio)), fd), field(elems(field(arg(2), stdio)), _handle)); reads(field(field(arg(2), signal), aborted), field(field(arg(2), signal), reason)); calls(field(field(arg(2), signal), addEventListener), this = field(arg(2), signal), args = [prim(str), unknown, fresh(Object.prototype)]); calls(arg(1), this = prim(undefined), args = [prim(null) | unknown, prim(str) | fresh(Buffer.prototype), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(2), this = prim(undefined), args = [prim(null) | unknown, prim(str) | fresh(Buffer.prototype), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(3), this = prim(undefined), args = [prim(null) | unknown, prim(str) | fresh(Buffer.prototype), prim(str) | fresh(Buffer.prototype)], throws = host); throws(fresh(TypeError.prototype) | fresh(RangeError.prototype) | runtime_error); stores(fresh); returns(unknown) } }
 /// `child_process.execFile(file[, args][, options][, callback])` — like `exec`
 /// but runs `file` directly (no shell). The callback fires with
-/// `(err, stdout, stderr)`; with no callback the stdout (Buffer/string per
-/// `encoding`) is returned. On failure the error carries
-/// `code`/`signal`/`killed`/`cmd`.
+/// `(err, stdout, stderr)`. On failure the error carries
+/// `code`/`signal`/`killed`/`cmd`. Returns the ChildProcess, with or without a
+/// callback.
 /// #1780/#1935/#1937.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_child_process_exec_file(
@@ -421,18 +394,8 @@ pub extern "C" fn js_child_process_exec_file(
     cp_apply_options(&mut command, opts.get_nanbox_f64());
     let run_options = cp_read_async_run_options(opts.get_nanbox_f64());
 
-    if !has_cb {
-        // Legacy no-callback shape — run synchronously, return stdout.
-        return cp_exec_buffered_stdout(command, run_options, mode).unwrap_or_else(
-            |StringTooLong| {
-                drop((file_str, arg_strs));
-                crate::string::throw_invalid_string_length()
-            },
-        );
-    }
-
-    // With a callback, run asynchronously: off the main thread, callback on a
-    // later event-loop tick (#4912). `cp_exec_async` roots the callback
+    // Run asynchronously: off the main thread, the callback, if there is one,
+    // on a later event-loop tick (#4912). `cp_exec_async` roots the callback
     // until the live-child record holds it.
     reactor::cp_exec_async(
         command,

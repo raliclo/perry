@@ -1,0 +1,1 @@
+`child_process.exec()` and `execFile()` without a callback return a ChildProcess at once, as in Node. They ran the program to its end and returned its output as a string. A program that cannot be started gives the child its `error` and `close` events.

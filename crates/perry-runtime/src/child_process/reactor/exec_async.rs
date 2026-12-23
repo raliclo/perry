@@ -159,7 +159,7 @@ fn cp_exec_launch(
             cp.get_nanbox_f64()
         }
         Err((error, pipes)) => {
-            cp_attach_pipe_sockets(&scope, cp.get_nanbox_f64(), &kinds, pipes);
+            cp_attach_failed_pipe_sockets(cp.get_nanbox_f64(), &kinds, pipes, false);
             exec.cb_bits = cb.get_nanbox_u64();
             cp_exec_spawn_failed(cp.get_nanbox_f64(), exec, &error)
         }
@@ -295,7 +295,8 @@ fn cp_exec_launch(
 }
 
 /// Could not spawn at all (ENOENT, EACCES…). Build the same callback error
-/// the sync path produced and fire it on a later tick.
+/// the sync path produced and fire it on a later tick, then the child's
+/// `'error'` and `'close'`.
 fn cp_exec_spawn_failed(cp: f64, exec: Box<CpExecPending>, error: &std::io::Error) -> f64 {
     // The callback arguments allocate: the ChildProcess and the callback are
     // rooted across them.
@@ -322,7 +323,22 @@ fn cp_exec_spawn_failed(cp: f64, exec: Box<CpExecPending>, error: &std::io::Erro
         &exec.mode,
     )
     .unwrap_or_else(|_| crate::string::throw_invalid_string_length());
-    cp_defer_exec_callback(cb.get_nanbox_f64(), err, out, errout);
+    let [err, out, errout] = [err, out, errout].map(|value| scope.root_nanbox_f64(value));
+    cp_set_field(cp.get_nanbox_f64(), b"__cpError", err.get_nanbox_f64());
+    let errno = super::super::cp_errno_number(super::super::cp_io_error_code(error));
+    cp_set_field(cp.get_nanbox_f64(), b"exitCode", errno);
+    cp_defer_exec_callback(
+        cb.get_nanbox_f64(),
+        err.get_nanbox_f64(),
+        out.get_nanbox_f64(),
+        errout.get_nanbox_f64(),
+    );
+    let events = js_closure_alloc(
+        crate::fn_info!(super::super::failed_spawn::emit_exec_error_then_close, 0; with_declared(0)),
+        1,
+    );
+    js_closure_set_capture_ptr(events, 0, cp.get_nanbox_u64() as i64);
+    crate::timer::schedule_native_immediate(events as i64, &[], "PIPEWRAP");
     cp.get_nanbox_f64()
 }
 
