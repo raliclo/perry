@@ -1149,6 +1149,21 @@ extern "C" fn single_value_iterator_return(
     readable_iterator_done()
 }
 
+/// Whether a Readable can have chunks beyond its buffer: every one but a
+/// `Readable.from(array)`, whose buffer is its whole content.
+pub(crate) fn is_live_readable(stream: f64) -> bool {
+    get_hidden_value(stream, hidden_readable_flag_key()).is_some()
+        && (get_hidden_value(stream, READABLE_SOURCE_ITERATOR_KEY).is_some()
+            || get_hidden_value(stream, hidden_readable_live_push_key())
+                .is_none_or(|live| live.to_bits() != TAG_FALSE))
+}
+
+/// The async iterator of a live Readable. The chunks buffered now are not the
+/// stream: a consumer that takes them for it loses what comes later.
+pub(crate) fn live_readable_iterator(stream: f64) -> Option<f64> {
+    is_live_readable(stream).then(|| build_readable_async_iterator(stream, true))
+}
+
 /// Install node:stream's async iterator on a readable that is *not* a node:stream
 /// Readable (an `fs` read stream, a child's `stdout`/`stderr`). The iterator is
 /// event-driven — it attaches persistent `data`/`end`/`error` listeners and settles
