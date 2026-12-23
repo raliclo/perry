@@ -71,6 +71,18 @@ fn queue_destroy_events(stream: f64, err: f64) {
     crate::builtins::js_queue_microtask(closure as i64);
 }
 
+/// The `_destroy` that `stream.destroy()` runs. node calls
+/// `this._destroy(err, cb)`: the method of a subclass, or one the program
+/// assigned at any time. A native body found there is not an override; the
+/// stream's constructor recorded the hook it needs.
+fn destroy_hook(stream: f64) -> Option<f64> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let visible = crate::runtime_state_key!(b"_destroy").read_value(stream.get_nanbox_f64());
+    super::constructors::user_hook(visible)
+        .or_else(|| get_hidden_value(stream.get_nanbox_f64(), super::STREAM_DESTROY_KEY))
+}
+
 pub(super) fn destroy_stream(stream: f64, err: f64) {
     // An `fs.WriteStream` keeps its state and listeners in the fs registry,
     // so only the fs destroy applies; destroying it again is a no-op, as in
@@ -104,13 +116,15 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
         set_hidden_value(stream, Slot::DestroyError, err);
     }
     super::write_state::queue_error_buffer(rooted[0].get_nanbox_f64());
-    let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
-    if let Some(destroy) = get_hidden_value(stream, super::STREAM_DESTROY_KEY) {
+    if let Some(destroy) = destroy_hook(rooted[0].get_nanbox_f64()) {
         if super::is_callable_value(destroy) {
+            let destroy = scope.root_nanbox_f64(destroy);
             let cb = js_closure_alloc(
                 crate::fn_info!(ns_destroy_option_done, 1; with_declared(1)),
                 2,
             );
+            let destroy = destroy.get_nanbox_f64();
+            let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
             js_closure_set_capture_f64(cb, 0, stream);
             js_closure_set_capture_f64(cb, 1, err);
             let cb_value = f64::from_bits(JSValue::pointer(cb as *const u8).bits());
@@ -131,6 +145,7 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
             return;
         }
     }
+    let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
     queue_destroy_events(stream, err);
 }
 
