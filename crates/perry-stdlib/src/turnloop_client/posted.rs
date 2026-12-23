@@ -66,6 +66,7 @@ impl AgentJob for PostedRequest {
                     syscall: None,
                     aborted: false,
                     abort_reason: 0,
+                    upload: 0,
                 }),
             );
         }

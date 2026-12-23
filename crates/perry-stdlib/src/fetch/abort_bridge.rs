@@ -167,6 +167,11 @@ pub(super) fn reject_if_aborted(signal: &RuntimeHandle<'_>, promise_ptr: usize) 
     })
 }
 
+/// The reason of an aborted `signal`.
+pub(super) fn abort_reason(signal: &RuntimeHandle<'_>) -> f64 {
+    signal.with_mut_ptr(perry_runtime::event_target_hook_slots::js_abort_signal_reason)
+}
+
 pub(super) fn signal_key(signal: &RuntimeHandle<'_>) -> usize {
     signal.with_mut_ptr::<perry_runtime::ObjectHeader, _>(|ptr| ptr as usize)
 }

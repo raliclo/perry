@@ -31,7 +31,9 @@
 //! the exchange's owning agent, never on a separate network worker.
 
 use crate::common::async_bridge::{queue_deferred_resolution, queue_promise_resolution};
-use crate::turnloop_client::{self, ClientError, Outcome, RequestSpec, ResponseOut, Sink};
+use crate::turnloop_client::{
+    self, BodySource, ClientError, Outcome, RequestSpec, ResponseOut, Sink,
+};
 use perry_runtime::gc::RuntimeHandle;
 
 use super::{
@@ -71,6 +73,7 @@ pub(super) fn engine_redirect(
 /// `FetchInputs`.
 pub(crate) fn dispatch_inputs(
     inputs: super::request_handle::FetchInputs,
+    upload: Option<BodySource>,
     signal: Option<&RuntimeHandle<'_>>,
     promise_ptr: usize,
 ) {
@@ -82,7 +85,7 @@ pub(crate) fn dispatch_inputs(
         custom_headers,
         redirect,
     } = inputs;
-    dispatch(
+    dispatch_with(
         FetchDispatch {
             url,
             method,
@@ -90,6 +93,7 @@ pub(crate) fn dispatch_inputs(
             body,
             redirect,
         },
+        upload,
         signal,
         promise_ptr,
     );
@@ -115,6 +119,7 @@ pub(crate) fn dispatch_stream(
         body,
         redirect: turnloop_http::client::RedirectMode::Follow,
         abort_key: None,
+        upload: None,
     };
     let (url, method) = (spec.url.clone(), spec.method.clone());
     let sink = Sink {
@@ -175,10 +180,25 @@ fn stream_done(ctx: usize, outcome: Outcome) {
 /// `signal` stays a handle until the request is submitted: its address is the
 /// cancellation key, and the allocations before the submission can move it.
 pub(crate) fn dispatch(
-    dispatch: FetchDispatch,
+    request: FetchDispatch,
     signal: Option<&RuntimeHandle<'_>>,
     promise_ptr: usize,
 ) {
+    dispatch_with(request, None, signal, promise_ptr);
+}
+
+/// [`dispatch`] with a body that is sent while `upload` produces it.
+fn dispatch_with(
+    dispatch: FetchDispatch,
+    upload: Option<BodySource>,
+    signal: Option<&RuntimeHandle<'_>>,
+    promise_ptr: usize,
+) {
+    let unsent = || {
+        if let Some(source) = upload {
+            (source.done)(source.id, false);
+        }
+    };
     if super::scheme_fetch::settle(
         &dispatch.url,
         &dispatch.method,
@@ -186,11 +206,13 @@ pub(crate) fn dispatch(
         signal,
         promise_ptr,
     ) {
+        unsent();
         return;
     }
     // Refused before the request is built, so the answer does not depend on
     // the transport. See `forbidden_header_failure`.
     if let Some(failure) = super::forbidden_header_failure(&dispatch.headers) {
+        unsent();
         queue_promise_resolution(promise_ptr, false, failure.into_js_bits());
         return;
     }
@@ -201,6 +223,7 @@ pub(crate) fn dispatch(
         body: dispatch.body,
         redirect: engine_redirect(dispatch.redirect),
         abort_key: None,
+        upload,
     };
     let (url, method) = (spec.url.clone(), spec.method.clone());
     let (stream, ctx) = crate::streams::alloc_native_readable(
@@ -221,6 +244,7 @@ pub(crate) fn dispatch(
     spec.abort_key = signal.map(super::abort_bridge::signal_key);
     if let Err(declined) = turnloop_client::submit(spec, sink) {
         turnloop_client::note_declined();
+        unsent();
         crate::streams::take_native_promise(stream);
         let rejection = Rejection::for_declined(declined, &url, &method);
         queue_deferred_resolution(promise_ptr, false, move || rejection.into_js_bits());
@@ -306,6 +330,10 @@ fn response_settle(stream: crate::streams::RsRef, outcome: Outcome) {
             Outcome::Err(error) if error.aborted => {
                 super::abort_bridge::reject_aborted(promise as usize, error.abort_reason)
             }
+            Outcome::Err(error) if error.upload != 0 => {
+                let bits = upload_failure_bits(error.upload, b"fetch failed");
+                queue_promise_resolution(promise as usize, false, bits);
+            }
             Outcome::Err(error) => {
                 let failure = failure_for(error);
                 queue_deferred_resolution(promise as usize, false, move || failure.into_js_bits());
@@ -325,6 +353,8 @@ fn response_settle(stream: crate::streams::RsRef, outcome: Outcome) {
             Outcome::Err(error) => {
                 let bits = if error.aborted {
                     super::abort_bridge::aborted_bits(error.abort_reason)
+                } else if error.upload != 0 {
+                    upload_failure_bits(error.upload, b"terminated")
                 } else {
                     failure_for(error).into_body_error_bits()
                 };
@@ -335,6 +365,11 @@ fn response_settle(stream: crate::streams::RsRef, outcome: Outcome) {
             }
         }
     }
+}
+
+fn upload_failure_bits(upload: usize, message: &[u8]) -> u64 {
+    let cause = super::upload::take_error(upload).unwrap_or(super::TAG_UNDEFINED);
+    super::transport_error::failed_with_cause_bits(message, f64::from_bits(cause))
 }
 
 fn failure_for(error: ClientError) -> FetchFailure {

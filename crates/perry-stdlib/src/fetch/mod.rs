@@ -41,6 +41,7 @@ mod scheme_fetch;
 mod transport_error;
 #[path = "turnloop_bridge.rs"]
 mod turnloop_bridge;
+mod upload;
 pub use headers::*;
 
 // Cached bound-method values for Fetch `Headers` handles — split out to keep
@@ -791,6 +792,9 @@ pub unsafe extern "C" fn js_fetch_with_options(
         .as_ref()
         .is_some_and(|signal| abort_bridge::reject_if_aborted(signal, promise_ptr))
     {
+        if let Some(signal) = &abort_watch {
+            upload::cancel_unsent(url_ptr as usize, signal);
+        }
         return promise;
     }
 
@@ -831,7 +835,7 @@ pub unsafe extern "C" fn js_fetch_with_options(
 
     match inputs.body_stream.take() {
         Some(stream) => body_upload::start(stream, inputs, abort_watch.as_ref(), promise_ptr),
-        None => turnloop_bridge::dispatch_inputs(inputs, abort_watch.as_ref(), promise_ptr),
+        None => turnloop_bridge::dispatch_inputs(inputs, None, abort_watch.as_ref(), promise_ptr),
     }
 
     promise

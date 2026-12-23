@@ -889,6 +889,7 @@ fn a_thread_with_no_loop_posts_its_fetch_to_the_thread_that_owns_one() {
                     body: None,
                     redirect: RedirectMode::Follow,
                     abort_key: None,
+                    upload: None,
                 },
                 super::Sink {
                     ctx: 0,
@@ -919,6 +920,7 @@ fn a_thread_with_no_loop_posts_its_fetch_to_the_thread_that_owns_one() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         };
         let sink = super::Sink {
             ctx: 0,
@@ -1020,6 +1022,7 @@ fn a_posted_submission_runs_on_start_on_the_owner() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         };
         let sink = super::Sink {
             ctx: 0,

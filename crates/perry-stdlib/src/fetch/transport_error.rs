@@ -125,9 +125,14 @@ impl FetchFailure {
 /// `TypeError: fetch failed` whose cause is `reason`, the error the request's
 /// body stream ended with.
 pub(crate) fn fetch_failed_bits(reason: f64) -> u64 {
+    failed_with_cause_bits(b"fetch failed", reason)
+}
+
+/// `TypeError(message)` whose cause is `reason`.
+pub(super) fn failed_with_cause_bits(message: &[u8], reason: f64) -> u64 {
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let reason = scope.root_nanbox_f64(reason);
-    let message = perry_runtime::js_string_from_bytes(b"fetch failed".as_ptr(), 12);
+    let message = perry_runtime::js_string_from_bytes(message.as_ptr(), message.len() as u32);
     let error = perry_runtime::error::js_typeerror_new_with_cause(message, reason.get_nanbox_f64());
     perry_runtime::JSValue::pointer(error as *const u8).bits()
 }

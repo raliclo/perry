@@ -63,6 +63,7 @@ fn consumer_credit_bounds_native_buffers_and_cancel_disconnects() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx,
@@ -148,6 +149,7 @@ fn consumer_resume_before_connect_keeps_the_request_pending() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx,
@@ -218,6 +220,7 @@ fn consumer_resume_before_partial_headers_still_completes_the_body() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx,
@@ -263,6 +266,7 @@ fn submit_after_response(ctx: usize, outcome: Outcome) {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx: ctx + 1,
@@ -322,6 +326,7 @@ fn response_callback_does_not_resume_a_new_connecting_request() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx: 7654324,
@@ -404,6 +409,7 @@ fn dropped_paused_consumer_is_aborted_at_the_keep_alive_check() {
             body: None,
             redirect: RedirectMode::Follow,
             abort_key: None,
+            upload: None,
         },
         Sink {
             ctx,

@@ -134,6 +134,7 @@ extern "C" fn scan_fetch_roots_ffi(
     visit_pending_fetch_body_iterable(&mut visitor);
     abort_bridge::visit_abort_reasons(&mut visitor);
     body_upload::visit_uploads(&mut visitor);
+    upload::visit_uploads(&mut visitor);
     if unsafe { perry_ffi_gc_root_visitor_is_full_mark(ctx) } {
         // Full marking reaches registry edges only through live handles
         // (`lifecycle::observe`), except for young ids, which are roots.
@@ -149,6 +150,7 @@ pub(super) fn scan_fetch_roots(mark: &mut dyn FnMut(f64)) {
     visit_pending_fetch_body_iterable(&mut visitor);
     abort_bridge::visit_abort_reasons(&mut visitor);
     body_upload::visit_uploads(&mut visitor);
+    upload::visit_uploads(&mut visitor);
     scan_fetch_roots_with(&mut visitor);
 }
 

@@ -954,7 +954,8 @@ pub(super) unsafe fn acquire_reader(r: RsRef, byob: bool) -> Result<ReaderRef, A
 }
 
 pub(crate) use self::subclass::{
-    alloc_read_body_stream, drain_readable_into_bytes, is_readable_stream, readable_body_state,
+    alloc_read_body_stream, body_chunk_bytes, drain_readable_into_bytes, is_readable_stream,
+    readable_body_state,
 };
 
 #[cfg(test)]

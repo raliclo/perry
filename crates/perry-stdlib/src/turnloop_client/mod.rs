@@ -224,6 +224,90 @@ pub(crate) struct RequestSpec {
     /// The `AbortSignal` object address, when the caller bound one. Used only
     /// as a cancellation key; never dereferenced here.
     pub(crate) abort_key: Option<usize>,
+    /// A body that is sent while it is produced; `body` is `None` then.
+    pub(crate) upload: Option<BodySource>,
+}
+
+/// The producer of a stream body, named by its own key like a [`Sink`].
+#[derive(Clone, Copy)]
+pub(crate) struct BodySource {
+    pub(crate) id: usize,
+    /// Asks for one chunk, answered by one call of [`upload_chunk`],
+    /// [`upload_end`] or [`upload_fail`].
+    pub(crate) pull: fn(usize),
+    /// Called once, last. `true`: a response came that does not wait for the
+    /// rest of the body.
+    pub(crate) done: fn(usize, bool),
+}
+
+/// Bytes the socket holds before the next chunk of a body is asked for.
+const UPLOAD_WINDOW: usize = 64 * 1024;
+
+/// How far a stream body has been sent.
+struct Upload {
+    source: BodySource,
+    /// Chunks that arrived before the connection was ready.
+    queue: Vec<u8>,
+    /// A chunk was asked for and has not arrived.
+    pulling: bool,
+    /// The producer has no more.
+    ended: bool,
+    /// The head is written: with the first bytes, as an empty body has
+    /// another framing.
+    headed: bool,
+    /// The program's `Content-Length`; otherwise the body is chunked.
+    length: Option<u64>,
+    /// The end of the body is written.
+    finished: bool,
+    /// The head of a response came.
+    answered: bool,
+}
+
+/// `apply` to the upload of body `id`, then send what its connection takes.
+fn with_upload(id: usize, apply: impl FnOnce(&mut Upload)) {
+    ENGINE.with(|e| {
+        let mut engine = e.borrow_mut();
+        let found = engine.requests.values_mut().find_map(|req| {
+            let conn = req.conn;
+            let upload = req.upload.as_mut().filter(|u| u.source.id == id)?;
+            Some((upload, conn))
+        });
+        let Some((upload, conn)) = found else {
+            return;
+        };
+        upload.pulling = false;
+        apply(upload);
+        match conn {
+            Some(conn) => exchange::send_upload(&mut engine, conn),
+            None => exchange::pull_upload(&mut engine, id),
+        }
+    });
+    drain_pending();
+}
+
+pub(crate) fn upload_chunk(id: usize, bytes: &[u8]) {
+    with_upload(id, |upload| upload.queue.extend_from_slice(bytes));
+}
+
+pub(crate) fn upload_end(id: usize) {
+    with_upload(id, |upload| upload.ended = true);
+}
+
+/// The producer failed: the request does too, and the server sees its
+/// connection cut instead of a complete body.
+pub(crate) fn upload_fail(id: usize) {
+    let request = ENGINE.with(|e| {
+        let engine = e.borrow();
+        let found = engine
+            .requests
+            .iter()
+            .find(|(_, req)| req.upload.as_ref().is_some_and(|u| u.source.id == id));
+        found.map(|(req_id, _)| *req_id)
+    });
+    if let Some(request) = request {
+        exchange::cancel(request, ClientError::upload(id));
+    }
+    drain_pending();
 }
 
 /// Final response metadata, plus bytes only for a buffered sink.
@@ -295,6 +379,10 @@ pub(crate) struct Sink {
 }
 
 enum Delivery {
+    /// Ask a stream body for its next chunk.
+    Pull(BodySource),
+    /// The request of a stream body is over.
+    BodyDone(BodySource, bool),
     Head(Box<ResponseOut>),
     Chunk(Vec<u8>),
     Done(Outcome),
@@ -390,6 +478,9 @@ struct Conn {
     /// Until when an idle socket may take another request; `idle_timer` closes
     /// it later, when none came.
     reuse_until: Option<Instant>,
+    /// The request on this socket may be written: connected, and through any
+    /// tunnel and handshake.
+    ready: bool,
     /// Set once `close` has been submitted so a late completion is ignored.
     closing: bool,
     /// The HTTP proxy this socket is dialled through, if any. The socket's peer
@@ -428,6 +519,7 @@ struct Req {
     /// `turnloop_http`'s policy object: the URL, method, headers, body and the
     /// redirect counter. Rewritten in place by `Request::redirect`.
     request: tlc::Request,
+    upload: Option<Upload>,
     conn: Option<i64>,
     /// Head of the response currently being decoded.
     head: Option<http1::Head>,
@@ -651,6 +743,14 @@ fn drain_pending() {
                 }
             }
             Delivery::Done(outcome) => (sink.on_done)(sink.ctx, outcome),
+            Delivery::Pull(source) => {
+                (source.pull)(source.id);
+                continue;
+            }
+            Delivery::BodyDone(source, cancel) => {
+                (source.done)(source.id, cancel);
+                continue;
+            }
         }
         // This callback returns credit to its response, not to every socket.
         // Newly submitted requests still belong to transport completions.
@@ -841,6 +941,25 @@ fn start_here(spec: RequestSpec, sink: Sink, prepared: Prepared) -> Result<(), D
         if let Some(body) = spec.body.clone() {
             request.body = body;
         }
+        let upload = spec.upload.map(|source| {
+            request.replayable = false;
+            let length = spec
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                .and_then(|(_, value)| value.trim().parse().ok());
+            engine.pending.push_back((sink, Delivery::Pull(source)));
+            Upload {
+                source,
+                queue: Vec::new(),
+                pulling: true,
+                ended: false,
+                headed: false,
+                length,
+                finished: false,
+                answered: false,
+            }
+        });
         if let Some(key) = spec.abort_key {
             engine.aborts.entry(key).or_default().push(id);
         }
@@ -851,6 +970,7 @@ fn start_here(spec: RequestSpec, sink: Sink, prepared: Prepared) -> Result<(), D
                 sink,
                 proxy,
                 request,
+                upload,
                 conn: None,
                 head: None,
                 body: Vec::new(),
@@ -1019,6 +1139,13 @@ fn deliver(engine: &mut Engine, id: u64, outcome: Outcome) {
         }
     }
     flush_emissions(engine, id);
-    engine.requests.remove(&id);
+    let upload = engine.requests.remove(&id).and_then(|req| req.upload);
+    let aborted = matches!(&outcome, Outcome::Err(error) if error.aborted);
     engine.pending.push_back((sink, Delivery::Done(outcome)));
+    if let Some(upload) = upload {
+        let cancel = upload.answered && !upload.ended && !aborted;
+        engine
+            .pending
+            .push_back((sink, Delivery::BodyDone(upload.source, cancel)));
+    }
 }

@@ -1,6 +1,6 @@
 import http from "node:http";
 import { once } from "node:events";
-// `fetch` sends a stream body whole, and an abort does not wait for its end.
+// `fetch` sends all of a stream body, and an abort does not wait for its end.
 const server = http.createServer(async (req, res) => {
   const chunks: Buffer[] = [];
   try {

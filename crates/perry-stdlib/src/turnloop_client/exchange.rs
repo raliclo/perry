@@ -37,6 +37,9 @@ pub(crate) struct ClientError {
     /// The abort bridge's handle of that reason (`abort_bridge`); 0: none
     /// (a cancellation posted from another thread), an `AbortError`.
     pub(crate) abort_reason: usize,
+    /// The [`BodySource`](super::BodySource) that failed the request, and that
+    /// holds the error; 0: none.
+    pub(crate) upload: usize,
 }
 
 impl ClientError {
@@ -47,6 +50,7 @@ impl ClientError {
             syscall: None,
             aborted: false,
             abort_reason: 0,
+            upload: 0,
         }
     }
 
@@ -57,6 +61,14 @@ impl ClientError {
             syscall: None,
             aborted: true,
             abort_reason,
+            upload: 0,
+        }
+    }
+
+    pub(super) fn upload(id: usize) -> Self {
+        Self {
+            upload: id,
+            ..Self::new("", "the request body failed")
         }
     }
 }
@@ -255,6 +267,7 @@ fn start_locked(engine: &mut Engine, id: u64) {
                     request: Some(id),
                     idle_timer: None,
                     reuse_until: None,
+                    ready: false,
                     closing: false,
                     proxy,
                     tunnel: tunnelled.then(|| {
@@ -295,6 +308,7 @@ fn start_locked(engine: &mut Engine, id: u64) {
 fn attach(engine: &mut Engine, conn_id: i64, req_id: u64) {
     if let Some(conn) = engine.conns.get_mut(&conn_id) {
         conn.request = Some(req_id);
+        conn.ready = false;
         // A reused connection carries nothing over: this client never
         // pipelines, so anything still buffered would be a server that answered
         // a request it was not asked. Clearing it is what makes the next
@@ -330,7 +344,140 @@ fn send_head(engine: &mut Engine, conn_id: i64) {
         // check meaningful.
         return;
     }
-    let mut head = route_for(&req.request, conn.proxy.as_ref()).request_head(&req.request, None);
+    conn.ready = true;
+    if req.upload.is_some() {
+        send_upload(engine, conn_id);
+        return;
+    }
+    let head = request_head(req, conn.proxy.as_ref());
+    let body = std::mem::take(&mut req.request.body);
+    let length = body_length(&req.request.method, body.len());
+    let result = conn
+        .http
+        .start(&head, length, None, None)
+        .and_then(|()| {
+            if matches!(length, http1::BodyLength::Empty) {
+                Ok(())
+            } else {
+                conn.http.send_body(&body)
+            }
+        })
+        .and_then(|()| conn.http.finish_body(&[]));
+    req.request.body = body;
+    if let Err(e) = result {
+        let error = ClientError::new(e.code, e.message);
+        deliver(engine, req_id, Outcome::Err(error));
+        close_conn(engine, conn_id);
+        return;
+    }
+    flush(engine, conn_id);
+}
+
+/// Write what has arrived of a stream body, and ask for more of it unless the
+/// socket is behind.
+pub(super) fn send_upload(engine: &mut Engine, conn_id: i64) {
+    let Engine {
+        conns, requests, ..
+    } = &mut *engine;
+    let Some(conn) = conns.get_mut(&conn_id).filter(|conn| !conn.closing) else {
+        return;
+    };
+    let Some(req_id) = conn.request else { return };
+    let Some(req) = requests.get_mut(&req_id) else {
+        return;
+    };
+    let Some(mut upload) = req.upload.take() else {
+        return;
+    };
+    let mut late = Vec::new();
+    let result = if conn.ready && !upload.finished {
+        write_upload(conn, req, &mut upload, &mut late)
+    } else {
+        Ok(())
+    };
+    let source = upload.source.id;
+    req.upload = Some(upload);
+    if let Err(e) = result {
+        fail_conn(engine, conn_id, ClientError::new(e.code, e.message));
+        return;
+    }
+    flush_with(engine, conn_id, &late);
+    if tl::queued_bytes(conn_id) < super::UPLOAD_WINDOW {
+        pull_upload(engine, source);
+    }
+}
+
+/// `late` takes the body bytes that follow the response's head: the codec
+/// counts the request as sent by then, but the server may still read it.
+fn write_upload(
+    conn: &mut Conn,
+    req: &Req,
+    upload: &mut super::Upload,
+    late: &mut Vec<u8>,
+) -> Result<(), turnloop_http::Error> {
+    if !upload.headed {
+        if upload.queue.is_empty() && !upload.ended {
+            return Ok(());
+        }
+        let length = match upload.length {
+            Some(length) => http1::BodyLength::Known(length),
+            None if upload.queue.is_empty() => body_length(&req.request.method, 0),
+            None => http1::BodyLength::Chunked,
+        };
+        let head = request_head(req, conn.proxy.as_ref());
+        conn.http.start(&head, length, None, None)?;
+        upload.headed = true;
+    }
+    let bytes = std::mem::take(&mut upload.queue);
+    let answered = !conn.http.can_send_body();
+    let chunked = upload.length.is_none();
+    if !bytes.is_empty() {
+        if !answered {
+            conn.http.send_body(&bytes)?;
+        } else if chunked {
+            late.extend_from_slice(format!("{:x}\r\n", bytes.len()).as_bytes());
+            late.extend_from_slice(&bytes);
+            late.extend_from_slice(b"\r\n");
+        } else {
+            late.extend_from_slice(&bytes);
+        }
+    }
+    if upload.ended {
+        upload.finished = true;
+        if !answered {
+            conn.http.finish_body(&[])?;
+        } else if chunked {
+            late.extend_from_slice(b"0\r\n\r\n");
+        }
+    }
+    Ok(())
+}
+
+/// Ask body `id` for its next chunk, unless one is already on its way.
+pub(super) fn pull_upload(engine: &mut Engine, id: usize) {
+    let found = engine.requests.values_mut().find_map(|req| {
+        let sink = req.sink;
+        let upload = req.upload.as_mut().filter(|u| u.source.id == id)?;
+        Some((upload, sink))
+    });
+    let Some((upload, sink)) = found else {
+        return;
+    };
+    if upload.pulling || upload.ended || upload.queue.len() >= super::UPLOAD_WINDOW {
+        return;
+    }
+    upload.pulling = true;
+    let source = upload.source;
+    engine.pending.push_back((sink, Delivery::Pull(source)));
+}
+
+/// A stream body whose head is not written yet: nothing has been sent.
+fn upload_waits(req: &Req) -> bool {
+    req.upload.as_ref().is_some_and(|upload| !upload.headed)
+}
+
+fn request_head(req: &Req, proxy: Option<&url::Url>) -> http1::Head {
+    let mut head = route_for(&req.request, proxy).request_head(&req.request, None);
     // Perry's reqwest client has always set a default `User-Agent`
     // (`fetch_client_builder`), because endpoints that reject anonymous
     // requests are common — `api.github.com` is the canonical one, and it is
@@ -366,27 +513,7 @@ fn send_head(engine: &mut Engine, conn_id: i64) {
         // what made this hard to see. A `node:http` client must implement
         // the real handshake instead; that is `continue_client.rs`.
     });
-    let body = std::mem::take(&mut req.request.body);
-    let length = body_length(&req.request.method, body.len());
-    let result = conn
-        .http
-        .start(&head, length, None, None)
-        .and_then(|()| {
-            if matches!(length, http1::BodyLength::Empty) {
-                Ok(())
-            } else {
-                conn.http.send_body(&body)
-            }
-        })
-        .and_then(|()| conn.http.finish_body(&[]));
-    req.request.body = body;
-    if let Err(e) = result {
-        let error = ClientError::new(e.code, e.message);
-        deliver(engine, req_id, Outcome::Err(error));
-        close_conn(engine, conn_id);
-        return;
-    }
-    flush(engine, conn_id);
+    head
 }
 
 fn body_length(method: &str, len: usize) -> http1::BodyLength {
@@ -404,16 +531,22 @@ fn body_length(method: &str, len: usize) -> http1::BodyLength {
 
 /// Move whatever the codec (and the TLS session) have produced onto the socket.
 fn flush(engine: &mut Engine, conn_id: i64) {
+    flush_with(engine, conn_id, &[]);
+}
+
+/// [`flush`], with `late` behind the codec's output.
+fn flush_with(engine: &mut Engine, conn_id: i64, late: &[u8]) {
     let Some(conn) = engine.conns.get_mut(&conn_id) else {
         return;
     };
     if conn.closing {
         return;
     }
-    let plain = conn.http.output().to_vec();
+    let mut plain = conn.http.output().to_vec();
     if !plain.is_empty() {
         let _ = conn.http.consume_output(plain.len());
     }
+    plain.extend_from_slice(late);
     let out = match conn.tls.as_mut() {
         Some(session) => {
             if !plain.is_empty() {
@@ -529,8 +662,9 @@ pub(super) fn on_completion(
                 }
             }
             tl::NET_CLOSED => on_closed(&mut engine, id),
-            // A write or shutdown completion is pure accounting here: turnloop
-            // orders a handle's writes, and nothing waits on an individual one.
+            // Only a stream body waits for its writes.
+            tl::NET_WROTE => send_upload(&mut engine, id),
+            // A shutdown completion is pure accounting here.
             _ => {}
         }
         resume(&mut engine, id);
@@ -864,6 +998,9 @@ fn feed(engine: &mut Engine, conn_id: i64, input: &[u8]) -> usize {
     loop {
         let request = engine.conns.get(&conn_id).and_then(|c| c.request);
         if let Some(id) = request {
+            if engine.requests.get(&id).is_some_and(upload_waits) {
+                return pos;
+            }
             let result = engine.requests.get_mut(&id).map(drain_decoded);
             if let Some(Err(error)) = result {
                 fail_conn(engine, conn_id, error);
@@ -1107,6 +1244,12 @@ fn on_head(engine: &mut Engine, conn_id: i64, head: http1::Head) -> Result<(), C
     req.decoded.clear();
     req.decoder = None;
     req.body_end = false;
+    if let Some(upload) = req.upload.as_mut() {
+        upload.answered = true;
+    }
+    if refuses_redirect(req, &head) {
+        return Err(ClientError::new("", ""));
+    }
     // Is this response going to be followed? If so its body is scratch, and a
     // streaming sink must not see it.
     let location = head
@@ -1171,6 +1314,15 @@ fn on_head(engine: &mut Engine, conn_id: i64, head: http1::Head) -> Result<(), C
     Ok(())
 }
 
+/// A stream body cannot be sent again, so only a 303, which drops the body, is
+/// followed (undici fails a 301 and a 302 as well).
+fn refuses_redirect(req: &Req, head: &http1::Head) -> bool {
+    req.upload.is_some()
+        && matches!(head.status, 301 | 302 | 307 | 308)
+        && head.get("location").is_some()
+        && matches!(req.spec.redirect, tlc::RedirectMode::Follow)
+}
+
 fn header_pairs(head: &http1::Head) -> Vec<(String, String)> {
     head.headers
         .iter()
@@ -1212,7 +1364,8 @@ fn finish_response(engine: &mut Engine, conn_id: i64, complete: bool) {
         if complete {
             let _ = conn.http.poll_completion();
         }
-        (req_id, head, complete && conn.http.reusable())
+        let sent = req.upload.as_ref().is_none_or(|upload| upload.finished);
+        (req_id, head, complete && sent && conn.http.reusable())
     };
     flush_emissions(engine, req_id);
     let location = head
@@ -1236,6 +1389,11 @@ fn finish_response(engine: &mut Engine, conn_id: i64, complete: bool) {
         Some(Ok(())) => {
             REDIRECTS.fetch_add(1, Ordering::Relaxed);
             if let Some(req) = engine.requests.get_mut(&req_id) {
+                if let Some(upload) = req.upload.take() {
+                    engine
+                        .pending
+                        .push_back((req.sink, Delivery::BodyDone(upload.source, !upload.ended)));
+                }
                 req.redirected = true;
                 if !req.cross_origin_redirect {
                     req.cross_origin_redirect = url::Url::parse(&req.spec.url)
@@ -1465,9 +1623,10 @@ fn on_closed(engine: &mut Engine, conn_id: i64) {
         return;
     };
     if let Some(req_id) = conn.request {
-        fail_request(
+        lose_request(
             engine,
             req_id,
+            conn.reuse_until.is_some(),
             ClientError::new("ECONNRESET", "socket hang up"),
         );
     }
@@ -1504,11 +1663,13 @@ fn on_eof(engine: &mut Engine, conn_id: i64) {
     }
     // Detached for the same reason as in `fail_conn`.
     let req_id = conn.request.take();
+    let reused = conn.reuse_until.is_some();
     close_conn(engine, conn_id);
     if let Some(req_id) = req_id {
-        fail_request(
+        lose_request(
             engine,
             req_id,
+            reused,
             ClientError::new("ECONNRESET", "socket hang up"),
         );
     }
@@ -1528,12 +1689,27 @@ fn fail_conn(engine: &mut Engine, conn_id: i64, error: ClientError) {
     // produced one, which is exactly the `getaddrinfo ENOTFOUND` case), and
     // that path reports a generic socket hang-up. Delivering it first would
     // win the exactly-once guard and throw away the real error.
-    let req_id = engine
-        .conns
-        .get_mut(&conn_id)
-        .and_then(|conn| conn.request.take());
+    let (req_id, reused) = match engine.conns.get_mut(&conn_id) {
+        Some(conn) => (conn.request.take(), conn.reuse_until.is_some()),
+        None => (None, false),
+    };
     close_conn(engine, conn_id);
     if let Some(req_id) = req_id {
+        lose_request(engine, req_id, reused, error);
+    }
+}
+
+/// The connection of a request ended. One that took a reused connection and
+/// still waits for the first chunk of its body has sent nothing, so it takes
+/// another.
+fn lose_request(engine: &mut Engine, req_id: u64, reused: bool, error: ClientError) {
+    let unwritten = engine.requests.get(&req_id).is_some_and(upload_waits);
+    if reused && unwritten && error.upload == 0 {
+        if let Some(req) = engine.requests.get_mut(&req_id) {
+            req.conn = None;
+        }
+        start_locked(engine, req_id);
+    } else {
         fail_request(engine, req_id, error);
     }
 }
@@ -1563,6 +1739,11 @@ fn fail_request(engine: &mut Engine, req_id: u64, mut error: ClientError) {
 /// cancelled on the loop exactly once; the request is then delivered as
 /// aborted, with the abort bridge's reason handle (0: none).
 pub(super) fn abort(req_id: u64, abort_reason: usize) {
+    cancel(req_id, ClientError::aborted(abort_reason));
+}
+
+/// As [`abort`], delivered as `error`.
+pub(super) fn cancel(req_id: u64, error: ClientError) {
     ENGINE.with(|e| {
         let mut engine = e.borrow_mut();
         let conn = engine.requests.get(&req_id).and_then(|req| req.conn);
@@ -1581,11 +1762,7 @@ pub(super) fn abort(req_id: u64, abort_reason: usize) {
             }
             engine.waiting.retain(|_, queue| !queue.is_empty());
         }
-        deliver(
-            &mut engine,
-            req_id,
-            Outcome::Err(ClientError::aborted(abort_reason)),
-        );
+        deliver(&mut engine, req_id, Outcome::Err(error));
     });
 }
 
@@ -1600,6 +1777,7 @@ fn from_node_error(code: &'static str, syscall: &'static str) -> ClientError {
         syscall: (!syscall.is_empty()).then_some(syscall),
         aborted: false,
         abort_reason: 0,
+        upload: 0,
     }
 }
 

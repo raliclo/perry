@@ -1,5 +1,7 @@
-//! A `fetch` whose body is a stream: the engine sends a body whole, so the
-//! request is dispatched once the stream has ended.
+//! A `fetch` whose body is a stream. A thread with an event loop of its own
+//! sends it while it is read (`upload`). Another thread hands its request to
+//! the loop's owner, who cannot read the stream: there the request is
+//! dispatched whole, once the stream has ended.
 
 use super::*;
 use perry_runtime::closure::{js_closure_alloc, js_closure_set_capture_f64, ClosureHeader};
@@ -45,6 +47,10 @@ pub(super) fn start(
     promise: usize,
 ) {
     gc::ensure_gc_registered();
+    if !cfg!(target_os = "wasi") && perry_runtime::turnloop_net::available() {
+        let source = unsafe { upload::begin(stream) };
+        return turnloop_bridge::dispatch_inputs(inputs, Some(source), signal, promise);
+    }
     let scope = RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream.value());
     let id = NEXT_UPLOAD.with(|next| next.replace(next.get() + 1));
@@ -83,7 +89,7 @@ fn send(body: Vec<u8>, id: String) -> Result<f64, f64> {
         let signal = JSValue::from_bits(upload.signal);
         let signal = (upload.signal != 0)
             .then(|| scope.root_raw_mut_ptr(signal.as_pointer::<u8>().cast_mut()));
-        turnloop_bridge::dispatch_inputs(upload.inputs, signal.as_ref(), upload.promise);
+        turnloop_bridge::dispatch_inputs(upload.inputs, None, signal.as_ref(), upload.promise);
     }
     Ok(f64::from_bits(TAG_UNDEFINED))
 }
