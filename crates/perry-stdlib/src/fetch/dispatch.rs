@@ -110,7 +110,7 @@ pub extern "C" fn js_response_body_init_ptr(value: f64) -> i64 {
         );
         return 0;
     }
-    // Request drains the stream to bytes, while Response keeps it lazy:
+    // A Request and a Response keep the stream until their body is read:
     // transformed SSR streams often produce data only when the downstream
     // consumer pulls.
     if crate::streams::is_readable_stream(crate::streams::RsRef::from_value(value)) {
