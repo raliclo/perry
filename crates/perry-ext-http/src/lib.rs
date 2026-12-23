@@ -341,6 +341,8 @@ pub(crate) fn ensure_gc_scanner_registered() {
                 1 + u8::from(agent::is_https(handle))
             } else if perry_ffi::get_handle::<ClientRequestHandle>(handle).is_some() {
                 3
+            } else if perry_ffi::get_handle::<IncomingMessageHandle>(handle).is_some() {
+                4
             } else {
                 0
             }

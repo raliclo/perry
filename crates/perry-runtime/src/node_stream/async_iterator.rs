@@ -356,7 +356,17 @@ pub(crate) fn is_readable_handle(value: f64) -> bool {
 /// `for await` over a readable handle: the node:stream iterator, with its
 /// listeners attached through the handle's `on`/`off`.
 pub(crate) fn readable_handle_async_iterator(value: f64) -> Option<f64> {
-    is_readable_handle(value).then(|| build_readable_async_iterator(value, true))
+    (is_readable_handle(value) || is_client_response(value))
+        .then(|| build_readable_async_iterator(value, true))
+}
+
+/// The bare handle of an http client response. Other bare handles (a Headers,
+/// an Agent) are no streams.
+fn is_client_response(value: f64) -> bool {
+    let bits = value.to_bits();
+    bits & crate::value::TAG_MASK == crate::value::HANDLE_TAG
+        && crate::object::http_client_handle_kind_probe()
+            .is_some_and(|probe| unsafe { probe((bits & crate::value::POINTER_MASK) as i64) == 4 })
 }
 
 fn uses_method_listeners(stream: f64) -> bool {

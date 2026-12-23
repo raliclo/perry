@@ -1,0 +1,1 @@
+`events.once()` accepts an http client request and response, and `for await` reads a client response whose type the compiler does not know. Both threw: ERR_INVALID_ARG_TYPE and "value is not iterable".

@@ -73,11 +73,14 @@ unsafe fn event_helper_target(value: f64) -> Option<EventHelperTarget> {
         return Some(EventHelperTarget::EventTarget(target));
     }
     let jsval = JSValue::from_bits(value.to_bits());
-    if !jsval.is_pointer() {
+    // A bare handle (an http client request or response) answers `on` through
+    // the handle dispatch, like any property.
+    if !jsval.is_pointer() && !jsval.is_handle() {
         return None;
     }
     let addr = (value.to_bits() & POINTER_MASK_BITS) as i64;
-    if !perry_runtime::value::addr_class::is_above_handle_band(addr as usize) {
+    if jsval.is_pointer() && !perry_runtime::value::addr_class::is_above_handle_band(addr as usize)
+    {
         let is_socket = perry_runtime::object::net_socket_handle_probe()
             .is_some_and(|probe| unsafe { probe(addr) });
         return is_socket.then_some(EventHelperTarget::Emitter(value));
