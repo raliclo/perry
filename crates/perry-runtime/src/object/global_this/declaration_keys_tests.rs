@@ -629,9 +629,10 @@ fn live_iterator_realm_declarations_match_runtime() {
 /// serves from its export lists (`native_module_enumerable_keys`): each key
 /// of the list is declared, and not as `undefined`: whether it holds a value
 /// can depend on the program. wpfacts reads an undeclared key, and one declared
-/// `undefined`, as `undefined`. A key that the module's namespace declares and
-/// its default export or `process` lacks is not reported. A declaration that
-/// states no member (`members_unstated`) claims nothing and is skipped.
+/// `undefined`, as `undefined`, unless another view of the module declares it
+/// (`declared_beside` in perry-wpfacts): so `process` and a default export may
+/// leave a key to the module's namespace. A declaration that states no member
+/// (`members_unstated`) claims nothing and is skipped.
 #[test]
 fn every_listed_node_module_export_is_declared() {
     let _gc = crate::gc::GcSuppressScope::new();

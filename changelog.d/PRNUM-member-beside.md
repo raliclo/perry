@@ -1,0 +1,1 @@
+A member of a builtin module that only another view of it declares is no longer taken for missing when a program keeps it in a variable and tests it: `util.MIMEType` and `zlib.Z_BEST_SPEED` through the default export or `require`, `process.emit`, and the emitter methods of a required `node:cluster`.

@@ -189,7 +189,9 @@ pub(super) fn pn151_ruleb_load(
     if m.unit_mode {
         return false;
     }
-    let unstated = members::realm_entry(owner).is_some_and(members::members_unstated);
+    let entry = members::realm_entry(owner);
+    let unstated = entry.is_some_and(members::members_unstated)
+        || entry.is_some_and(|e| held_beside(m, t, e, name));
     match key {
         Key::Named(a) => {
             let name = name.expect("named");
@@ -308,6 +310,20 @@ fn undeclared_export(m: &Model, owner: &str, key: Key, name: Option<&str>) -> bo
     }
 }
 
+/// Is `t` a module object or `process`, and `name` a member that only another
+/// view of its module declares (`members::declared_beside`)?
+fn held_beside(
+    m: &Model,
+    t: Tok,
+    e: &'static perry_hir::realm_manifest::RealmEntry,
+    name: Option<&str>,
+) -> bool {
+    matches!(
+        m.toks[t as usize],
+        TokKind::Builtin(BuiltinNs::Module(_) | BuiltinNs::Process)
+    ) && name.is_some_and(|n| members::declared_beside(e, n))
+}
+
 /// HOSTVAL what-if: a member of a host object the
 /// runtime makes reads the value the runtime's realm declaration gives it
 /// (realm-v1.json, generated from the `realm_decl!` sites of the runtime
@@ -319,7 +335,8 @@ fn undeclared_export(m: &Model, owner: &str, key: Key, name: Option<&str>) -> bo
 /// chain lacks reads `undefined` (10.1.8.1) and a computed key reads every
 /// declared key it may spell. An accessor without declared effects and a
 /// runtime-computed value (`target(process.arch)`) stay unknown, and so does
-/// an export of a module that declares no member (`undeclared_export`).
+/// an export of a module that declares no member (`undeclared_export`) and a
+/// member only another view of the module declares (`declared_beside`).
 pub(super) fn hostval_load(
     m: &mut Model,
     t: Tok,
@@ -337,9 +354,11 @@ pub(super) fn hostval_load(
     let shapeless = m.native_shape(t).is_none();
     let module = matches!(m.toks[t as usize], TokKind::Builtin(BuiltinNs::Module(_)));
     let unstated = shapeless
-        && module
-        && members::members_undeclared(e)
-        && undeclared_export(m, e.name, key, name);
+        && if members::members_undeclared(e) {
+            module && undeclared_export(m, e.name, key, name)
+        } else {
+            held_beside(m, t, e, name)
+        };
     match key {
         Key::Named(a) => {
             let name = name.expect("named");

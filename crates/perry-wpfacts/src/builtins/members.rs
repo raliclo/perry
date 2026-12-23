@@ -1942,6 +1942,31 @@ pub(crate) fn members_undeclared(e: &RealmEntry) -> bool {
     e.kind == RealmKind::Namespace && e.own.is_empty()
 }
 
+/// Does the chain of module object `e` lack `name` while another view of the
+/// same module has it: its namespace, its default export, its `constants`, or
+/// Perry's API manifest? The runtime answers a member of one view from tables
+/// the others share (`zlib.Z_BEST_SPEED` on the default export), so the
+/// declaration of `e` alone does not prove the key absent.
+pub(crate) fn declared_beside(e: &'static RealmEntry, name: &str) -> bool {
+    if name == "default" || !matches!(realm_chain_find(e, name), RealmFind::Absent) {
+        return false;
+    }
+    let module = match e.name.strip_prefix("node:") {
+        Some(n) => n.strip_suffix(".default").unwrap_or(n),
+        None if e.name == "process" => e.name,
+        None => return false,
+    };
+    let shared = |p: &RealmEntry| matches!(p.name, "Object.prototype" | "Function.prototype");
+    ["", ".default", ".constants"].iter().any(|view| {
+        realm_entry(&format!("node:{module}{view}")).is_some_and(|v| {
+            matches!(realm_chain_find(v, name), RealmFind::Own(o, at)
+                if !shared(at) && !matches!(o.value, RealmOwnValue::Undefined))
+        })
+    }) || perry_api_manifest::API_MANIFEST
+        .iter()
+        .any(|x| x.module == module && x.name == name)
+}
+
 /// Does the realm declare `name` on namespace `ns` (MATHB1)?
 pub(crate) fn ns_declares(ns: BuiltinNs, name: &str) -> bool {
     matches!(ns_member(ns, name), Some(Some(_)))

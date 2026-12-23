@@ -146,7 +146,11 @@ fn a_constant_table_member_is_not_claimed_absent() {
         "import m from 'node:sqlite'; const c: any = m.DatabaseSync;",
         "import { DatabaseSync } from 'node:sqlite'; const c: any = DatabaseSync;",
         "const m = require('node:sqlite'); const c: any = m.DatabaseSync;",
+        "import m from 'node:util'; const c: any = (m as any).MIMEType;",
+        "import m from 'node:zlib'; const c: any = (m as any).Z_BEST_SPEED;",
         "import m from 'node:constants'; const c: any = (m as any).RSA_SSLV23_PADDING;",
+        "const m = require('node:cluster'); const c: any = m.on;",
+        "const c: any = process.emit;",
         "const c: any = Bun.file;",
     ] {
         let src =
