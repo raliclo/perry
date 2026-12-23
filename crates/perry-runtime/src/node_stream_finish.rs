@@ -133,6 +133,9 @@ pub(in crate::node_stream) fn schedule_pending_writable_finish_if_ready(stream: 
     if stream_destroyed(stream) {
         return;
     }
+    if super::write_state::write_error(stream).is_some() {
+        return;
+    }
     if has_truthy_hidden(stream, hidden_transform_end_pending_key())
         && writable_length(stream) == 0.0
         && !super::write_state::writable_writing(stream)

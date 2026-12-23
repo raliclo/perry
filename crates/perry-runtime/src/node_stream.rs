@@ -1592,7 +1592,10 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
     if has_end_chunk(chunk) {
         let _ = write_writable_chunk(stream, chunk, encoding, f64::from_bits(TAG_UNDEFINED));
     }
-    flush_writable_buffered(s.get_nanbox_f64());
+    if writable_corked_count(s.get_nanbox_f64()) > 0.0 || write_error(s.get_nanbox_f64()).is_none()
+    {
+        flush_writable_buffered(s.get_nanbox_f64());
+    }
     let stream = s.get_nanbox_f64();
     // node's `needFinish`: a stream destroyed before it finished, as by a
     // write that failed, runs no `_final` or flush and emits no 'finish'.
@@ -1603,6 +1606,14 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
         mark_writable_ended(stream);
         if let Some(callback) = callback() {
             queue_destroyed_error_callback(callback, "end");
+        }
+        return;
+    }
+    if let Some(err) = write_error(stream) {
+        // node's `end()` of an errored stream ends nothing. The job queue is
+        // the one failed and completed writes report on.
+        if let Some(callback) = callback() {
+            crate::builtins::js_queue_microtask(write_error_tick(callback, err));
         }
         return;
     }

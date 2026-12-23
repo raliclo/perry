@@ -1111,7 +1111,8 @@ pub(super) fn readable_chunks_nonempty(stream: f64) -> bool {
 }
 
 pub(super) fn readable_hidden_error(value: f64) -> Option<f64> {
-    get_hidden_value(value, hidden_error_key())
+    // A failed write came first, whatever `destroy(err)` emitted after it.
+    super::write_state::write_error(value).or_else(|| get_hidden_value(value, hidden_error_key()))
 }
 
 pub(super) fn stream_hidden_ended(value: f64) -> bool {

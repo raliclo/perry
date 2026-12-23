@@ -122,6 +122,8 @@ stream_slots! {
     WritableWriting,
     WritableSync,
     WritableBufferProcessing,
+    /// node's `errored` of the writable side: the first write that failed.
+    WritableErrored,
     WritableCustomSink,
     DuplexPairPeer,
     TransformCallback,

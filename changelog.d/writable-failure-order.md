@@ -1,0 +1,1 @@
+fix(stream): the callbacks of writes that wait behind a failed write, and of `end()`, get its error in the order of Node. They were never called, or `end()` reported success. `errored` keeps the first error when `destroy(err)` follows a failed write.
