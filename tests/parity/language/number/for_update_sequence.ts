@@ -259,9 +259,18 @@ console.log(f_n1([11, 12, 13, 14]));
 // destructure object
 function f_n2(a: number[]): string { let i = 0, j = 0, s = 0; let t: any = -1; for (; i < a.length; ({ i } = { i: i + 1 }), j = i, t = a[i]) s += a[i]; return j + ":" + a[j] + ":" + t + ":" + s; }
 console.log(f_n2([11, 12, 13, 14]));
+// destructure array, counter of the head
+function f_n1h(a: number[]): string { let j = 0, s = 0; for (let i = 2; i >= 0; [i] = [i - 1], j = i) s += i; return j + ":" + a[j] + ":" + s; }
+console.log(f_n1h([11, 12, 13, 14]));
+// destructure object, counter of the head
+function f_n2h(a: number[]): string { let j = 0, s = 0; let t: any = -1; for (let i = 0; i < a.length; ({ i } = { i: i + 1 }), j = i, t = a[i]) s += a[i]; return j + ":" + a[j] + ":" + t + ":" + s; }
+console.log(f_n2h([11, 12, 13, 14]));
 // swap
 function f_n3(a: number[]): string { let i = 2, k = -1, j = 0, s = 0; for (; i >= 0; [i, k] = [k, i], j = i) s += i; return j + ":" + a[j] + ":" + k + ":" + s; }
 console.log(f_n3([11, 12, 13, 14]));
+// swap, counters of the head
+function f_n3h(a: number[]): string { let j = 0, s = 0; for (let i = 2, k = -1; i >= 0; [i, k] = [k, i], j = i) s += i; return j + ":" + a[j] + ":" + s; }
+console.log(f_n3h([11, 12, 13, 14]));
 // captured upper
 function f_n4(a: number[]): string { let i = 0, j = 0, s = 0; let t: any = -1; const inc = () => { i++; }; for (; i < a.length; inc(), j = i, t = a[i]) s += a[i]; return j + ":" + a[j] + ":" + t + ":" + s; }
 console.log(f_n4([11, 12, 13, 14]));

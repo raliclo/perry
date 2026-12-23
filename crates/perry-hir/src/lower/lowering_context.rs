@@ -143,6 +143,9 @@ pub struct LoweringContext {
     /// Bindings lowered out of a multi-declarator classic `for` head and into
     /// its loop-scoped prelude. Copied to `Module` for capture analysis.
     pub(crate) classic_for_lexical_bindings: HashSet<LocalId>,
+    /// Head bindings of classic `for` loops that are one-element arrays
+    /// (`loop_head_cells`).
+    pub(crate) loop_head_cells: HashSet<LocalId>,
     /// Counter for generating unique global IDs
     // #854: initialized in `new` but not yet read by the lowerer (globals are
     // allocated through a different path today). Kept for the ID-counter set.

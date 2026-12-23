@@ -1706,7 +1706,7 @@ pub fn lower_module_full_with_browser_context(
     // those captures to a one-element array box first — the array is captured by
     // pointer, so all sides share the same `[0]` cell. Runs before the boxing
     // pass so the rewritten capture is seen as a by-reference array.
-    shared_mutable_capture::desugar_shared_mutable_captures(&mut module);
+    shared_mutable_capture::desugar_shared_mutable_captures(&mut module, &ctx.loop_head_cells);
 
     // Post-pass: widen `mutable_captures` across sibling closures. When two
     // closures in the same scope share a capture and one of them assigns to

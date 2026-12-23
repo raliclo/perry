@@ -1548,7 +1548,8 @@ fn lower_stmt_inner(
             // Push a lexical scope covering init/test/update/body, so
             // `for (let i = 0; ...)` bindings don't leak to the outer scope.
             let for_scope_mark = ctx.push_block_scope();
-            let init = if let Some(init) = &for_stmt.init {
+            let head = module.init.len();
+            let mut init = if let Some(init) = &for_stmt.init {
                 match init {
                     ast::VarDeclOrExpr::VarDecl(var_decl) => {
                         let is_var = var_decl.kind == ast::VarDeclKind::Var;
@@ -1716,6 +1717,12 @@ fn lower_stmt_inner(
                                         true,
                                         false,
                                     )?;
+                                    for stmt in &stmts {
+                                        crate::lower_decl::collect_let_decls_in_stmt(
+                                            stmt,
+                                            &mut ctx.classic_for_lexical_bindings,
+                                        );
+                                    }
                                     module.init.extend(stmts);
                                     None
                                 } else {
@@ -1756,18 +1763,26 @@ fn lower_stmt_inner(
             } else {
                 None
             };
-            let condition = for_stmt
+            let mut condition = for_stmt
                 .test
                 .as_ref()
                 .map(|e| lower_expr(ctx, e))
                 .transpose()?;
-            let update = for_stmt
+            let mut update = for_stmt
                 .update
                 .as_ref()
                 .map(|e| lower_expr(ctx, e))
                 .transpose()?;
             // Same body list and receiver hoist as a `for` in a function body.
-            let body = crate::lower_decl::lower_control_body_stmt(ctx, &for_stmt.body)?;
+            let mut body = crate::lower_decl::lower_control_body_stmt(ctx, &for_stmt.body)?;
+            crate::lower::loop_head_cells::share_loop_head(
+                ctx,
+                &mut module.init[head..],
+                &mut init,
+                &mut condition,
+                &mut update,
+                &mut body,
+            );
             let lowered_for = crate::lower_decl::finish_for_with_property_array_hoist(
                 ctx, init, condition, update, body,
             );

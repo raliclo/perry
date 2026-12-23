@@ -131,7 +131,9 @@ struct BodySharedCaptures {
     census: DeclCensus,
 }
 
-pub(crate) fn desugar_shared_mutable_captures(module: &mut Module) {
+/// `loop_cells`: head bindings that are cells already (`loop_head_cells`). Only
+/// the classes that capture one are left to rewrite.
+pub(crate) fn desugar_shared_mutable_captures(module: &mut Module, loop_cells: &HashSet<LocalId>) {
     // Bisection escape hatch (#5951): disable the desugar to isolate its effect.
     if std::env::var("PERRY_NO_5951").is_ok() {
         return;
@@ -166,9 +168,9 @@ pub(crate) fn desugar_shared_mutable_captures(module: &mut Module) {
         let fn_shared: Vec<BodySharedCaptures> = module
             .functions
             .iter()
-            .map(|f| detect_shared_in_body(&f.params, &f.body, &classes))
+            .map(|f| detect_shared_in_body(&f.params, &f.body, &classes, loop_cells))
             .collect();
-        let init_shared = detect_shared_in_body(&[], &module.init, &classes);
+        let init_shared = detect_shared_in_body(&[], &module.init, &classes, loop_cells);
         (fn_shared, init_shared)
     };
     // Keep only ids that denote ONE binding within their body (see
@@ -197,10 +199,10 @@ pub(crate) fn desugar_shared_mutable_captures(module: &mut Module) {
     for shared in &fn_shared {
         all_shared.extend(shared.ids.iter().copied());
     }
-    if all_shared.is_empty() {
+    let mut shared_by_class = classes_capturing(module, loop_cells);
+    if all_shared.is_empty() && shared_by_class.is_empty() {
         return;
     }
-    let mut shared_by_class: HashMap<String, HashSet<LocalId>> = HashMap::new();
     for shared in fn_shared.iter().chain(std::iter::once(&init_shared)) {
         for (class_name, ids) in &shared.by_class {
             shared_by_class
@@ -359,6 +361,33 @@ pub(crate) fn desugar_shared_mutable_captures(module: &mut Module) {
             per_fn.join(" ")
         );
     }
+}
+
+/// The classes registered with a capture in `ids`, wherever their declaration
+/// is evaluated.
+fn classes_capturing(module: &Module, ids: &HashSet<LocalId>) -> HashMap<String, HashSet<LocalId>> {
+    let mut out: HashMap<String, HashSet<LocalId>> = HashMap::new();
+    if ids.is_empty() {
+        return out;
+    }
+    let mut regs = Vec::new();
+    let members = module.classes.iter().flat_map(class_member_fns);
+    for stmt in module
+        .functions
+        .iter()
+        .chain(members)
+        .flat_map(|f| &f.body)
+        .chain(&module.init)
+    {
+        find_regs_stmt(stmt, &mut regs);
+        find_cap_arg_news_stmt(stmt, &mut regs);
+    }
+    for (class_name, captured) in regs {
+        for id in captured.into_iter().filter(|id| ids.contains(id)) {
+            out.entry(class_name.clone()).or_default().insert(id);
+        }
+    }
+    out
 }
 
 /// The ids in `f`'s own scope (params + `Let`s, descending into nested
@@ -894,6 +923,7 @@ fn detect_shared_in_body(
     params: &[Param],
     body: &[Stmt],
     classes: &HashMap<&str, &Class>,
+    loop_cells: &HashSet<LocalId>,
 ) -> BodySharedCaptures {
     let mut shared = BodySharedCaptures::default();
     let mut regs = Vec::new();
@@ -932,7 +962,7 @@ fn detect_shared_in_body(
     let mut mutates_memo: HashMap<(String, LocalId), bool> = HashMap::new();
     let mut mutates_visiting: HashSet<(String, LocalId)> = HashSet::new();
     for (class_name, ids) in &regs {
-        for id in ids {
+        for id in ids.iter().filter(|id| !loop_cells.contains(id)) {
             // Declaring-function-side mutation (`c = 99` after `new T()`).
             if assigned.contains(id) {
                 shared.ids.insert(*id);
@@ -1439,7 +1469,11 @@ fn is_redundant_env_propagation(items: &[Expr], index_uses: &HashSet<LocalId>) -
     index_uses.contains(&written) && matches!(value.as_ref(), Expr::LocalGet(id) if *id == written)
 }
 
-fn rewrite_stmts(stmts: &mut [Stmt], shared: &HashSet<LocalId>, index_uses: &HashSet<LocalId>) {
+pub(super) fn rewrite_stmts(
+    stmts: &mut [Stmt],
+    shared: &HashSet<LocalId>,
+    index_uses: &HashSet<LocalId>,
+) {
     for s in stmts.iter_mut() {
         rewrite_stmt(s, shared, index_uses);
     }
@@ -1585,7 +1619,11 @@ fn rewrite_stmt(stmt: &mut Stmt, shared: &HashSet<LocalId>, index_uses: &HashSet
     }
 }
 
-fn rewrite_expr(expr: &mut Expr, shared: &HashSet<LocalId>, index_uses: &HashSet<LocalId>) {
+pub(super) fn rewrite_expr(
+    expr: &mut Expr,
+    shared: &HashSet<LocalId>,
+    index_uses: &HashSet<LocalId>,
+) {
     match expr {
         // A member's write to a captured local arrives wrapped by the field
         // propagation of `synthesize_class_captures`:

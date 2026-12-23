@@ -381,7 +381,10 @@ fn widen_mutable_captures_expr(
 /// Walk a statement collecting the set of LocalIds that are assigned to
 /// inside any `Expr::Closure` reachable from it (including nested closures).
 /// This is the "mutably shared" set at the enclosing lexical scope.
-fn collect_closure_assigned_stmt(stmt: &Stmt, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_closure_assigned_stmt(
+    stmt: &Stmt,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match stmt {
         Stmt::Let {
             init: Some(expr), ..
@@ -469,7 +472,10 @@ fn collect_closure_assigned_stmt(stmt: &Stmt, out: &mut std::collections::HashSe
     }
 }
 
-fn collect_closure_assigned_expr(expr: &Expr, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_closure_assigned_expr(
+    expr: &Expr,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match expr {
         Expr::Closure { body, .. } => {
             // Any LocalSet/Update inside this closure body (or nested closures
@@ -693,7 +699,10 @@ fn collect_closure_assigned_expr(expr: &Expr, out: &mut std::collections::HashSe
 }
 
 /// Collect all LocalIds that appear in the `captures` list of any closure in the scope.
-fn collect_closure_captures_stmt(stmt: &Stmt, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_closure_captures_stmt(
+    stmt: &Stmt,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match stmt {
         Stmt::Let {
             init: Some(expr), ..
@@ -781,7 +790,10 @@ fn collect_closure_captures_stmt(stmt: &Stmt, out: &mut std::collections::HashSe
     }
 }
 
-fn collect_closure_captures_expr(expr: &Expr, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_closure_captures_expr(
+    expr: &Expr,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match expr {
         Expr::Closure { captures, body, .. } => {
             for id in captures {
@@ -993,7 +1005,10 @@ fn collect_closure_captures_expr(expr: &Expr, out: &mut std::collections::HashSe
 
 /// Collect LocalIds that are assigned to at the current scope level
 /// (via LocalSet or Update), but NOT inside closure bodies.
-fn collect_scope_level_assigns_stmt(stmt: &Stmt, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_scope_level_assigns_stmt(
+    stmt: &Stmt,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match stmt {
         Stmt::Let {
             init: Some(expr), ..
@@ -1081,7 +1096,10 @@ fn collect_scope_level_assigns_stmt(stmt: &Stmt, out: &mut std::collections::Has
     }
 }
 
-fn collect_scope_level_assigns_expr(expr: &Expr, out: &mut std::collections::HashSet<LocalId>) {
+pub(super) fn collect_scope_level_assigns_expr(
+    expr: &Expr,
+    out: &mut std::collections::HashSet<LocalId>,
+) {
     match expr {
         Expr::LocalSet(id, value) => {
             out.insert(*id);

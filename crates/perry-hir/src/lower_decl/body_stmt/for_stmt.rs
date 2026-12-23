@@ -10,7 +10,8 @@ pub(super) fn lower_for_stmt(
     // Push a block scope covering init/test/update/body, so
     // `for (let i = 0; ...)` bindings don't leak to the enclosing scope.
     let for_scope_mark = ctx.push_block_scope();
-    let init = if let Some(init) = &for_stmt.init {
+    let head = result.len();
+    let mut init = if let Some(init) = &for_stmt.init {
         match init {
             ast::VarDeclOrExpr::VarDecl(var_decl) => {
                 let is_var = var_decl.kind == ast::VarDeclKind::Var;
@@ -164,6 +165,12 @@ pub(super) fn lower_for_stmt(
                                 true,
                                 false,
                             )?;
+                            for stmt in &stmts {
+                                crate::lower_decl::collect_let_decls_in_stmt(
+                                    stmt,
+                                    &mut ctx.classic_for_lexical_bindings,
+                                );
+                            }
                             result.extend(stmts);
                             None
                         } else {
@@ -203,17 +210,25 @@ pub(super) fn lower_for_stmt(
     } else {
         None
     };
-    let condition = for_stmt
+    let mut condition = for_stmt
         .test
         .as_ref()
         .map(|e| lower_expr(ctx, e))
         .transpose()?;
-    let update = for_stmt
+    let mut update = for_stmt
         .update
         .as_ref()
         .map(|e| lower_expr(ctx, e))
         .transpose()?;
-    let body = lower_control_body_stmt(ctx, &for_stmt.body)?;
+    let mut body = lower_control_body_stmt(ctx, &for_stmt.body)?;
+    crate::lower::loop_head_cells::share_loop_head(
+        ctx,
+        &mut result[head..],
+        &mut init,
+        &mut condition,
+        &mut update,
+        &mut body,
+    );
     // `for (i = 0; i < holder.arr.length; i++) … holder.arr[i] …`
     // repeats a by-name property lookup every iteration AND keeps the
     // loop out of the packed-array machinery entirely, since that
