@@ -60,6 +60,10 @@ pub(super) unsafe fn tee_deliver(branch: usize, chunk_bits: u64, is_byte: bool) 
             _ => None,
         }
     };
+    // A branch that was tee'd again hands the chunk on in its own pull cycle.
+    if tee_branches_of(branch).is_some() {
+        tee_schedule_pull(branch);
+    }
     if let Some(p) = popped {
         let scope = perry_runtime::gc::RuntimeHandleScope::new();
         let promise = scope.root_raw_mut_ptr(p);
@@ -68,17 +72,17 @@ pub(super) unsafe fn tee_deliver(branch: usize, chunk_bits: u64, is_byte: bool) 
     }
 }
 
-/// A branch has live read demand: a parked default read OR a parked BYOB read.
+/// A branch has live read demand: a parked default read, a parked BYOB read,
+/// a whole-body read, or demand on a branch it was itself tee'd into.
 unsafe fn tee_branch_demand(a: usize, b: usize) -> bool {
-    if [a, b].iter().any(|&id| {
+    [a, b].into_iter().any(|id| {
         with_rs(RsRef(id), |s| {
             !(s.read_request_count() == 0) || s.body_consumer.is_some()
         })
         .unwrap_or(false)
-    }) {
-        return true;
-    }
-    byob::has_pending(a) || byob::has_pending(b)
+            || byob::has_pending(id)
+            || tee_branches_of(id).is_some_and(|(a, b)| tee_branch_demand(a, b))
+    })
 }
 
 /// The tee'd source closed — close both branches (each drains its queue first,
@@ -87,7 +91,10 @@ pub(super) unsafe fn tee_close_branches(source: usize) {
     let Some((a, b)) = tee_branches_of(source) else {
         return;
     };
-    for branch in [a, b] {
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let held = [source, a, b].map(|id| super::state::Held::new(&scope, id));
+    for branch in &held[1..] {
+        let branch = branch.id();
         let queue_empty = {
             match rs_rec(RsRef(branch)).as_deref_mut() {
                 Some(s) => {
@@ -99,10 +106,14 @@ pub(super) unsafe fn tee_close_branches(source: usize) {
                 None => true,
             }
         };
-        if queue_empty {
+        if tee_branches_of(branch).is_some() {
+            // Its own pull cycle finds the close after the last chunk.
+            tee_schedule_pull(branch);
+        } else if queue_empty {
             close_pending(branch);
         }
     }
+    let [source, a, b] = held.map(|held| held.id());
     settle_cancellations(a, b);
     tee_unlink(source, a, b);
 }
@@ -126,7 +137,13 @@ pub(super) unsafe fn tee_error_branches(source: usize, reason_bits: u64) {
             s.clear_chunks();
         }
     }
-    for branch in [a, b] {
+    let held = [source, a, b].map(|id| super::state::Held::new(&scope, id));
+    for branch in &held[1..] {
+        let branch = branch.id();
+        if tee_branches_of(branch).is_some() {
+            tee_error_branches(branch, reason.get_nanbox_u64());
+            continue;
+        }
         {
             if let Some(s) = rs_rec(RsRef(branch)).as_deref_mut() {
                 if s.state == ReadableState::Readable {
@@ -138,6 +155,7 @@ pub(super) unsafe fn tee_error_branches(source: usize, reason_bits: u64) {
         }
         error_pending(branch, reason.get_nanbox_u64());
     }
+    let [source, a, b] = held.map(|held| held.id());
     settle_cancellations(a, b);
     tee_unlink(source, a, b);
 }
@@ -351,7 +369,7 @@ extern "C" fn tee_pull_microtask(
                 Some(s) => (
                     s.pop_chunk(),
                     s.state == ReadableState::Closed,
-                    s.pull_cb() != 0 || s.native_source.is_some(),
+                    s.pull_cb() != 0 || s.native_source.is_some() || s.tee_source().is_some(),
                     s.is_byte_stream,
                 ),
                 None => (None, true, false, false),
@@ -359,6 +377,7 @@ extern "C" fn tee_pull_microtask(
         };
         let scope = perry_runtime::gc::RuntimeHandleScope::new();
         let chunk = chunk.map(|bits| scope.root_nanbox_u64(bits));
+        let held = [source, a, b].map(|id| super::state::Held::new(&scope, id));
         // A tee source read is consumer progress, including a pending read
         // on an empty transform output. Use the same backpressure release as
         // default/BYOB readers and pipeTo so parked transform writes can run.
@@ -378,8 +397,9 @@ extern "C" fn tee_pull_microtask(
                     bits.get_nanbox_u64()
                 };
                 let b_bits = scope.root_nanbox_u64(b_bits);
-                tee_deliver(a, bits.get_nanbox_u64(), is_byte);
-                tee_deliver(b, b_bits.get_nanbox_u64(), is_byte);
+                tee_deliver(held[1].id(), bits.get_nanbox_u64(), is_byte);
+                tee_deliver(held[2].id(), b_bits.get_nanbox_u64(), is_byte);
+                let [source, a, b] = held.map(|held| held.id());
                 // Chain the next cycle while the source has backlog or a
                 // pending close; the demand gate at the cycle's entry keeps
                 // pre-fill from ever happening.
@@ -560,6 +580,13 @@ pub(super) unsafe fn tee_cancel_branch(branch: usize, promise: *mut super::Promi
         return false;
     };
     with_rs(RsRef(branch), |s| s.set_tee_cancel_promise(Some(promise)));
+    tee_cancel_source(source, a, b);
+    true
+}
+
+/// Cancel `source` once both of its branches are cancelled; when it is itself
+/// a branch, the same then holds for the stream it came from.
+unsafe fn tee_cancel_source(source: usize, a: usize, b: usize) {
     let both = [a, b]
         .iter()
         .all(|&id| with_rs(RsRef(id), |s| s.canceled).unwrap_or(true));
@@ -571,10 +598,16 @@ pub(super) unsafe fn tee_cancel_branch(branch: usize, promise: *mut super::Promi
                 s.clear_chunks();
             }
         }
-        super::native::cancel_native(source);
-        tee_close_branches(source);
+        let scope = perry_runtime::gc::RuntimeHandleScope::new();
+        let source = super::state::Held::new(&scope, source);
+        super::native::cancel_native(source.id());
+        tee_close_branches(source.id());
+        if let Some(parent) = tee_source_of(source.id()) {
+            if let Some((a, b)) = tee_branches_of(parent) {
+                tee_cancel_source(parent, a, b);
+            }
+        }
     }
-    true
 }
 
 unsafe fn settle_cancellations(a: usize, b: usize) {

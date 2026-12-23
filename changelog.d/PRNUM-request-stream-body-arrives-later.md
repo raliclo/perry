@@ -1,1 +1,1 @@
-fetch: a `Request` built from a `ReadableStream` keeps the stream and reads it when the body is consumed, so chunks that arrive later are no longer lost; `request.body` returns that stream, and `clone()` tees it.
+fetch: a `Request` built from a `ReadableStream` keeps the stream and reads it when the body is consumed, so chunks that arrive later are no longer lost; `request.body` returns that stream, and `clone()` tees it. A branch of a tee can be tee'd again: chunks, close, error and cancel now reach the inner branches.

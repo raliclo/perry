@@ -64,6 +64,11 @@ await show("clone", async () => {
   const clone = request.clone();
   return `${await clone.text()} ${await request.text()}`;
 });
+await show("clone of a clone", async () => {
+  const request = post(later("a", "b"));
+  const clone = request.clone().clone();
+  return `${await clone.text()} ${await request.text()}`;
+});
 await show("copy", async () => {
   const request = post(later("a", "b"));
   const copy = new Request(request);
