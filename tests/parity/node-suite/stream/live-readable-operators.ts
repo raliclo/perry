@@ -66,6 +66,40 @@ await attempt("source fails", () => {
   setTimeout(() => source.destroy(new Error("boom")), 8);
   return all(source.map((n) => n));
 });
+const closing = (log: string[]) =>
+  async function* (n: number) {
+    try {
+      yield n;
+      yield -n;
+    } finally {
+      await wait(1);
+      log.push(`closed ${n}`);
+    }
+  };
+await attempt("flatMap, break", async () => {
+  const log: string[] = [];
+  const source = numbers();
+  for await (const n of source.flatMap(closing(log))) {
+    log.push(`got ${n}`);
+    break;
+  }
+  await wait(10);
+  return [log, source.destroyed];
+});
+await attempt("flatMap, take", async () => {
+  const log: string[] = [];
+  const source = numbers();
+  const seen = await all(source.flatMap(closing(log)).take(1));
+  await wait(10);
+  return [seen, log, source.destroyed];
+});
+const several = async (result: Readable) => {
+  const iterator = result[Symbol.asyncIterator]();
+  const results = await Promise.all([1, 2, 3, 4].map(() => iterator.next()));
+  return results.map((result) => (result.done ? "done" : result.value));
+};
+await attempt("take, four at once", () => several(numbers().take(2)));
+await attempt("flatMap, four at once", () => several(numbers().flatMap((n) => [n, -n])));
 await attempt("an array", () => all(Readable.from([1, 2, 3]).map((n) => n + 1)));
 
 const server = http.createServer(async (request, response) => {

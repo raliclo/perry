@@ -13,6 +13,9 @@ const COUNT_KEY: &[u8] = b"__perryLiveOperatorCount";
 /// The iterator of the value `flatMap`'s callback returned last.
 const INNER_KEY: &[u8] = b"__perryLiveOperatorInner";
 const DONE_KEY: &[u8] = b"__perryLiveOperatorDone";
+/// The promise of the last `next()` or `return()`. As in an async generator,
+/// the one after it starts when it has settled.
+const LAST_KEY: &[u8] = b"__perryLiveOperatorLast";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Operator {
@@ -111,27 +114,38 @@ fn mark_done(iterator: f64) {
     set_hidden_value(iterator, crate::runtime_state_key!(DONE_KEY), done);
 }
 
+/// Take the object under `key` out of the iterator.
+fn take(iterator: f64, key: crate::runtime_state_key::NamedStateKey) -> Option<f64> {
+    let object = get_hidden_value(iterator, key)?;
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let object = scope.root_nanbox_f64(object);
+    set_hidden_value(iterator, key, f64::from_bits(TAG_UNDEFINED));
+    Some(object.get_nanbox_f64()).filter(|object| object.to_bits() != TAG_UNDEFINED)
+}
+
+/// Call `return` of an iterator that has one.
+fn call_return(iterator: f64) -> Result<f64, f64> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let iterator = scope.root_nanbox_f64(iterator);
+    let key = crate::runtime_state_key!(b"return");
+    catch_pipeline_throw(|| {
+        if !is_callable_value(key.read_value(iterator.get_nanbox_f64())) {
+            return f64::from_bits(TAG_UNDEFINED);
+        }
+        unsafe { key.call_value(iterator.get_nanbox_f64(), std::ptr::null(), 0) }
+    })
+}
+
 /// End the operator and tell its source iterator, which destroys the source.
 fn close(iterator: f64) {
-    if is_done(iterator) {
-        return;
-    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
     mark_done(iterator.get_nanbox_f64());
-    let source = get_hidden_value(
+    if let Some(source) = take(
         iterator.get_nanbox_f64(),
         crate::runtime_state_key!(SOURCE_KEY),
-    );
-    if let Some(source) = source {
-        let source = scope.root_nanbox_f64(source);
-        let _ = catch_pipeline_throw(|| unsafe {
-            crate::runtime_state_key!(b"return").call_value(
-                source.get_nanbox_f64(),
-                std::ptr::null(),
-                0,
-            )
-        });
+    ) {
+        let _ = call_return(source);
     }
 }
 
@@ -139,7 +153,7 @@ fn promise_of(value: f64) -> *mut crate::promise::Promise {
     crate::value::js_nanbox_get_pointer(value) as *mut crate::promise::Promise
 }
 
-/// One `next()` in progress: the iterator, the promise it returned, and the
+/// One `next()` or `return()` in progress: the iterator, the promise it returned, and the
 /// source chunk an operator's callback is deciding on.
 struct Step<'s> {
     iterator: crate::gc::RuntimeHandle<'s>,
@@ -179,12 +193,21 @@ impl<'s> Step<'s> {
 
     /// Continue with `on_value` once `value` has settled.
     fn then(&self, value: f64, on_value: *const crate::closure::JsFunctionInfo) {
+        let failed = crate::fn_info!(step_failed, 1; with_declared(1));
+        self.settled(value, on_value, failed);
+    }
+
+    fn settled(
+        &self,
+        value: f64,
+        on_value: *const crate::closure::JsFunctionInfo,
+        on_failure: *const crate::closure::JsFunctionInfo,
+    ) {
         let scope = crate::gc::RuntimeHandleScope::new();
         let value = scope.root_nanbox_f64(crate::promise::adapt_foreign_promise_value(value));
         let captures = [&self.iterator, &self.promise, &self.chunk];
         let fulfilled = rooted_closure(&scope, on_value, &captures);
-        let failed = crate::fn_info!(step_failed, 1; with_declared(1));
-        let rejected = rooted_closure(&scope, failed, &captures);
+        let rejected = rooted_closure(&scope, on_failure, &captures);
         let promise = if crate::promise::js_value_is_promise(value.get_nanbox_f64()) != 0 {
             promise_of(value.get_nanbox_f64())
         } else {
@@ -197,13 +220,41 @@ impl<'s> Step<'s> {
         );
     }
 
+    fn begin_next(&self) {
+        if is_done(self.iterator.get_nanbox_f64()) {
+            self.resolve(f64::from_bits(TAG_UNDEFINED), true);
+        } else {
+            self.pull();
+        }
+    }
+
+    /// Close `flatMap`'s open inner iterator, then the source.
+    fn begin_return(&self) {
+        mark_done(self.iterator.get_nanbox_f64());
+        let Some(inner) = take(
+            self.iterator.get_nanbox_f64(),
+            crate::runtime_state_key!(INNER_KEY),
+        ) else {
+            self.close_and_finish();
+            return;
+        };
+        match call_return(inner) {
+            Ok(closed) => self.then(closed, crate::fn_info!(step_closed, 1; with_declared(1))),
+            Err(reason) => self.fail(reason),
+        }
+    }
+
+    fn close_and_finish(&self) {
+        close(self.iterator.get_nanbox_f64());
+        self.finish();
+    }
+
     /// Ask for the next chunk: of `flatMap`'s open inner iterator, else of the
     /// source.
     fn pull(&self) {
         let iterator = || self.iterator.get_nanbox_f64();
         if operator_of(iterator()) == Operator::Take && count(iterator()) <= 0.0 {
-            close(iterator());
-            self.finish();
+            self.close_and_finish();
             return;
         }
         let from = inner(iterator())
@@ -251,9 +302,11 @@ impl<'s> Step<'s> {
     }
 }
 
-extern "C" fn operator_next(closure: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
+/// Queue a step behind the last one: `begin` when nothing is in progress, else
+/// `queued` once that has settled. Returns the step's promise.
+fn enqueue(iterator: f64, begin: fn(&Step), queued: *const crate::closure::JsFunctionInfo) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
-    let iterator = scope.root_nanbox_f64(this_value(closure, this));
+    let iterator = scope.root_nanbox_f64(iterator);
     let promise = scope.root_nanbox_f64(box_pointer(crate::promise::js_promise_new() as *const u8));
     let returned = scope.root_nanbox_f64(promise.get_nanbox_f64());
     let step = Step {
@@ -261,17 +314,65 @@ extern "C" fn operator_next(closure: *const ClosureHeader, this: crate::closure:
         promise,
         chunk: scope.root_nanbox_f64(f64::from_bits(TAG_UNDEFINED)),
     };
-    if is_done(step.iterator.get_nanbox_f64()) {
-        step.resolve(f64::from_bits(TAG_UNDEFINED), true);
-    } else {
-        step.pull();
+    let last = crate::runtime_state_key!(LAST_KEY);
+    let before = take(step.iterator.get_nanbox_f64(), last)
+        .filter(|before| crate::promise::js_promise_state(promise_of(*before)) == 0);
+    let before = before.map(|before| scope.root_nanbox_f64(before));
+    set_hidden_value(
+        step.iterator.get_nanbox_f64(),
+        last,
+        returned.get_nanbox_f64(),
+    );
+    match before {
+        Some(before) => step.settled(before.get_nanbox_f64(), queued, queued),
+        None => begin(&step),
     }
     returned.get_nanbox_f64()
 }
 
+extern "C" fn operator_next(closure: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
+    let queued = crate::fn_info!(step_next, 1; with_declared(1));
+    enqueue(this_value(closure, this), |step| step.begin_next(), queued)
+}
+
 extern "C" fn operator_return(closure: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
-    close(this_value(closure, this));
-    resolved_promise(iterator_result(f64::from_bits(TAG_UNDEFINED), true))
+    let queued = crate::fn_info!(step_return, 1; with_declared(1));
+    enqueue(
+        this_value(closure, this),
+        |step| step.begin_return(),
+        queued,
+    )
+}
+
+extern "C" fn step_next(
+    closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    _before: f64,
+) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    Step::of(&scope, closure).begin_next();
+    f64::from_bits(TAG_UNDEFINED)
+}
+
+extern "C" fn step_return(
+    closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    _before: f64,
+) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    Step::of(&scope, closure).begin_return();
+    f64::from_bits(TAG_UNDEFINED)
+}
+
+/// `flatMap`'s inner iterator has closed.
+extern "C" fn step_closed(
+    closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    _result: f64,
+) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    Step::of(&scope, closure).close_and_finish();
+    f64::from_bits(TAG_UNDEFINED)
 }
 
 /// The source, or `flatMap`'s inner iterator, answered `next()`.
