@@ -280,9 +280,9 @@ fn writable_with_write(scope: &RuntimeHandleScope, object_mode: bool) -> Runtime
     scope.root_nanbox_f64(js_node_stream_writable_new(opts.get_nanbox_f64()))
 }
 
-/// `pipeline(source, fn, destination, cb)` takes the collected path. The
-/// function stage collects; the destination and the callback must still be
-/// used at their live addresses afterwards.
+/// `pipeline(source, fn, destination, cb)` with a function stage that collects.
+/// The destination and the callback must still be used at their live addresses
+/// afterwards, when the event loop brings the chunks.
 #[test]
 fn collected_pipeline_rereads_stages_and_callback_after_collecting_stage() {
     let _gc = moving_gc();
@@ -308,6 +308,7 @@ fn collected_pipeline_rereads_stages_and_callback_after_collecting_stage() {
     let before = bits(&[&destination, &callback]);
 
     let _ = js_node_stream_pipeline(raw_ptr_from_value(args.get_nanbox_f64()) as *const _);
+    crate::promise::js_promise_run_microtasks();
 
     assert_eq!(
         COLLECTIONS.with(Cell::get),
