@@ -165,6 +165,19 @@ try:
     assert (after.returncode, after.stdout) == (before.returncode, before.stdout)
     result['pipeCases']['merged-order'] = captured(after.stdout)
 
+    # The next writer of the same pipe must not inherit a nonblocking one.
+    for name in ['ordering', 'stderr-handshake']:
+        readfd, writefd = os.pipe()
+        with os.fdopen(readfd, 'rb') as reader:
+            child = subprocess.Popen([str(work / (name + '.bin'))], env=env, stdout=writefd, stderr=writefd)
+            drain = threading.Thread(target=reader.read, daemon=True)
+            drain.start()
+            assert child.wait(timeout=30) == 0
+            assert os.get_blocking(writefd), f'{name}: left the shared pipe nonblocking'
+            os.close(writefd)
+            drain.join(timeout=30)
+    result['pipeCases']['flags-restored'] = True
+
     def broken(command):
         readfd, writefd = os.pipe()
         os.close(readfd)

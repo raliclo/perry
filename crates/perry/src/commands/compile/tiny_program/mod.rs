@@ -62,9 +62,11 @@ pub(super) fn try_compile(
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("output");
-    let output = args.output.clone().unwrap_or_else(|| {
-        super::output_path::default_output_path(false, false, args.target.as_deref(), stem)
-    });
+    let target = args.target.as_deref();
+    let output = match args.output.clone() {
+        Some(path) => super::output_path::with_target_extension(path, false, false, target),
+        None => super::output_path::default_output_path(false, false, target, stem),
+    };
     // Use an absolute output argument so a user filename beginning with '-'
     // cannot be interpreted as a linker option.
     let absolute_output = if output.is_absolute() {

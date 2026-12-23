@@ -9,9 +9,9 @@ use swc_ecma_ast::{
 
 const MAX_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 64;
-/// Calls evaluated in one program: a chain of functions that each call the
+/// Statements evaluated inside calls: a chain of functions that each call the
 /// next one twice would otherwise take exponential time.
-const MAX_CALLS: usize = 4096;
+const MAX_STEPS: usize = 65536;
 
 type Strings = HashMap<String, Vec<u16>>;
 
@@ -66,7 +66,7 @@ fn analyze_module(module: &Module) -> Result<ProvenProgram, &'static str> {
         functions,
         active: Vec::new(),
         called: HashSet::new(),
-        calls: 0,
+        steps: 0,
         retained_bytes: 0,
         outputs: Vec::new(),
     };
@@ -122,7 +122,7 @@ struct Evaluator<'a> {
     functions: HashMap<String, &'a [Stmt]>,
     active: Vec<String>,
     called: HashSet<String>,
-    calls: usize,
+    steps: usize,
     retained_bytes: usize,
     outputs: Vec<Output>,
 }
@@ -214,8 +214,8 @@ impl<'a> Evaluator<'a> {
         if self.active.iter().any(|active| active == name) || self.active.len() >= MAX_DEPTH {
             return Err("recursive call");
         }
-        self.calls += 1;
-        if self.calls > MAX_CALLS {
+        self.steps += body.len() + 1;
+        if self.steps > MAX_STEPS {
             return Err("calls exceed tiny analysis limit");
         }
         let mut local = Scope {
@@ -382,6 +382,8 @@ mod tests {
             ));
         }
         assert!(analyze(&source, "app.ts").is_err());
+        let (body, calls) = (";".repeat(10_000), "f();".repeat(100));
+        assert!(analyze(&format!("function f() {{ {body} }} {calls}"), "app.ts").is_err());
     }
 
     #[test]

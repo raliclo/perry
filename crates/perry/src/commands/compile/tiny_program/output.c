@@ -76,7 +76,7 @@ static void write_current(const struct perry_tiny_output *outputs,
     cursor->pending = 0;
 }
 
-void perry_tiny_run_output(const struct perry_tiny_output *outputs, size_t count) {
+static void run_output(const struct perry_tiny_output *outputs, size_t count) {
     struct stream_cursor streams[2] = {{0}};
     (void)signal(SIGPIPE, SIG_IGN);
     /* Preserve source call order for each initial write. If a stream fills,
@@ -124,4 +124,17 @@ void perry_tiny_run_output(const struct perry_tiny_output *outputs, size_t count
             }
         }
     }
+}
+
+void perry_tiny_run_output(const struct perry_tiny_output *outputs, size_t count) {
+    /* The flags belong to the open file, which the shell and later programs
+     * share: a nonblocking pipe left behind makes their writes fail with
+     * EAGAIN. Read both before changing either, since 1 and 2 can be the
+     * same open file, and put them back at the end as Node does. */
+    const int out = fcntl(1, F_GETFL), err = fcntl(2, F_GETFL);
+    run_output(outputs, count);
+    if (out >= 0)
+        (void)fcntl(1, F_SETFL, out);
+    if (err >= 0)
+        (void)fcntl(2, F_SETFL, err);
 }

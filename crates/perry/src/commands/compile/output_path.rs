@@ -9,7 +9,7 @@
 use std::path::PathBuf;
 
 use super::wasi_flavour::Flavour;
-use super::{is_android_target, is_windows_target};
+use super::{is_android_target, is_windows_target, windows_default_output_extension};
 
 /// The output file a compile targets when no `-o` was given.
 ///
@@ -63,6 +63,26 @@ pub(super) fn default_output_path(
     }
 }
 
+/// The file a `-o PATH` names for this target.
+///
+/// #4771: a `-o NAME` without an extension won't launch from PowerShell/cmd on
+/// a Windows target (and `.dll`/`.lib` are the expected library shapes).
+/// Default the extension to the target-appropriate one unless the user already
+/// gave one (e.g. `-o app.appx` is respected verbatim). Non-Windows targets
+/// keep the bare name — Unix executables are conventionally extension-less.
+pub(super) fn with_target_extension(
+    path: PathBuf,
+    is_dylib: bool,
+    is_staticlib: bool,
+    target: Option<&str>,
+) -> PathBuf {
+    if is_windows_target(target) && path.extension().is_none() {
+        path.with_extension(windows_default_output_extension(is_dylib, is_staticlib))
+    } else {
+        path
+    }
+}
+
 /// `--target macos` or any embedded-Apple target, or a native build on a
 /// macOS host — the platforms whose shared-library convention is `.dylib`.
 fn is_apple_target(target: Option<&str>) -> bool {
@@ -84,7 +104,7 @@ fn is_apple_target(target: Option<&str>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::default_output_path;
+    use super::{default_output_path, with_target_extension};
     use std::path::PathBuf;
 
     fn exe(target: Option<&str>, stem: &str) -> PathBuf {
@@ -119,6 +139,16 @@ mod tests {
             exe(Some("harmonyos-simulator"), "app"),
             PathBuf::from("libapp.so")
         );
+    }
+
+    #[test]
+    fn a_given_name_gets_the_windows_extension_only_when_it_has_none() {
+        let named = |target, name: &str| {
+            with_target_extension(PathBuf::from(name), false, false, Some(target))
+        };
+        assert_eq!(named("windows", "app"), PathBuf::from("app.exe"));
+        assert_eq!(named("windows", "app.appx"), PathBuf::from("app.appx"));
+        assert_eq!(named("linux", "app"), PathBuf::from("app"));
     }
 
     #[test]
