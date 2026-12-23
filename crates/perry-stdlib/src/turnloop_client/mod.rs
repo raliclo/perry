@@ -80,7 +80,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use perry_runtime::turnloop_net as tl;
 use turnloop_http::client::{self as tlc, ConnectionId, PoolKey, RedirectMode};
@@ -117,8 +117,9 @@ const ID_BASE: i64 = 1 << 40;
 const ID_CEILING: i64 = 1 << 55;
 
 /// Maximum total connecting, active and idle connections per origin.
-/// Idle sockets expire after 90 seconds.
 const POOL_MAX_PER_HOST: usize = 16;
+/// Idle sockets expire after 90 seconds, which is also the longest a server's
+/// `Keep-Alive` header can keep one for reuse.
 const POOL_IDLE: Duration = Duration::from_secs(90);
 
 /// Existing limit for buffered bodies and compressed decoded output.
@@ -386,12 +387,11 @@ struct Conn {
     request: Option<u64>,
     /// Armed while the socket is idle in the pool; `NET_TIMER` closes it.
     idle_timer: Option<i64>,
+    /// Until when an idle socket may take another request; `idle_timer` closes
+    /// it later, when none came.
+    reuse_until: Option<Instant>,
     /// Set once `close` has been submitted so a late completion is ignored.
     closing: bool,
-    /// The connection has served at least one complete response. A reused
-    /// connection that dies before its first byte is retried once (the classic
-    /// idle-connection race); a fresh one is not.
-    used: bool,
     /// The HTTP proxy this socket is dialled through, if any. The socket's peer
     /// is the PROXY, not the origin, so this is also what makes the pool key
     /// distinct — a tunnelled connection must never be handed to a direct
@@ -416,14 +416,14 @@ struct Tunnel {
 }
 
 /// One in-flight logical request — possibly across several connections, if it
-/// is redirected or retried.
+/// is redirected.
 struct Req {
     spec: RequestSpec,
     sink: Sink,
     /// The HTTP proxy resolved for this request's URL at submission time, from
     /// `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` or from
     /// `undici.setGlobalDispatcher(new ProxyAgent(...))`. Resolved once, not
-    /// per connection attempt, so a retry cannot silently change route.
+    /// per connection attempt.
     proxy: Option<url::Url>,
     /// `turnloop_http`'s policy object: the URL, method, headers, body and the
     /// redirect counter. Rewritten in place by `Request::redirect`.
@@ -449,9 +449,6 @@ struct Req {
     cross_origin_redirect: bool,
     /// True once the final head has been streamed to a streaming sink.
     streaming: bool,
-    /// Set when the request has been retried once after an idle-connection
-    /// race, so a second failure is reported rather than looping.
-    retried: bool,
     /// Terminal: the sink has been called. Guards exactly-once delivery
     /// (DESIGN D4) against a completion that arrives after the outcome.
     delivered: bool,
@@ -865,7 +862,6 @@ fn start_here(spec: RequestSpec, sink: Sink, prepared: Prepared) -> Result<(), D
                 redirected: false,
                 cross_origin_redirect: false,
                 streaming: false,
-                retried: false,
                 delivered: false,
             },
         );

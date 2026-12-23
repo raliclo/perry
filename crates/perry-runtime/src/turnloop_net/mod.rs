@@ -548,6 +548,36 @@ pub fn pipe_listen(id: i64, subsystem: u8, path: &Path, backlog: u32) -> NetResu
     .unwrap_or_else(|| Err(no_loop()))
 }
 
+/// Whether the kernel holds something of an idle socket the loop has not read
+/// yet: bytes, the peer's close or an error.
+pub fn readable(id: i64) -> bool {
+    #[cfg(unix)]
+    {
+        let fd = with_driver(|driver| {
+            let handle = NET.with(|net| net.borrow().entries.get(&id).map(|e| e.handle))?;
+            match driver.raw_transport(handle).ok()? {
+                turnloop::RawTransport::Fd(fd) => Some(fd),
+                _ => None,
+            }
+        })
+        .flatten();
+        fd.is_some_and(|fd| {
+            let mut poll = libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: one initialized record; the entry keeps `fd` open.
+            unsafe { libc::poll(&mut poll, 1, 0) > 0 }
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        false
+    }
+}
+
 /// Start accepting. Multishot (DESIGN D4): one submission yields a completion
 /// per connection until it is stopped, cancelled or errors — no resubmission
 /// per accept, and no task to hold the runtime open between them.
