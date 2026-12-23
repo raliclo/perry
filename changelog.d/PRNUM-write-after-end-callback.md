@@ -1,1 +1,6 @@
-A `write()` after `end()` on a classic writable now returns before anything is reported: its callback receives `ERR_STREAM_WRITE_AFTER_END`, then `'error'` is emitted and the stream is destroyed, as in Node. The event used to fire inside `write()` and the callback was dropped. `end()` followed by `destroy()` on a stream without a `_final` no longer emits `'finish'`, and emits `'close'` once (#17595).
+### Fixed
+
+- `write()` after `end()` gives its callback `ERR_STREAM_WRITE_AFTER_END`, then emits `'error'` and destroys the stream, in Node's order (#17595).
+- Destroying a writable stream gives the error to the callbacks of buffered writes and of a pending `end()`, and `stream.errored` is set at once.
+- `write()` and `end()` throw `ERR_INVALID_ARG_TYPE` and `ERR_UNKNOWN_ENCODING` for a chunk or an encoding Node refuses.
+- `stream.finished()` handles an `'error'` that has no other listener.

@@ -201,6 +201,8 @@ pub(super) fn add_finished_once_listeners(
     }
     if watch_close {
         add_rooted_listener(&stream, b"close", &listener);
+    } else {
+        add_rooted_listener(&stream, b"error", &listener);
     }
 }
 
@@ -240,6 +242,7 @@ pub(super) fn add_finished_cleanup_completion_listener(stream: f64, callback: f6
         crate::fn_info!(ns_finished_default_completion, 0; with_declared(0)),
         &[&stream, &callback, &not_called],
     );
+    add_rooted_listener(&stream, b"error", &listener);
     add_rooted_listener(&stream, b"end", &listener);
     add_rooted_listener(&stream, b"finish", &listener);
     add_rooted_listener(&stream, b"close", &listener);

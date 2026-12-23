@@ -1258,7 +1258,7 @@ extern "C" fn ns_write3(
     cb: f64,
 ) -> f64 {
     let stream = this_value(closure, this);
-    write_writable_chunk(stream, chunk, enc, cb)
+    write_program_chunk(stream, chunk, enc, cb)
 }
 
 extern "C" fn ns_end3(
@@ -1564,6 +1564,7 @@ fn finish_stream_after_eof(stream: f64, unpaired: bool, callback: Option<f64>) {
 fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
     let (chunk, encoding, callback) = normalize_end_args(chunk, encoding, cb);
     if has_end_chunk(chunk) {
+        check_write_arguments(stream, chunk, encoding);
         let _ = write_writable_chunk(stream, chunk, encoding, f64::from_bits(TAG_UNDEFINED));
     }
     flush_writable_buffered(stream);
@@ -1909,7 +1910,7 @@ pub extern "C" fn js_node_stream_method_write(
     if let Some(result) = crate::fs_hook_slots::utf8_stream_write_value(stream, chunk) {
         return result;
     }
-    write_writable_chunk(stream, chunk, enc, cb)
+    write_program_chunk(stream, chunk, enc, cb)
 }
 
 #[unsafe(no_mangle)]

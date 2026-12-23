@@ -1362,9 +1362,10 @@ fn stream_destroy_with_error_marks_errored_state() {
     };
 
     assert_eq!(ret.to_bits(), stream.get_nanbox_f64().to_bits());
+    // node's `destroy(err)` sets `errored` before it returns.
     assert_eq!(
         js_node_stream_is_errored(stream.get_nanbox_f64()).to_bits(),
-        TAG_FALSE
+        TAG_TRUE
     );
     let _ = crate::promise::js_promise_run_microtasks();
     assert_eq!(
@@ -1535,7 +1536,7 @@ fn stream_native_receiver_methods_update_hidden_state() {
         box_pointer(destroy_listener.get_raw_const_ptr()),
     );
     let _ = js_node_stream_method_destroy(destroyed_handle(), err.get_nanbox_f64());
-    assert!(readable_hidden_error(destroyed.get_nanbox_f64()).is_none());
+    assert!(readable_hidden_error(destroyed.get_nanbox_f64()).is_some());
     let _ = crate::promise::js_promise_run_microtasks();
     assert!(js_node_stream_hidden_error_after_read(destroyed.get_nanbox_f64()).is_some());
 }
