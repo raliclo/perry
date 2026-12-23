@@ -42,7 +42,7 @@ const MAX_HEAP_POINTER: u64 = 0x0000_FFFF_FFFF_FFFF;
 #[derive(Clone, Copy)]
 enum EventHelperTarget {
     /// Anything with emitter methods: an `EventEmitter` (or subclass, mixin,
-    /// stream) object, or a `net.Socket` handle. Driven by its methods.
+    /// stream) object, or a native handle. Driven by its methods.
     Emitter(f64),
     /// A web `EventTarget`, driven by its native listener list.
     EventTarget(*mut ObjectHeader),
@@ -66,9 +66,10 @@ unsafe fn event_target_ptr(value: f64) -> Option<*mut ObjectHeader> {
     }
 }
 
-/// node's emitter test for its helpers: an object whose `on` is callable (a
-/// `net.Socket` handle answers through the handle dispatch).
-unsafe fn event_helper_target(value: f64) -> Option<EventHelperTarget> {
+/// node's emitter test for its helpers: an object whose `on` is callable. A
+/// native handle (`net.Socket`, an http client request) has to have `method`,
+/// the one the helper calls: not every handle has the whole emitter surface.
+unsafe fn event_helper_target(value: f64, method: &str) -> Option<EventHelperTarget> {
     if let Some(target) = event_target_ptr(value) {
         return Some(EventHelperTarget::EventTarget(target));
     }
@@ -77,19 +78,21 @@ unsafe fn event_helper_target(value: f64) -> Option<EventHelperTarget> {
         return None;
     }
     let addr = (value.to_bits() & POINTER_MASK_BITS) as i64;
-    if !perry_runtime::value::addr_class::is_above_handle_band(addr as usize) {
-        let is_socket = perry_runtime::object::net_socket_handle_probe()
-            .is_some_and(|probe| unsafe { probe(addr) });
-        return is_socket.then_some(EventHelperTarget::Emitter(value));
+    let is_handle = !perry_runtime::value::addr_class::is_above_handle_band(addr as usize);
+    if is_handle
+        && perry_runtime::object::net_socket_handle_probe()
+            .is_some_and(|probe| unsafe { probe(addr) })
+    {
+        return Some(EventHelperTarget::Emitter(value));
     }
     let scope = perry_runtime::gc::RuntimeHandleScope::new();
     let value = scope.root_nanbox_f64(value);
-    let key = scope.root_nanbox_f64(name_value("on"));
-    let on = perry_runtime::object::js_object_get_property_key(
+    let key = scope.root_nanbox_f64(name_value(if is_handle { method } else { "on" }));
+    let found = perry_runtime::object::js_object_get_property_key(
         value.get_nanbox_f64(),
         key.get_nanbox_f64(),
     );
-    if closure_ptr_from_value(on).is_some() {
+    if closure_ptr_from_value(found).is_some() {
         Some(EventHelperTarget::Emitter(value.get_nanbox_f64()))
     } else {
         None

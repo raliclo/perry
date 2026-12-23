@@ -105,7 +105,7 @@ pub unsafe extern "C" fn js_events_get_event_listeners(
         }
         return js_array_alloc(0);
     }
-    match event_helper_target(target_value).unwrap_or_else(|| {
+    match event_helper_target(target_value, "listeners").unwrap_or_else(|| {
         throw_invalid_arg_type(&invalid_instance_arg_message(
             "emitter",
             "EventEmitter or EventTarget",
@@ -145,7 +145,7 @@ pub unsafe extern "C" fn js_events_listener_count(
         }
         return 0.0;
     }
-    match event_helper_target(target_value).unwrap_or_else(|| {
+    match event_helper_target(target_value, "listenerCount").unwrap_or_else(|| {
         throw_invalid_arg_type(&invalid_instance_arg_message(
             "emitter",
             "EventEmitter or EventTarget",
@@ -169,7 +169,7 @@ pub unsafe extern "C" fn js_events_get_max_listeners(target_value: f64) -> f64 {
     {
         return 10.0;
     }
-    match event_helper_target(target_value).unwrap_or_else(|| {
+    match event_helper_target(target_value, "getMaxListeners").unwrap_or_else(|| {
         throw_invalid_arg_type(&invalid_instance_arg_message(
             "emitter",
             "EventEmitter or EventTarget",
@@ -209,7 +209,7 @@ pub unsafe extern "C" fn js_events_set_max_listeners(
             {
                 continue;
             }
-            match event_helper_target(value).unwrap_or_else(|| {
+            match event_helper_target(value, "setMaxListeners").unwrap_or_else(|| {
                 throw_invalid_arg_type(&invalid_instance_arg_message(
                     "eventTargets",
                     "EventEmitter or EventTarget",

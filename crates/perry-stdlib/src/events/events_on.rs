@@ -354,7 +354,7 @@ pub unsafe extern "C" fn js_events_on(
     let target_value = scope.root_nanbox_f64(target_value);
     let event_name = scope.root_string_ptr(event_name_ptr);
     let options = scope.root_nanbox_f64(options);
-    let target = event_helper_target(target_value.get_nanbox_f64())
+    let target = event_helper_target(target_value.get_nanbox_f64(), "on")
         .unwrap_or_else(|| throw_invalid_emitter(target_value.get_nanbox_f64()));
     let state = scope.root_raw_mut_ptr(events_on_state_new());
     let iter = scope.root_raw_mut_ptr(events_on_iterator(state.get_raw_mut_ptr()));

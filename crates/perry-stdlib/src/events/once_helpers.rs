@@ -178,7 +178,7 @@ pub unsafe extern "C" fn js_events_once(
     let event_name_handle = scope.root_string_ptr(event_name_ptr);
     let options = scope.root_nanbox_f64(options);
     let promise = scope.root_raw_mut_ptr(js_promise_new());
-    let target = match event_helper_target(target_value.get_nanbox_f64()) {
+    let target = match event_helper_target(target_value.get_nanbox_f64(), "once") {
         Some(target) => target,
         None => {
             let error = invalid_arg_type_error(&invalid_instance_arg_message(

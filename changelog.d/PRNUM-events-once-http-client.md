@@ -1,0 +1,1 @@
+**`events.once` and `events.on` take an http client request.** `events.once(http.get(...), "response")` rejected with `ERR_INVALID_ARG_TYPE`, and so did a client response and an `http.Agent`. A native object is now accepted when it has the method that the helper calls.
