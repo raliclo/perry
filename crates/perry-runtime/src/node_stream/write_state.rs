@@ -354,13 +354,13 @@ pub(super) fn write_error(stream: f64) -> Option<f64> {
 }
 
 /// Record `err` of a failed write. The first error stays, that of a
-/// `destroy(err)` included once it is stored (its job has run).
+/// `destroy(err)` included.
 fn record_write_error(stream: f64, err: f64) {
     if write_error(stream).is_some() {
         return;
     }
-    let first = readable_hidden_error(stream)
-        .filter(|_| stream_destroyed(stream))
+    let first = get_hidden_value(stream, Slot::DestroyError)
+        .or_else(|| readable_hidden_error(stream).filter(|_| stream_destroyed(stream)))
         .unwrap_or(err);
     set_hidden_value(stream, Slot::WritableErrored, first);
     set_hidden_value(stream, hidden_error_key(), first);

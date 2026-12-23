@@ -15,6 +15,7 @@ const acts: Record<string, Act> = {
   "destroy with an error": (w, cb) => { w.write("bad", cb("bad")); w.write("c", cb("c")); w.destroy(new Error("destroyed")); },
   "destroy without an error": (w, cb) => { w.write("bad", cb("bad")); w.write("c", cb("c")); w.destroy(); },
   "destroy in its callback": (w, cb) => { w.write("bad", (e: any) => { cb("bad")(e); w.destroy(new Error("destroyed")); }); w.write("c", cb("c")); },
+  "destroy in _write": (w, cb) => { w.write("quit", cb("quit")); w.write("c", cb("c")); },
 };
 async function main(): Promise<void> {
   for (const [kind, Base] of [["writable", Writable], ["duplex", Duplex]] as const) {
@@ -25,8 +26,9 @@ async function main(): Promise<void> {
           read() {},
           write(c: any, _e: any, cb: any) {
             const text = String(c);
-            const error = text === "bad" || text === "worse" ? new Error(text + " failed") : null;
+            const error = text === "bad" || text === "worse" || text === "quit" ? new Error(text + " failed") : null;
             log.push("_write " + text);
+            if (text === "quit") w.destroy(new Error("destroyed"));
             if (sync && text !== "slow") cb(error);
             else setTimeout(cb, text === "slow" ? 3 : 1, error);
           },

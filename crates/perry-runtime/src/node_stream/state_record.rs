@@ -124,6 +124,8 @@ stream_slots! {
     WritableBufferProcessing,
     /// node's `errored` of the writable side: the first write that failed.
     WritableErrored,
+    /// The error `destroy(err)` was called with; its event is still to come.
+    DestroyError,
     WritableCustomSink,
     DuplexPairPeer,
     TransformCallback,

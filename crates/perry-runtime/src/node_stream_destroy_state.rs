@@ -99,6 +99,9 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
         return;
     }
     set_hidden_value(stream, Slot::Destroyed, f64::from_bits(TAG_TRUE));
+    if err.to_bits() != TAG_NULL {
+        set_hidden_value(stream, Slot::DestroyError, err);
+    }
     super::refresh_readable_aborted_flag(stream);
     // node's `state.errored`, which cancels a request's queued 'end'. The
     // `_destroy` callback comes too late: it waits for the socket.
