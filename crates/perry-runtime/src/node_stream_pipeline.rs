@@ -265,10 +265,14 @@ pub(super) fn pipeline_stage_already_complete(stage: f64) -> bool {
 /// array `stages`. Each listener allocation and each listener-list growth can
 /// collect, so every stage, the callback and the shared state are read from
 /// handles after it.
+/// `read_by_function` names the stages a function stage reads through their
+/// iterator. That function closes its source when it throws, and its error is
+/// the pipeline's; a premature close reaches it as an error of its own.
 pub(super) fn add_pipeline_callback_listeners(
     stages: &crate::gc::RuntimeHandle<'_>,
     callback: &crate::gc::RuntimeHandle<'_>,
     options: PipelineOptions,
+    read_by_function: impl Fn(u32) -> bool,
 ) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let state = scope.root_nanbox_f64(new_pipeline_callback_state());
@@ -292,7 +296,7 @@ pub(super) fn add_pipeline_callback_listeners(
             error_event.get_nanbox_f64(),
             listener.get_nanbox_f64(),
         );
-        if !pipeline_stage_already_complete(stage.get_nanbox_f64()) {
+        if !read_by_function(i) && !pipeline_stage_already_complete(stage.get_nanbox_f64()) {
             let close_listener = rooted_closure(
                 &scope,
                 crate::fn_info!(pipeline_close_callback, 0; with_declared(0)),
@@ -882,7 +886,9 @@ fn run_live_pipeline(
     }
     install_collected_pipeline_error_guards(stages);
     if !ends_in_function {
-        add_pipeline_callback_listeners(stages, callback, options);
+        add_pipeline_callback_listeners(stages, callback, options, |i| {
+            i < last && !piped[i as usize + 1]
+        });
     }
     let error = scope.root_nanbox_f64(literal_string_value(b"error"));
     for i in 1..len {
