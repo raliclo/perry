@@ -315,6 +315,13 @@ pub(super) unsafe fn advance_body(id: usize) {
     }
     let terminal = {
         rs_rec(RsRef(held.id())).as_deref_mut().and_then(|s| {
+            // An error queued behind the last chunk is due once that is read.
+            if s.body_consumer.is_some() && s.chunks_empty() {
+                if let Some(error) = s.take_pending_error_after_chunks() {
+                    s.state = ReadableState::Errored;
+                    s.set_error_value(error);
+                }
+            }
             if s.state != ReadableState::Readable && s.chunks_empty() {
                 let promise = s.body_consumer_promise();
                 s.set_body_consumer_promise(std::ptr::null_mut());

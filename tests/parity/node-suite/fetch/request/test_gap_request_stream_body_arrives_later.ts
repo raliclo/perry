@@ -78,6 +78,9 @@ await show("queued", () => {
   return post(body).text();
 });
 await show("async iterable", () => post((async function* () { yield encoder.encode("x"); yield encoder.encode("y"); })()).text());
+const failing = async function* () { yield encoder.encode("x"); throw new RangeError("late"); };
+await show("iterable that throws", () => post(failing()).text());
+await show("response, iterable that throws", () => new Response(failing() as any).text());
 
 const read = post(later("a"));
 await read.text();
