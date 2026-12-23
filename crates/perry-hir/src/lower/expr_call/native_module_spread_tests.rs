@@ -616,3 +616,40 @@ fn namespace_import_buffer_statics_are_not_a_native_class_call() {
         );
     }
 }
+
+/// Codegen binds a `NativeModuleRef("fs").readFileSync(..)` callee by its name,
+/// so a member the program replaces must not be read off that receiver.
+#[test]
+fn a_replaced_member_is_not_called_by_its_name() {
+    const DIRECT: &str = r#"callee: PropertyGet { object: NativeModuleRef("fs")"#;
+    const LIVE: &str = r#"Sequence([Number(0.0), NativeModuleRef("fs")])"#;
+    let h = hir("import fs from 'node:fs'; fs.statSync('/q');");
+    assert!(h.contains(DIRECT) && !h.contains(LIVE), "{h}");
+    for call in [
+        "fs.statSync('/q')",
+        "fs['statSync']('/q')",
+        "fs.statSync(...['/q'])",
+        "fs?.statSync('/q')",
+        "fs.statSync?.('/q')",
+    ] {
+        let src = format!("import fs from 'node:fs'; fs.statSync = () => 1; {call};");
+        let h = std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || {
+                let mut cache = SourceCache::new();
+                let parsed =
+                    perry_parser::parse_typescript_with_cache(&src, "replaced.ts", &mut cache)
+                        .expect("parse should succeed");
+                let mut set = crate::PatchedBuiltins::new();
+                crate::patched_builtins::scan_module(&parsed.module, &mut set);
+                crate::set_patched_builtins(std::sync::Arc::new(set));
+                let module = crate::lower_module(&parsed.module, "test", "replaced.ts")
+                    .expect("lower should succeed");
+                format!("{module:?}")
+            })
+            .expect("spawn lower thread")
+            .join()
+            .expect("lower thread panicked");
+        assert!(h.contains(LIVE) && !h.contains(DIRECT), "{call}: {h}");
+    }
+}

@@ -369,6 +369,14 @@ pub(super) fn node_namespace_call_patched(ctx: &LoweringContext, callee: &ast::E
     let ast::Expr::Member(member) = unwrap_ts_wrappers(callee) else {
         return false;
     };
+    node_namespace_member_patched(ctx, member)
+}
+
+/// [`node_namespace_call_patched`] of a callee's member expression.
+pub(in crate::lower) fn node_namespace_member_patched(
+    ctx: &LoweringContext,
+    member: &ast::MemberExpr,
+) -> bool {
     let Some(name) = super::static_call_prop_name(&member.prop) else {
         return false;
     };
@@ -392,6 +400,42 @@ pub(super) fn node_namespace_call_patched(ctx: &LoweringContext, callee: &ast::E
         }
     }
     patched
+}
+
+/// `object`, the receiver of a member call the program may replace, as a
+/// receiver codegen does not bind by name. Codegen calls the built-in for a
+/// `NativeModuleRef(..).m(..)` callee without reading `m`; the comma expression
+/// has the same value and hides the module's name.
+pub(in crate::lower) fn live_node_receiver(object: Expr) -> Expr {
+    let names_module = match &object {
+        Expr::NativeModuleRef(_) => true,
+        Expr::PropertyGet { object, .. } => matches!(**object, Expr::NativeModuleRef(_)),
+        _ => false,
+    };
+    if names_module {
+        Expr::Sequence(vec![Expr::Number(0.0), object])
+    } else {
+        object
+    }
+}
+
+/// `callee`, the lowering of a member the program may replace
+/// ([`node_namespace_call_patched`]), read off [`live_node_receiver`].
+pub(super) fn live_node_callee(callee: Expr) -> Expr {
+    match callee {
+        Expr::PropertyGet {
+            byte_end,
+            byte_offset,
+            object,
+            property,
+        } => Expr::PropertyGet {
+            byte_end,
+            byte_offset,
+            object: Box::new(live_node_receiver(*object)),
+            property,
+        },
+        other => other,
+    }
 }
 
 /// The module and member path of a namespace value the native arms treat as a

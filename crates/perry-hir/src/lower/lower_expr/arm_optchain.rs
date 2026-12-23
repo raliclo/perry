@@ -1,6 +1,7 @@
 //! The `ast::Expr::OptChain` arm of `lower_expr_impl`, extracted to a helper.
 //! Side-effecting optional-chain bases use lexical expression temporaries.
 
+use super::super::expr_call::{live_node_receiver, node_namespace_member_patched};
 use super::*;
 use crate::types::LocalId;
 use anyhow::Result;
@@ -355,7 +356,10 @@ pub(crate) fn lower_opt_chain_expr(
             let receiver_is_chain;
             let (check_expr, callee_expr) = {
                 let mut lower_member_flat = |member: &ast::MemberExpr| -> Result<(Expr, Expr)> {
-                    let base = lower_expr(ctx, &member.obj)?;
+                    let mut base = lower_expr(ctx, &member.obj)?;
+                    if node_namespace_member_patched(ctx, member) {
+                        base = live_node_receiver(base);
+                    }
                     let obj = capture_base(
                         ctx,
                         base,

@@ -304,6 +304,16 @@ pub unsafe fn dispatch_bound_method(
     ) {
         return result;
     }
+    // And for a node module's export: `const orig = fs.existsSync` stays the
+    // built-in after `fs.existsSync = wrapper`.
+    if let Some(result) = crate::object::try_dispatch_namespace_method_value(
+        namespace_obj,
+        method_name_ptr,
+        method_name_len,
+        args,
+    ) {
+        return result;
+    }
 
     crate::object::js_native_call_method(
         namespace_obj,

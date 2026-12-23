@@ -84,6 +84,7 @@ mod module_static;
 pub(crate) use module_static::math_intrinsic;
 mod name_fold;
 mod native_module;
+pub(in crate::lower) use native_module::{live_node_receiver, node_namespace_member_patched};
 mod native_module_spread_tests;
 
 /// Does this call pass any argument with `...`?
@@ -693,11 +694,15 @@ fn lower_call_inner(
                         callee_text: None,
                     });
                 }
-                if native_module::namespace_call_needs_esm_binding(ctx, expr)
-                    || native_module::node_namespace_call_patched(ctx, expr)
-                {
+                let patched = native_module::node_namespace_call_patched(ctx, expr);
+                if patched || native_module::namespace_call_needs_esm_binding(ctx, expr) {
+                    let callee = lower_expr(ctx, expr)?;
                     return Ok(Expr::Call {
-                        callee: Box::new(lower_expr(ctx, expr)?),
+                        callee: Box::new(if patched {
+                            native_module::live_node_callee(callee)
+                        } else {
+                            callee
+                        }),
                         args,
                         type_args: Vec::new(),
                         byte_offset: crate::lower::call_token(call),
@@ -923,7 +928,11 @@ fn lower_call_inner(
 
             // Use CallSpread if any argument has spread
             if let Some(spread_args) = spread_args {
-                let callee = Box::new(restore_builtin_static_receiver(ctx, expr, *callee));
+                let mut callee = restore_builtin_static_receiver(ctx, expr, *callee);
+                if native_module::node_namespace_call_patched(ctx, expr) {
+                    callee = native_module::live_node_callee(callee);
+                }
+                let callee = Box::new(callee);
                 Ok(Expr::CallSpread {
                     byte_offset: 0,
                     byte_end: 0,

@@ -108,3 +108,96 @@ pub(super) unsafe fn call_native_namespace_override(
         args.len(),
     ))
 }
+
+/// The built-in `name` of the native namespace `receiver`, called without
+/// asking the namespace for a replacement. `None` when `receiver` is no native
+/// namespace, or `name` is a member it inherits.
+///
+/// # Safety
+/// `name_ptr[..name_len]` is readable; `args` are live values.
+pub(crate) unsafe fn try_dispatch_namespace_method_value(
+    receiver: f64,
+    name_ptr: *const i8,
+    name_len: usize,
+    args: &[f64],
+) -> Option<f64> {
+    let receiver = crate::value::JSValue::from_bits(receiver.to_bits());
+    if !receiver.is_pointer() || name_ptr.is_null() {
+        return None;
+    }
+    let namespace = receiver.as_pointer::<crate::object::ObjectHeader>();
+    if !crate::value::addr_class::is_above_handle_band(namespace as usize)
+        || !crate::object::is_valid_obj_ptr(namespace.cast())
+        || (*namespace).class_id != crate::object::native_module::NATIVE_MODULE_CLASS_ID
+    {
+        return None;
+    }
+    let name = std::str::from_utf8(std::slice::from_raw_parts(name_ptr.cast(), name_len)).ok()?;
+    if name.starts_with("__perry_")
+        || crate::object::native_module::is_namespace_inherited_method(name)
+    {
+        return None;
+    }
+    Some(crate::object::dispatch_native_module_method(
+        namespace,
+        name,
+        args.as_ptr(),
+        args.len(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    thread_local!(static REPLACEMENT_CALLS: Cell<u32> = const { Cell::new(0) });
+
+    extern "C" fn replacement(
+        _closure: *const crate::closure::ClosureHeader,
+        _this: crate::closure::JsThis,
+    ) -> f64 {
+        REPLACEMENT_CALLS.with(|calls| calls.set(calls.get() + 1));
+        7.0
+    }
+
+    #[test]
+    fn a_saved_original_never_calls_its_replacement() {
+        let _suppressed = crate::gc::GcSuppressScope::new();
+        let namespace = crate::object::js_create_native_module_namespace(b"path".as_ptr(), 4);
+        let name = b"basename";
+        let original = unsafe {
+            crate::object::js_native_module_property_by_name(
+                b"path".as_ptr(),
+                4,
+                name.as_ptr(),
+                name.len(),
+            )
+        };
+        let closure = crate::closure::js_closure_alloc(crate::fn_info!(replacement, 0), 0);
+        crate::object::js_object_set_field_by_name(
+            crate::value::js_nanbox_get_pointer(namespace) as *mut crate::object::ObjectHeader,
+            crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32),
+            crate::value::js_nanbox_pointer(closure as i64),
+        );
+        let argument = [crate::value::boxed_text::create_string_f64("/a/b")];
+        unsafe {
+            crate::closure::native_call_value_this(
+                original,
+                crate::closure::JsThis::from_f64(namespace),
+                argument.as_ptr(),
+                1,
+            );
+        }
+        assert_eq!(REPLACEMENT_CALLS.with(Cell::get), 0);
+        let called = unsafe {
+            crate::object::js_native_call_method(
+                namespace,
+                name.as_ptr().cast(),
+                name.len(),
+                argument.as_ptr(),
+                1,
+            )
+        };
+        assert_eq!((called, REPLACEMENT_CALLS.with(Cell::get)), (7.0, 1));
+    }
+}
