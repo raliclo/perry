@@ -493,8 +493,14 @@ fn iterator_next_is_called_with_the_iterator_as_its_receiver() {
         JSValue::object_ptr(iterator_obj.get_raw_mut_ptr::<ObjectHeader>() as *mut u8).bits(),
     ));
 
-    let result = unsafe { call_iterator_next(iterator.get_nanbox_f64()) };
-    assert!(result.is_some());
+    unsafe {
+        super::from_iterable::call_iterator_next(
+            iterator.get_nanbox_f64(),
+            f64::from_bits(
+                JSValue::pointer(next.get_raw_mut_ptr::<ClosureHeader>() as *const u8).bits(),
+            ),
+        )
+    };
     let seen = perry_runtime::closure::js_closure_get_capture_f64(
         next.get_raw_mut_ptr::<ClosureHeader>(),
         0,
