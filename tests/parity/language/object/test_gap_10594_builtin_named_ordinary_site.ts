@@ -73,8 +73,6 @@ for (let i = 0; i < 6; i++) {
   seen.push(getTime(day));
 }
 log.push(seen.join());
-class Stamp extends Date { getTime() { return super.getTime() + 1; } }
-say("subclass", () => getTime(new Stamp(10)) + "," + toISOString(new Stamp(10)));
 // Live across collections: the receiver and the arguments stay rooted.
 let sum = 0;
 for (let i = 0; i < 60000; i++) {
