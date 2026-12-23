@@ -137,22 +137,23 @@ enum Place {
 }
 
 fn place(part: &Expr, written: &[LocalId]) -> Place {
-    match part {
+    // `a.b[c]` moves when `a` can. A member of a global keeps its spelling.
+    let mut root = part;
+    let mut depth = 0;
+    while let Expr::PropertyGet { object, .. } | Expr::IndexGet { object, .. } = root {
+        root = object;
+        depth += 1;
+    }
+    let place = match root {
         Expr::LocalGet(id) if written.contains(id) => Place::Moves,
-        Expr::LocalGet(_) | Expr::GlobalGet(_) | Expr::ExternFuncRef { .. } => Place::Stays,
-        Expr::PropertyGet { object, .. }
-            if matches!(
-                object.as_ref(),
-                Expr::GlobalGet(_) | Expr::ExternFuncRef { .. }
-            ) =>
-        {
-            Place::Stays
-        }
-        Expr::PropertyGet { object, .. } | Expr::IndexGet { object, .. } => {
-            match place(object, written) {
-                Place::Unknown => Place::Unknown,
-                _ => Place::Moves,
-            }
+        Expr::LocalGet(_) => Place::Stays,
+        Expr::GlobalGet(_) | Expr::ExternFuncRef { .. } => {
+            let member = matches!(part, Expr::PropertyGet { .. }) && depth == 1;
+            return if depth == 0 || member {
+                Place::Stays
+            } else {
+                Place::Moves
+            };
         }
         Expr::Call { .. }
         | Expr::CallSpread { .. }
@@ -169,8 +170,13 @@ fn place(part: &Expr, written: &[LocalId]) -> Place {
         | Expr::Yield { .. }
         | Expr::LocalSet(..)
         | Expr::Update { .. } => Place::Moves,
-        _ if is_fixed(part) => Place::Stays,
+        _ if is_fixed(root) => Place::Stays,
         _ => Place::Unknown,
+    };
+    if depth > 0 && place == Place::Stays {
+        Place::Moves
+    } else {
+        place
     }
 }
 
@@ -185,11 +191,15 @@ fn collect_written(expr: &Expr, written: &mut Vec<LocalId>) {
 fn is_silent(expr: &Expr) -> bool {
     match expr {
         Expr::LocalGet(_) => true,
-        Expr::Await(value, _) => is_silent(value),
-        Expr::Array(items, _) => items.iter().all(is_silent),
-        Expr::Object(props) => props.iter().all(|(_, value)| is_silent(value)),
+        Expr::Await(..) | Expr::Array(..) | Expr::Object(_) => every_child(expr, is_silent),
         _ => is_fixed(expr),
     }
+}
+
+fn every_child(expr: &Expr, holds: fn(&Expr) -> bool) -> bool {
+    let mut all = true;
+    walk_expr_children(expr, &mut |child| all = all && holds(child));
+    all
 }
 
 /// Where each reference part goes when the first `last` operands move, or
@@ -225,10 +235,8 @@ fn plan_reference(expr: &mut Expr, last: usize, suspends: fn(&Expr) -> bool) -> 
 /// Evaluating it later gives the same value and is not observable. A literal
 /// of such values stays too: a native call may need its written form.
 fn is_fixed(expr: &Expr) -> bool {
-    match expr {
-        Expr::Object(props) => return props.iter().all(|(_, value)| is_fixed(value)),
-        Expr::Array(items, _) => return items.iter().all(is_fixed),
-        _ => {}
+    if let Expr::Object(_) | Expr::Array(..) = expr {
+        return every_child(expr, is_fixed);
     }
     matches!(
         expr,
