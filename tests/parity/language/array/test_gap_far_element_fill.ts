@@ -88,3 +88,50 @@ timed('many named properties', () => {
   a.length = 800_001;
   console.log(a.length, a[800_000], a[1_199_999], a.indexOf('end'));
 }
+// A far element with attributes that no write touches: it reads, lists and
+// describes the same before a growth covers it, after it, and after the next one.
+{
+  const P = 60_000;
+  const kinds: Record<string, PropertyDescriptor> = {
+    hidden: { value: 'v', writable: true, enumerable: false, configurable: true },
+    permanent: { value: 'v', writable: true, enumerable: true, configurable: false },
+    readonly: { value: 'v', writable: false, enumerable: true, configurable: true },
+    locked: { value: { deep: 1 }, writable: false, enumerable: false, configurable: false },
+    getter: { get: () => 'got', enumerable: true, configurable: true },
+    hiddenGetter: { get: () => 'got', enumerable: false, configurable: false },
+  };
+  const look = (a: any[]) => {
+    const d: any = Object.getOwnPropertyDescriptor(a, P);
+    return [
+      JSON.stringify(a[P]), P in a, JSON.stringify(a.slice(P - 1, P + 2)), typeof d.get, JSON.stringify(d),
+      Object.keys(a).filter((k) => +k > P - 2 && +k < P + 2).join(),
+      Object.getOwnPropertyNames(a).filter((k) => +k > P - 2 && +k < P + 2).join(),
+    ].join(' ');
+  };
+  for (const kind in kinds) {
+    const a: any[] = new Array(N);
+    Object.defineProperty(a, P, { ...kinds[kind] });
+    console.log(kind, 'far', look(a));
+    for (let i = P - 3000; i < P - 1; i++) a[i] = i;
+    console.log(kind, 'near', look(a));
+    for (let i = 0; i < P - 1; i++) a[i] = i;
+    for (let i = P + 2; i < P + 10; i++) a[i] = i;
+    console.log(kind, 'covered', look(a));
+    try { a[P] = 'new'; } catch (e) { console.log((e as Error).name); }
+    for (let i = P + 10; i < 4 * P; i++) a[i] = i;
+    console.log(kind, 'grown again', look(a));
+    try { delete a[P]; } catch (e) { console.log((e as Error).name); }
+    console.log(kind, 'deleted', P in a, a[P] === undefined);
+  }
+  // `fill` and a define grow the store over such elements as well.
+  const b: any[] = new Array(N);
+  Object.defineProperty(b, P, { ...kinds.hidden });
+  b.fill(0, 0, P);
+  console.log('fill below', look(b));
+  const c: any[] = new Array(N);
+  Object.defineProperty(c, 40, { ...kinds.permanent });
+  Object.defineProperty(c, 2_000, { ...kinds.readonly });
+  for (let i = 0; i < 1_990; i++) if (i !== 40) Object.defineProperty(c, i, { value: i, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(c, 2_990, { value: 1, writable: true, enumerable: true, configurable: true });
+  console.log('define', c[40], c[2_000], Object.keys(c).length);
+}

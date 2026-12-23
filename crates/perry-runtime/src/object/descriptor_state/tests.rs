@@ -219,5 +219,54 @@ fn array_index_descriptors_inside_capacity_do_not_block_holey_dense_growth() {
         assert!((*filled).capacity > capacity);
         assert_eq!(crate::array::js_array_get_f64(filled, far), 9.0);
         assert_eq!(crate::array::js_array_get_f64(filled, capacity), 43.0);
+
+        // Far elements with attributes, and a far accessor: the growth that
+        // covers them gives each the form of a dense one.
+        let hidden = (*filled).capacity + 2_000;
+        let fixed = hidden + 1;
+        let accessor = hidden + 2;
+        let mut array = filled;
+        for (index, value) in [(hidden, 5.0), (fixed, 6.0), (accessor, 0.0)] {
+            array = crate::array::js_array_set_f64_extend(array, index, value);
+        }
+        let hidden_attrs = PropertyAttrs::new(true, false, true);
+        let fixed_attrs = PropertyAttrs::new(false, true, false);
+        set_property_attrs(array as usize, hidden.to_string(), hidden_attrs);
+        set_property_attrs(array as usize, fixed.to_string(), fixed_attrs);
+        set_accessor_descriptor(array as usize, accessor.to_string(), getter());
+        let slot = |array: *mut crate::array::ArrayHeader, index: u32| {
+            *(crate::array::array_elements_ptr(array) as *const u64).add(index as usize)
+        };
+        let grow_past = |mut array: *mut crate::array::ArrayHeader, index: u32| {
+            while (*array).capacity <= index {
+                let next = (*array).capacity;
+                array = crate::array::js_array_set_f64_extend(array, next, 1.0);
+            }
+            crate::array::clean_arr_ptr_mut(array)
+        };
+        let array = grow_past(array, accessor);
+        assert_eq!(slot(array, hidden), 5.0f64.to_bits());
+        assert_eq!(slot(array, fixed), 6.0f64.to_bits());
+        assert_eq!(slot(array, accessor), crate::value::TAG_UNDEFINED);
+        assert_eq!(crate::array::js_array_get_f64(array, hidden), 5.0);
+        assert_eq!(crate::array::js_array_get_f64(array, fixed), 6.0);
+        assert_eq!(crate::array::js_array_get_f64(array, accessor), 41.0);
+        let bits = |index: u32| {
+            get_property_attrs(array as usize, &index.to_string())
+                .unwrap()
+                .bits
+        };
+        assert_eq!(bits(hidden), hidden_attrs.bits);
+        assert_eq!(bits(fixed), fixed_attrs.bits);
+
+        // Their keys stay in the named layout. A later growth must not take
+        // them for far elements and write over the live slots.
+        let array = crate::array::js_array_set_f64_extend(array, hidden, 8.0);
+        let next = (*array).capacity;
+        let array = grow_past(array, next);
+        assert!((*array).capacity > next);
+        assert_eq!(crate::array::js_array_get_f64(array, hidden), 8.0);
+        assert_eq!(crate::array::js_array_get_f64(array, fixed), 6.0);
+        assert_eq!(crate::array::js_array_get_f64(array, accessor), 41.0);
     }
 }

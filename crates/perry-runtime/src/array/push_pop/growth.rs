@@ -216,8 +216,13 @@ impl Drop for GrowInPlaceTestGuard {
 /// before) now covers indices whose elements still live in its named layout.
 /// A read below `capacity` is a slot read and never consults that layout, so
 /// every such element moves into its slot here; otherwise it would read as a
-/// hole from now on. An index with an accessor or with attributes stays where
-/// it is: the descriptor path answers for it before any slot is read.
+/// hole from now on. An index with attributes or an accessor takes the form
+/// that `define_array_property` gives a dense one: the slot holds the value
+/// (`undefined` for an accessor, so the index counts as present) and the key
+/// stays in the named layout with its attributes or its accessor pair.
+///
+/// Only indices from `old_capacity` on are far elements. A key below it
+/// describes a slot that is already live, and that slot has the value.
 ///
 /// Returns the live head (the removals from the named layout are rooted).
 ///
@@ -226,12 +231,15 @@ impl Drop for GrowInPlaceTestGuard {
 /// `[0, capacity)` are initialized.
 #[cold]
 #[inline(never)]
-pub(super) unsafe fn adopt_sparse_indices(arr: *mut ArrayHeader) -> *mut ArrayHeader {
+pub(super) unsafe fn adopt_sparse_indices(
+    arr: *mut ArrayHeader,
+    old_capacity: u32,
+) -> *mut ArrayHeader {
     let covered = (*arr).capacity.min((*arr).length);
     let mut adopted: Vec<u32> = crate::array::named_props::array_named_property_names(arr, false)
         .into_iter()
         .filter_map(|name| crate::object::canonical_array_index(&name))
-        .filter(|&index| index < covered)
+        .filter(|&index| index >= old_capacity && index < covered)
         .collect();
     if adopted.is_empty() {
         return arr;
@@ -244,17 +252,30 @@ pub(super) unsafe fn adopt_sparse_indices(arr: *mut ArrayHeader) -> *mut ArrayHe
     for index in adopted {
         let key = index.to_string();
         let arr = head.with_mut_ptr::<ArrayHeader, _>(|head_ptr| head_ptr);
-        if descriptors
-            && (crate::object::get_accessor_descriptor(arr as usize, &key).is_some()
-                || crate::object::get_property_attrs(arr as usize, &key).is_some())
-        {
+        if descriptors && crate::object::get_accessor_descriptor(arr as usize, &key).is_some() {
+            crate::array::note_array_slot(arr, index as usize, crate::value::TAG_UNDEFINED);
             continue;
         }
+        let has_attrs =
+            descriptors && crate::object::get_property_attrs(arr as usize, &key).is_some();
         let Some(value) = crate::array::named_props::array_named_property_get_by_name(arr, &key)
         else {
             continue;
         };
         crate::array::note_array_slot(arr, index as usize, value.to_bits());
+        if has_attrs {
+            // The key keeps its attributes; its old value must not stay
+            // behind, where it would go stale and keep an object alive.
+            let key = crate::string::js_string_from_bytes(key.as_ptr(), key.len() as u32);
+            head.with_mut_ptr::<ArrayHeader, _>(|head_ptr| {
+                crate::array::named_props::array_named_property_set(
+                    head_ptr,
+                    key,
+                    f64::from_bits(crate::value::TAG_UNDEFINED),
+                )
+            });
+            continue;
+        }
         head.with_mut_ptr::<ArrayHeader, _>(|head_ptr| {
             crate::array::named_props::array_named_property_delete_by_name(head_ptr, &key)
         });
