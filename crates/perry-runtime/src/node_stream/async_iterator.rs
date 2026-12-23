@@ -369,6 +369,25 @@ fn is_client_response(value: f64) -> bool {
             .is_some_and(|probe| unsafe { probe((bits & crate::value::POINTER_MASK) as i64) == 4 })
 }
 
+/// `response[Symbol.asyncIterator]` of an http client response, whose handle has
+/// no property to hold it.
+pub(crate) fn client_response_iterator_method(value: f64) -> Option<f64> {
+    is_client_response(value).then(|| {
+        // One function for every response: it reads its `this`.
+        let method = crate::closure::js_closure_alloc_singleton(
+            crate::fn_info!(client_response_iterator, 0; with_declared(0)),
+        );
+        box_pointer(method as *const u8)
+    })
+}
+
+extern "C" fn client_response_iterator(
+    _closure: *const ClosureHeader,
+    this: crate::closure::JsThis,
+) -> f64 {
+    build_readable_async_iterator(this.as_f64(), true)
+}
+
 fn uses_method_listeners(stream: f64) -> bool {
     has_truthy_hidden(
         stream,

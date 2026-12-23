@@ -43,6 +43,13 @@ pub(crate) fn readable_handle_async_iterator(value: f64) -> Option<f64> {
         .map_or_else(|| None, |f| f(value))
 }
 
+static CLIENT_RESPONSE_ITERATOR_METHOD: Hook<fn(f64) -> Option<f64>> = Hook::empty();
+pub(crate) fn client_response_iterator_method(value: f64) -> Option<f64> {
+    CLIENT_RESPONSE_ITERATOR_METHOD
+        .get()
+        .map_or_else(|| None, |f| f(value))
+}
+
 static RECORD_ALIAS_WORD: Hook<fn(u64) -> u64> = Hook::empty();
 pub(crate) fn record_alias_word(word: u64) -> u64 {
     RECORD_ALIAS_WORD.get().map_or_else(|| 0, |f| f(word))
@@ -81,6 +88,8 @@ pub(crate) fn install() {
     IS_CLASSIC_STREAM_INSTANCE_OF.set(crate::node_stream::is_classic_stream_instance_of);
     READABLE_HANDLE_ASYNC_ITERATOR
         .set(crate::node_stream::async_iterator::readable_handle_async_iterator);
+    CLIENT_RESPONSE_ITERATOR_METHOD
+        .set(crate::node_stream::async_iterator::client_response_iterator_method);
     RECORD_ALIAS_WORD.set(crate::node_stream::record_alias_word);
     STORE_RECORD_ALIAS_WORD.set(crate::node_stream::store_record_alias_word);
     ENSURE_LAZY_STREAM.set(crate::node_stream::ensure_lazy_stream);

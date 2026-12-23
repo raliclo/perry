@@ -1,1 +1,1 @@
-`events.once()` accepts an http client request and response, and `for await` reads a client response whose type the compiler does not know. Both threw: ERR_INVALID_ARG_TYPE and "value is not iterable".
+`for await` reads an http or https client response, and `response[Symbol.asyncIterator]()` exists; it threw "value is not iterable". `events.once()` accepts a client request and response; it threw ERR_INVALID_ARG_TYPE.

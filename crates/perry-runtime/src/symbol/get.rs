@@ -727,6 +727,11 @@ pub(crate) unsafe fn js_object_get_symbol_property_with_receiver(
                             return v;
                         }
                     }
+                    if let Some(method) =
+                        crate::stream_hooks::client_response_iterator_method(obj_f64)
+                    {
+                        return method;
+                    }
                 }
             }
         }
