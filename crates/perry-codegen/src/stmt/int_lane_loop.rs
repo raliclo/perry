@@ -26,9 +26,10 @@ mod ranges;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
+use perry_hir::types::Type;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UnaryOp, UpdateOp};
 
-use crate::expr::{lower_expr, FnCtx, SlotRep};
+use crate::expr::{lower_expr, with_non_escaping_read, FnCtx, SlotRep};
 use crate::nanbox::{double_literal, POINTER_MASK_I64};
 use crate::types::{DOUBLE, I1, I32, I64, I8};
 use ranges::{Bound, Plan, Span};
@@ -36,6 +37,13 @@ use ranges::{Bound, Plan, Span};
 /// Bytes of a string header in front of its payload
 /// (`lower_string_method::char_code_at::STRING_HEADER_SIZE`).
 const STRING_HEADER_SIZE: &str = "20";
+
+/// The value of `id` at the loop's entry. Only its bits are tested, so the
+/// read does not mark a string held: `s += x` in front of the next such loop
+/// still appends in place.
+fn read(ctx: &mut FnCtx<'_>, id: u32) -> Result<String> {
+    with_non_escaping_read(ctx, id, |ctx| lower_expr(ctx, &Expr::LocalGet(id)))
+}
 
 /// Whether the clone can read `id` once before the loop.
 fn readable(ctx: &FnCtx<'_>, id: u32) -> bool {
@@ -45,6 +53,7 @@ fn readable(ctx: &FnCtx<'_>, id: u32) -> bool {
         && !ctx.repsel_closure_ref_locals.contains(&id)
         && !ctx.module_globals.contains_key(&id)
         && !ctx.numeric_accumulator_f64_slots.contains_key(&id)
+        && !ctx.elided_arguments.contains_key(&id)
 }
 
 /// Whether [`store_back`] can write every value of `span` to `id`.
@@ -79,7 +88,12 @@ fn match_loop(
         .iter()
         .all(|(id, span)| writable(ctx, *id, *span))
         && plan.inputs.iter().all(|id| readable(ctx, *id))
-        && plan.receivers.iter().all(|id| readable(ctx, *id));
+        && plan.receivers.iter().all(|id| {
+            // `list.length` alone names no string: no entry test would pass.
+            readable(ctx, *id)
+                && (plan.indexed.contains(id)
+                    || matches!(ctx.local_type_hint(id), Some(Type::String)))
+        });
     ok.then_some(plan)
 }
 
@@ -129,7 +143,7 @@ pub(super) fn lower(
         ok = ctx.block().and(I1, &ok, &pristine);
     }
     for id in &plan.receivers {
-        let value = lower_expr(ctx, &Expr::LocalGet(*id))?;
+        let value = read(ctx, *id)?;
         // Continues in a new block that a heap string alone reaches.
         ok = crate::lower_string_method::emit_string_receiver_entry_test(
             ctx,
@@ -199,7 +213,7 @@ pub(super) fn lower(
 /// integer of `span`; `-0`, a fraction, NaN and every other JavaScript value
 /// (a NaN pattern) are not.
 fn emit_entry_integer(ctx: &mut FnCtx<'_>, id: u32, span: Span, ok: &mut String) -> Result<String> {
-    let value = lower_expr(ctx, &Expr::LocalGet(id))?;
+    let value = read(ctx, id)?;
     let blk = ctx.block();
     let above = blk.fcmp("oge", &value, &double_literal(span.lo as f64));
     let below = blk.fcmp("ole", &value, &double_literal(span.hi as f64));

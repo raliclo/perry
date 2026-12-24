@@ -118,3 +118,40 @@ const wrapped: any = new String("abcdefgh");
 show("String object", fnv(wrapped));
 wrapped.charCodeAt = (i: number) => i;
 show("String object, own method", fnv(wrapped));
+
+// Each round appends to the string and reads only what is new.
+function growing(rounds: number) {
+  let s = "", h = 7, i = 0;
+  for (let r = 0; r < rounds; r++) {
+    s += "part " + (r & 7) + ";";
+    for (; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) & 0xffffff;
+  }
+  return [h, i, s.length];
+}
+show("growing", ...growing(300));
+// Only a length, of an array, a string, `arguments` and an object with a getter.
+function lengths(x: any) {
+  let h = 1;
+  for (let i = 0; i < x.length; i++) h = (h * 31 + i) & 0xffff;
+  return h;
+}
+let asked = 0;
+show("lengths", lengths([1, 2, 3]), lengths("abcdefgh"), lengths({ get length() { asked++; return 4; } }), asked);
+function given(..._: any[]) {
+  let h = 1;
+  for (let i = 0; i < arguments.length; i++) h = (h * 31 + i) & 0xffff;
+  return h;
+}
+show("arguments", given(), given(1, 2, 3));
+// Shifts by the counter and by more than 31, a uint32, and unlike branches.
+function shifts(s: string) {
+  let a = 1, b = 0, c = 0, d = 0;
+  for (let i = 0; i < s.length; i++) {
+    a = (a << i) ^ s.charCodeAt(i);
+    b = (b + (a >>> 0)) >>> (33 & i);
+    c = (a >> 35) - (b & 7);
+    if (c < 0 && s.charCodeAt(i) > 100) d = c * 3; else if (!(c === 0)) d = ~c;
+  }
+  return [a, b, c, d];
+}
+show("shifts", ...shifts(long), ...shifts("abcdefgh"));

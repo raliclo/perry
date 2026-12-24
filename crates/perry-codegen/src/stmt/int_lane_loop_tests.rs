@@ -56,7 +56,8 @@ fn set(id: u32, op: BinaryOp, left: Expr, right: Expr) -> Stmt {
     ))
 }
 
-fn module_ir() -> String {
+/// `before` is run in front of the loop, whose bound is `bound`.
+fn module_ir(receiver: Type, before: Vec<Stmt>, bound: Expr, charcodes: bool) -> String {
     let code = Expr::Call {
         byte_end: 0,
         callee: Box::new(Expr::PropertyGet {
@@ -70,6 +71,9 @@ fn module_ir() -> String {
         byte_offset: 0,
         callee_text: None,
     };
+    let code = if charcodes { code } else { Expr::LocalGet(C) };
+    let mut body = vec![number(E, "e", 7), number(D, "d", 0)];
+    body.extend(before);
     let mut module = Module::new("int_lane_loop");
     module.init.push(Stmt::Expr(Expr::Call {
         byte_end: 0,
@@ -84,18 +88,16 @@ fn module_ir() -> String {
         id: 1,
         name: "f".to_string(),
         type_params: Vec::new(),
-        params: vec![param(A, "a", Type::Any), param(B, "b", Type::Number)],
+        params: vec![param(A, "a", receiver), param(B, "b", Type::Number)],
         return_type: Type::Any,
-        body: vec![
-            number(E, "e", 7),
-            number(D, "d", 0),
-            Stmt::For {
+        body: {
+            body.push(Stmt::For {
                 init: Some(Box::new(number(C, "c", 0))),
                 condition: Some(Expr::Compare {
                     byte_offset: 0,
                     op: CompareOp::Lt,
                     left: Box::new(Expr::LocalGet(C)),
-                    right: Box::new(Expr::LocalGet(B)),
+                    right: Box::new(bound),
                 }),
                 update: Some(Expr::Update {
                     id: C,
@@ -107,9 +109,10 @@ fn module_ir() -> String {
                     set(D, BinaryOp::Mul, Expr::Integer(435), Expr::LocalGet(E)),
                     set(E, BinaryOp::BitAnd, Expr::Integer(65535), Expr::LocalGet(D)),
                 ],
-            },
-            Stmt::Return(Some(Expr::LocalGet(E)), 0),
-        ],
+            });
+            body.push(Stmt::Return(Some(Expr::LocalGet(E)), 0));
+            body
+        },
         is_async: false,
         is_generator: false,
         is_strict: true,
@@ -149,7 +152,7 @@ fn clone_blocks(ir: &str) -> String {
 
 #[test]
 fn the_clone_is_integer_code_without_a_call() {
-    let ir = module_ir();
+    let ir = module_ir(Type::Any, Vec::new(), Expr::LocalGet(B), true);
     let clone = clone_blocks(&ir);
     assert!(clone.contains("mul i64"), "premise: the clone\n{ir}");
     for unwanted in [" call ", " double", "@"] {
@@ -168,4 +171,39 @@ fn the_clone_is_integer_code_without_a_call() {
             .any(|kind| ir.contains(&format!("call double @js_string_{kind}_charCodeAt1("))),
         "{ir}"
     );
+}
+
+fn length_of_a() -> Expr {
+    Expr::PropertyGet {
+        object: Box::new(Expr::LocalGet(A)),
+        property: "length".to_string(),
+        byte_offset: 0,
+        byte_end: 0,
+    }
+}
+
+/// `a += "xyz"` in front of the loop appends in place while nothing else holds
+/// the string. A read that marked it held would copy it at every append.
+#[test]
+fn the_entry_test_does_not_mark_the_string_held() {
+    let append = set(
+        A,
+        BinaryOp::Add,
+        Expr::LocalGet(A),
+        Expr::String("xyz".to_string()),
+    );
+    let ir = module_ir(Type::String, vec![append], length_of_a(), true);
+    assert!(ir.contains("for.int_lane.cond"), "premise: the clone\n{ir}");
+    assert!(ir.contains("js_string_append"), "premise: an append\n{ir}");
+    assert!(
+        !ir.contains("call void @js_string_addref_if_heap_string("),
+        "{ir}"
+    );
+}
+
+/// A loop that only takes the length of a value of no known type gets no copy.
+#[test]
+fn a_length_alone_does_not_make_a_string_loop() {
+    let ir = module_ir(Type::Any, Vec::new(), length_of_a(), false);
+    assert!(!ir.contains("for.int_lane"), "{ir}");
 }
