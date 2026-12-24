@@ -129,7 +129,7 @@ pub type TrapBody = unsafe extern "C-unwind" fn(*mut core::ffi::c_void);
 // the panic=abort runtime, and that function's LSDA (rust_eh_personality,
 // listing only the shim call) makes every OTHER call site in it a terminate
 // site, so a throw passing through such a frame failed phase 1 with
-// `_URC_FATAL_PHASE1_ERROR` (gap test_gap_7911, run_combinator).
+// `_URC_FATAL_PHASE1_ERROR` (language/promise/promise-all-fast-arm, run_combinator).
 unsafe extern "C" {
     /// The landing-pad shim (`src/ffi/perry_trap.ll`, compiled by build.rs):
     /// `invoke body(ctx)` under a catch-all pad with Perry's personality,
@@ -773,10 +773,8 @@ pub(crate) unsafe fn uncaught_native_error_report(eh: *mut crate::error::ErrorHe
 
 /// The text of a thrown object's `message` or `stack`.
 fn uncaught_member_text(value: f64) -> String {
-    crate::builtins::inspected_key(value).unwrap_or_else(|| {
-        let text = crate::value::js_jsvalue_to_string(value);
-        unsafe { string_header_to_string(text) }
-    })
+    let text = crate::value::js_jsvalue_to_string(crate::builtins::key_as_text(value));
+    unsafe { string_header_to_string(text) }
 }
 
 /// Best-effort display of a thrown value for uncaught-exception reporting.
@@ -785,11 +783,8 @@ fn uncaught_member_text(value: f64) -> String {
 /// through the generic `js_jsvalue_to_string` (which handles strings,
 /// numbers, booleans, arrays, user `[Symbol.toPrimitive]`, etc.).
 pub(crate) fn print_uncaught(value: f64) {
+    let value = crate::builtins::key_as_text(value);
     let bits = value.to_bits();
-    if let Some(text) = crate::builtins::inspected_key(value) {
-        crate::agent_eprintln!("Uncaught exception: {}", text);
-        return;
-    }
     let top16 = bits >> 48;
 
     if top16 == 0x7FFD {

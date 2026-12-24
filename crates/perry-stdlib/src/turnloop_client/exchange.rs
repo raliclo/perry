@@ -62,7 +62,7 @@ impl ClientError {
 }
 
 /// The shared outbound TLS configuration (see `turnloop_tls_client`).
-pub(super) fn tls_config() -> Option<&'static turnloop_tls::ClientConfig> {
+pub(super) fn tls_config() -> Option<turnloop_tls::ClientConfig> {
     crate::turnloop_tls_client::client_config()
 }
 
@@ -224,7 +224,7 @@ fn start_locked(engine: &mut Engine, id: u64) {
                         return;
                     }
                 };
-                match crate::turnloop_tls_client::TlsClientSession::new(config, name) {
+                match crate::turnloop_tls_client::TlsClientSession::new(&config, name) {
                     Ok(session) => Some(Box::new(session)),
                     Err(message) => {
                         let _ = engine.pool().closed(pool_id);
@@ -1329,7 +1329,7 @@ fn release(engine: &mut Engine, conn_id: i64, reusable: bool) {
 /// `has_pending_requests()` then kept the event loop alive on a promise that
 /// could not settle, so **the process never exited**. A later request to the
 /// same origin would meanwhile connect immediately and overtake it.
-/// `test_gap_turnloop_fetch_pool_wait.ts` is the regression test, and it
+/// `node-suite/fetch/turnloop-fetch-pool-wait.ts` is the regression test, and it
 /// asserts the exit rather than the callback: a fixture that only checked the
 /// rejection would pass while the loop still refused to drain.
 fn admit_waiter(engine: &mut Engine, origin: &str) {

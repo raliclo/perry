@@ -220,7 +220,7 @@ unsafe fn refuse_key(chunk: f64) {
 /// Socket-only outbound conversion. Keep the legacy extractor unchanged for
 /// Bun, options and certificate consumers. Validate encoding even for binary
 /// chunks, but only strings pass through the canonical Buffer decoder.
-pub(crate) unsafe fn jsvalue_to_encoded_socket_bytes(value: f64, encoding: f64) -> Option<Vec<u8>> {
+pub unsafe fn jsvalue_to_encoded_socket_bytes(value: f64, encoding: f64) -> Option<Vec<u8>> {
     unsafe {
         let scope = perry_ffi::TransientRootScope::enter();
         let value = scope.root_nanbox(value);
@@ -354,8 +354,7 @@ pub(crate) unsafe fn get_object_number_field(obj_f64: f64, field_name: &str) -> 
 }
 
 /// Read a boolean option off a NaN-boxed JS object. Accepts real
-/// booleans plus numbers (`rejectUnauthorized: 0` shows up in npm
-/// code). `None` when the field is absent/undefined/null. #4971.
+/// booleans plus numbers. `None` when the field is absent/undefined/null. #4971.
 pub(crate) unsafe fn get_object_bool_field(obj_f64: f64, field_name: &str) -> Option<bool> {
     unsafe {
         if !is_nanboxed_pointer(obj_f64) {
