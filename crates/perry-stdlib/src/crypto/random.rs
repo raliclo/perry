@@ -551,8 +551,22 @@ pub unsafe extern "C" fn js_crypto_random_int_call(min: f64, max: f64, callback:
     validate_function(callback, "callback");
     let n = random_int(min, max);
     let undefined = f64::from_bits(JSValue::undefined().bits());
-    schedule_node_style_callback2(callback, undefined, n, "RANDOMBYTESREQUEST");
+    schedule_plain_callback2(callback, undefined, n, "RANDOMBYTESREQUEST");
     undefined
+||||||| parent of ab0597cbb33 (fix(runtime): native completion callbacks get the receiver Node gives them)
+pub unsafe extern "C" fn js_crypto_random_int_async(
+    min_bits: f64,
+    max_bits: f64,
+    callback_bits: f64,
+) -> f64 {
+    let n = js_crypto_random_int(min_bits, max_bits);
+    schedule_node_style_callback2(
+        callback_bits,
+        f64::from_bits(JSValue::null().bits()),
+        n,
+        "RANDOMBYTESREQUEST",
+    );
+    f64::from_bits(JSValue::undefined().bits())
 }
 
 /// `crypto.randomFillSync(buffer, offset?, size?)` — fills the given

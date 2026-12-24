@@ -147,6 +147,12 @@ fn defer_fs_callback_chain(callback: *const ClosureHeader, args: &[f64], count: 
     crate::timer::schedule_native_callback_chain(callback as i64, args, "FSREQCALLBACK", count);
 }
 
+/// The callback of `writeFile` / `appendFile`, which node calls on its
+/// `WriteFileJob`: `this` is an object.
+pub(crate) fn call_write_file_cb(callback: *const ClosureHeader, result: f64) {
+    crate::timer::schedule_native_job_callback(callback as i64, &[result], "FSREQCALLBACK");
+}
+
 pub(crate) fn call_cb0(callback: *const ClosureHeader) {
     defer_fs_callback(callback, &[f64::from_bits(0x7FFC_0000_0000_0002)]);
 }
@@ -183,11 +189,9 @@ pub extern "C" fn js_fs_write_file_callback(
     };
     let cb = callback_from_options_arg(arg2, arg3);
     crate::fs::validate::refuse_key_data(content_value);
-    unsafe {
-        if let Some(err_val) = fs_callback_write_parent_error(path_value, "open") {
-            call_cb_err1(cb, err_val);
-            return f64::from_bits(TAG_UNDEFINED);
-        }
+    if let Some(err_val) = unsafe { fs_callback_write_parent_error(path_value, "open") } {
+        call_write_file_cb(cb, err_val);
+        return f64::from_bits(TAG_UNDEFINED);
     }
     // #9442: park the write instead of performing it here. Node hands
     // `writeFile` to the thread pool and returns; a `process.exit()` in the
@@ -213,11 +217,9 @@ pub extern "C" fn js_fs_append_file_callback(
     };
     let cb = callback_from_options_arg(arg2, arg3);
     crate::fs::validate::refuse_key_data(content_value);
-    unsafe {
-        if let Some(err_val) = fs_callback_write_parent_error(path_value, "open") {
-            call_cb_err1(cb, err_val);
-            return f64::from_bits(TAG_UNDEFINED);
-        }
+    if let Some(err_val) = unsafe { fs_callback_write_parent_error(path_value, "open") } {
+        call_write_file_cb(cb, err_val);
+        return f64::from_bits(TAG_UNDEFINED);
     }
     // #9442: park the write instead of performing it here. Node hands
     // `appendFile` to the thread pool and returns; a `process.exit()` in the
