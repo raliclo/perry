@@ -52,6 +52,7 @@ fn a_body_that_awaits_inside_a_try_is_lowered_once() {
         ))
     };
     assert_eq!(program(&format!("try {{ await p; {MARK} }} catch {{}}")), 1);
+    assert_eq!(program(&format!("await using r = p; {MARK}")), 1);
     // One copy per arm: the body has no loop or `try`, or does not suspend.
     assert_eq!(program(&format!("await p; {MARK}")), 2);
     assert_eq!(program(&format!("try {{ {MARK} }} catch {{}}")), 2);

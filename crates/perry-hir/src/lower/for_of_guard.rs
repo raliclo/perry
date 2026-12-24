@@ -98,8 +98,9 @@ impl Visit for LabeledJump {
 /// A body that awaits or yields and holds a loop or a `try` is lowered once:
 /// every copy becomes states of its own, and the exit routes of an async
 /// function grow with states times handlers, so nested loops would grow much
-/// faster than their copies. A suspension costs more than the counted walk
-/// saves. A nested function suspends on its own.
+/// faster than their copies. The one copy walks by the IteratorRecord, which is
+/// slower only where the suspension rarely runs. A nested function suspends on
+/// its own.
 #[derive(Default)]
 struct SuspendingBody {
     suspends: bool,
@@ -119,6 +120,12 @@ impl Visit for SuspendingBody {
     }
     fn visit_yield_expr(&mut self, _: &ast::YieldExpr) {
         self.suspends = true;
+    }
+    // The disposal at the end of the scope is a `finally`.
+    fn visit_using_decl(&mut self, d: &ast::UsingDecl) {
+        self.suspends |= d.is_await;
+        self.holds_loop_or_try = true;
+        d.visit_children_with(self);
     }
     fn visit_stmt(&mut self, s: &ast::Stmt) {
         self.holds_loop_or_try |= matches!(
