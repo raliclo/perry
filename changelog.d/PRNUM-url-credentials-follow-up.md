@@ -1,0 +1,1 @@
+`http.get("http://a%zz:p@host/", { auth })` throws `URIError` for the malformed credentials of the URL, also when the options have an `auth`. An `Authorization` header given as an array is kept as it is; one without values is not sent. A failing `decodeURIComponent()`, `decodeURI()`, `encodeURIComponent()` or `encodeURI()` frees the copy of its input.

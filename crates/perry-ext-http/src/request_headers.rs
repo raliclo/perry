@@ -40,6 +40,10 @@ fn append_header(out: &mut HashMap<String, String>, name: &str, value: &serde_js
     if !header_values::json_is_valid(value) {
         header_values::throw_invalid_char("header content", name);
     }
+    // A header with no values is not sent.
+    if value.as_array().is_some_and(Vec::is_empty) {
+        return;
+    }
     let value = header_value_string(name, value);
     if let Some(existing) = out
         .iter_mut()
@@ -63,18 +67,12 @@ unsafe extern "C-unwind" {
 }
 
 /// The credentials of a URL string as `user:password`, unless the options have
-/// an `auth` of their own: an undefined one still hides the URL's, as in Node.
+/// an `auth` of their own: an undefined one still hides the URL's, and a
+/// malformed URL throws all the same, as in Node.
 pub(crate) unsafe fn url_auth(url: f64, options: f64) -> Option<String> {
     let scope = perry_ffi::TransientRootScope::enter();
     let url = scope.root_nanbox(url);
-    if JsValue::from_bits(options.to_bits()).is_pointer() {
-        let options = scope.root_nanbox(options);
-        let key = JsValue::from_string_ptr(alloc_string("auth").as_raw());
-        let own = unsafe { js_object_has_own(options.get(), f64::from_bits(key.bits())) };
-        if JsValue::from_bits(own.to_bits()).to_bool() {
-            return None;
-        }
-    }
+    let options = scope.root_nanbox(options);
     let parts = {
         let url = JsValue::from_bits(url.get().to_bits()).to_owned_string()?;
         let url = url::Url::parse(&url).ok()?;
@@ -93,6 +91,13 @@ pub(crate) unsafe fn url_auth(url: f64, options: f64) -> Option<String> {
         let decoded = JsValue::from_string_ptr(decoded as *mut StringHeader);
         scope.root_nanbox(f64::from_bits(decoded.bits()))
     });
+    if JsValue::from_bits(options.get().to_bits()).is_pointer() {
+        let key = JsValue::from_string_ptr(alloc_string("auth").as_raw());
+        let own = unsafe { js_object_has_own(options.get(), f64::from_bits(key.bits())) };
+        if JsValue::from_bits(own.to_bits()).to_bool() {
+            return None;
+        }
+    }
     let [user, password] = decoded.map(|part| {
         JsValue::from_bits(part.get().to_bits())
             .to_owned_string()
@@ -156,16 +161,19 @@ pub(crate) fn headers_from_options(
         Some(auth) => auth.as_str(),
         None => url_auth.as_deref(),
     };
-    if let Some(auth) = auth.filter(|auth| !headers_are_array && !auth.is_empty()) {
-        // As in Node, an empty `authorization` header counts as none.
-        out.retain(|name, value| !(value.is_empty() && name.eq_ignore_ascii_case("authorization")));
-        if !out
-            .keys()
-            .any(|name| name.eq_ignore_ascii_case("authorization"))
-        {
-            let encoded = general_purpose::STANDARD.encode(auth.as_bytes());
-            out.insert("Authorization".to_string(), format!("Basic {encoded}"));
-        }
+    let is_authorization = |name: &str| name.eq_ignore_ascii_case("authorization");
+    // An empty header gives way to the credentials; an array never does.
+    let has_own = headers
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|headers| {
+            headers
+                .iter()
+                .any(|(name, value)| is_authorization(name) && value.as_str() != Some(""))
+        });
+    if let Some(auth) = auth.filter(|auth| !headers_are_array && !has_own && !auth.is_empty()) {
+        out.retain(|name, _| !is_authorization(name));
+        let encoded = general_purpose::STANDARD.encode(auth.as_bytes());
+        out.insert("Authorization".to_string(), format!("Basic {encoded}"));
     }
     out
 }
