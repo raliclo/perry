@@ -32,6 +32,7 @@ use crate::object::ObjectHeader;
 use crate::value::JSValue;
 
 pub(crate) mod async_iterator;
+mod live_operators;
 mod readable_from_iterator;
 mod readable_from_promises;
 

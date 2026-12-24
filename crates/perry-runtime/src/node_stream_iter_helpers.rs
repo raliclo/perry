@@ -1,6 +1,7 @@
 //! node:stream — async-consume + iterator-helper machinery (map/filter/reduce/compose/...) (split out of node_stream.rs for the 2000-line
 //! file-size gate, #1987). Shares the parent module's constants, hidden-key
 //! accessors and state primitives via `use super::*`.
+use super::live_operators::{live_operator, Operator};
 use super::*;
 use crate::closure::{
     js_closure_alloc, js_closure_get_capture_f64, js_closure_get_capture_ptr,
@@ -447,16 +448,33 @@ pub(super) extern "C" fn ns_iter_map(
     opts: f64,
 ) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
+    let this = scope.root_nanbox_f64(this_value(closure, this));
+    let opts = scope.root_nanbox_f64(opts);
     let mapper = scope.root_nanbox_f64(mapper);
-    let run = !callback_closure(mapper.get_nanbox_f64()).is_null();
-    eager_chunk_helper(this_value(closure, this), opts, true, |_, _, el, out| {
-        if !run {
-            return Ok(false);
+    if !callback_closure(mapper.get_nanbox_f64()).is_null() {
+        if let Some(result) = live_operator(
+            this.get_nanbox_f64(),
+            Operator::Map,
+            mapper.get_nanbox_f64(),
+            opts.get_nanbox_f64(),
+        ) {
+            return result;
         }
-        let mapped = call_settled_result(callback_closure(mapper.get_nanbox_f64()), el)?;
-        rooted_array_push(out, mapped);
-        Ok(true)
-    })
+    }
+    let run = !callback_closure(mapper.get_nanbox_f64()).is_null();
+    eager_chunk_helper(
+        this.get_nanbox_f64(),
+        opts.get_nanbox_f64(),
+        true,
+        |_, _, el, out| {
+            if !run {
+                return Ok(false);
+            }
+            let mapped = call_settled_result(callback_closure(mapper.get_nanbox_f64()), el)?;
+            rooted_array_push(out, mapped);
+            Ok(true)
+        },
+    )
 }
 
 pub(super) extern "C" fn ns_iter_filter(
@@ -466,24 +484,41 @@ pub(super) extern "C" fn ns_iter_filter(
     opts: f64,
 ) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
+    let this = scope.root_nanbox_f64(this_value(closure, this));
+    let opts = scope.root_nanbox_f64(opts);
     let predicate = scope.root_nanbox_f64(predicate);
+    if !callback_closure(predicate.get_nanbox_f64()).is_null() {
+        if let Some(result) = live_operator(
+            this.get_nanbox_f64(),
+            Operator::Filter,
+            predicate.get_nanbox_f64(),
+            opts.get_nanbox_f64(),
+        ) {
+            return result;
+        }
+    }
     let run = !callback_closure(predicate.get_nanbox_f64()).is_null();
-    eager_chunk_helper(this_value(closure, this), opts, true, |_, _, el, out| {
-        if !run {
-            return Ok(false);
-        }
-        // The element is pushed after the predicate runs.
-        let step = crate::gc::RuntimeHandleScope::new();
-        let el = step.root_nanbox_f64(el);
-        let keep = call_settled_result(
-            callback_closure(predicate.get_nanbox_f64()),
-            el.get_nanbox_f64(),
-        )?;
-        if crate::value::js_is_truthy(keep) != 0 {
-            rooted_array_push(out, el.get_nanbox_f64());
-        }
-        Ok(true)
-    })
+    eager_chunk_helper(
+        this.get_nanbox_f64(),
+        opts.get_nanbox_f64(),
+        true,
+        |_, _, el, out| {
+            if !run {
+                return Ok(false);
+            }
+            // The element is pushed after the predicate runs.
+            let step = crate::gc::RuntimeHandleScope::new();
+            let el = step.root_nanbox_f64(el);
+            let keep = call_settled_result(
+                callback_closure(predicate.get_nanbox_f64()),
+                el.get_nanbox_f64(),
+            )?;
+            if crate::value::js_is_truthy(keep) != 0 {
+                rooted_array_push(out, el.get_nanbox_f64());
+            }
+            Ok(true)
+        },
+    )
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -993,36 +1028,53 @@ pub(super) extern "C" fn ns_iter_flat_map(
     opts: f64,
 ) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
+    let this = scope.root_nanbox_f64(this_value(closure, this));
+    let opts = scope.root_nanbox_f64(opts);
     let mapper = scope.root_nanbox_f64(mapper);
-    let run = !callback_closure(mapper.get_nanbox_f64()).is_null();
-    eager_chunk_helper(this_value(closure, this), opts, true, |_, _, el, out| {
-        if !run {
-            return Ok(false);
+    if !callback_closure(mapper.get_nanbox_f64()).is_null() {
+        if let Some(result) = live_operator(
+            this.get_nanbox_f64(),
+            Operator::FlatMap,
+            mapper.get_nanbox_f64(),
+            opts.get_nanbox_f64(),
+        ) {
+            return result;
         }
-        let step = crate::gc::RuntimeHandleScope::new();
-        let mapped = call_settled_result(callback_closure(mapper.get_nanbox_f64()), el)?;
-        let mapped = step.root_nanbox_f64(mapped);
-        // flatMap flattens one level: an array result is spread, a
-        // Readable result contributes its retained chunks, an
-        // async-iterable (e.g. an `async function*` mapper return —
-        // issue #1572) is driven through its `[Symbol.asyncIterator]()`
-        // and its yields flattened in order, anything else is
-        // appended as a single chunk.
-        if is_array_like_value(mapped.get_nanbox_f64()) {
-            extend_with_array(out, mapped.get_nanbox_f64());
-        } else if let Some(inner) = readable_hidden_chunks(mapped.get_nanbox_f64()) {
-            if is_array_like_value(inner) {
-                extend_with_array(out, inner);
+    }
+    let run = !callback_closure(mapper.get_nanbox_f64()).is_null();
+    eager_chunk_helper(
+        this.get_nanbox_f64(),
+        opts.get_nanbox_f64(),
+        true,
+        |_, _, el, out| {
+            if !run {
+                return Ok(false);
+            }
+            let step = crate::gc::RuntimeHandleScope::new();
+            let mapped = call_settled_result(callback_closure(mapper.get_nanbox_f64()), el)?;
+            let mapped = step.root_nanbox_f64(mapped);
+            // flatMap flattens one level: an array result is spread, a
+            // Readable result contributes its retained chunks, an
+            // async-iterable (e.g. an `async function*` mapper return —
+            // issue #1572) is driven through its `[Symbol.asyncIterator]()`
+            // and its yields flattened in order, anything else is
+            // appended as a single chunk.
+            if is_array_like_value(mapped.get_nanbox_f64()) {
+                extend_with_array(out, mapped.get_nanbox_f64());
+            } else if let Some(inner) = readable_hidden_chunks(mapped.get_nanbox_f64()) {
+                if is_array_like_value(inner) {
+                    extend_with_array(out, inner);
+                } else {
+                    rooted_array_push(out, mapped.get_nanbox_f64());
+                }
+            } else if let Some(flat) = flatten_async_iterable_value(mapped.get_nanbox_f64()) {
+                extend_with_array(out, box_pointer(flat as *const u8));
             } else {
                 rooted_array_push(out, mapped.get_nanbox_f64());
             }
-        } else if let Some(flat) = flatten_async_iterable_value(mapped.get_nanbox_f64()) {
-            extend_with_array(out, box_pointer(flat as *const u8));
-        } else {
-            rooted_array_push(out, mapped.get_nanbox_f64());
-        }
-        Ok(true)
-    })
+            Ok(true)
+        },
+    )
 }
 
 /// Issue #1572 — drive an async-iterable value (an `async function*` mapper
@@ -1367,6 +1419,11 @@ pub(super) extern "C" fn ns_iter_take(
         }
     }
     let take = count_arg(count);
+    let undefined = f64::from_bits(TAG_UNDEFINED);
+    let limit = f64::from(take);
+    if let Some(result) = live_operator(this.get_nanbox_f64(), Operator::Take, limit, undefined) {
+        return result;
+    }
     eager_chunk_helper(
         this.get_nanbox_f64(),
         f64::from_bits(TAG_UNDEFINED),
@@ -1387,8 +1444,15 @@ pub(super) extern "C" fn ns_iter_drop(
     count: f64,
 ) -> f64 {
     let skip = count_arg(count);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let this = scope.root_nanbox_f64(this_value(closure, this));
+    let undefined = f64::from_bits(TAG_UNDEFINED);
+    let skipped = f64::from(skip);
+    if let Some(result) = live_operator(this.get_nanbox_f64(), Operator::Drop, skipped, undefined) {
+        return result;
+    }
     eager_chunk_helper(
-        this_value(closure, this),
+        this.get_nanbox_f64(),
         f64::from_bits(TAG_UNDEFINED),
         false,
         |i, _, el, out| {

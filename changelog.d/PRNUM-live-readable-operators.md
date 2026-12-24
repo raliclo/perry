@@ -1,0 +1,1 @@
+`map`, `filter`, `flatMap`, `take` and `drop` of a Readable work on chunks that come later. They used the chunks buffered at the call only, so a socket, a request or a late source gave an empty result.
