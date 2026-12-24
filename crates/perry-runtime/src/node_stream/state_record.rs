@@ -128,6 +128,8 @@ stream_slots! {
     WritableWriteCallback,
     WritableWriting,
     WritableSync,
+    /// The queued `afterWrite` tick, which the next writes with its callback join.
+    WritableAfterWriteTick,
     /// A write failed synchronously and its `onwriteError` tick is queued.
     WritableErrorScheduled,
     WritableBufferProcessing,

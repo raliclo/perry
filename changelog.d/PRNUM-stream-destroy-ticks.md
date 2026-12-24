@@ -1,1 +1,1 @@
-fix(stream): `destroy()` emits `'error'` and `'close'` on the next tick, and so do `'finish'`, `'end'` and the callback of a write, as in Node. Data pushed just before `destroy()` was lost, because `'close'` came first.
+fix(stream): `destroy()` emits `'error'` and `'close'` on the next tick, and so do `'finish'`, `'end'` and the callback of a write, as in Node. Data pushed just before `destroy()` was lost, because `'close'` came first. Writes that complete at once share a tick, and one without a callback needs none unless a `'drain'` or the end of the stream is due.

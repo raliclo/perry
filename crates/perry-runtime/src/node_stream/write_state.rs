@@ -543,13 +543,65 @@ pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err:
         clear_buffer(s.get_nanbox_f64());
     }
     if sync {
-        let closure = js_closure_alloc(crate::fn_info!(ns_after_write_tick, 0), 2);
-        js_closure_set_capture_f64(closure, 0, s.get_nanbox_f64());
-        js_closure_set_capture_f64(closure, 1, callback.get_nanbox_f64());
-        crate::builtins::js_queue_next_tick(closure as i64);
+        queue_after_write(s.get_nanbox_f64(), callback.get_nanbox_f64());
     } else {
-        after_write(s.get_nanbox_f64(), callback.get_nanbox_f64());
+        after_write(s.get_nanbox_f64(), callback.get_nanbox_f64(), 1.0);
     }
+}
+
+/// node's `onwrite` for a write that completed before `_write` returned: its
+/// `afterWrite` comes from a tick. Writes in a row with one callback share a
+/// tick, which counts them, and a write without a callback queues none when
+/// `afterWrite` would have nothing to do.
+fn queue_after_write(stream: f64, callback: f64) {
+    let callback = if is_callable_value(callback) {
+        callback
+    } else {
+        f64::from_bits(TAG_UNDEFINED)
+    };
+    let no_callback = callback.to_bits() == TAG_UNDEFINED;
+    // The ticks of a component task can be parked or dropped with it, so no
+    // other write may depend on one.
+    let shared = crate::async_context::job_domain::current().is_none();
+    let queued = get_hidden_value(stream, Slot::WritableAfterWriteTick).filter(|_| shared);
+    if let Some(tick) = queued {
+        let tick = raw_ptr_from_value(tick) as *mut ClosureHeader;
+        if no_callback {
+            return;
+        }
+        if js_closure_get_capture_f64(tick, 1).to_bits() == callback.to_bits() {
+            let count = js_closure_get_capture_f64(tick, 2);
+            js_closure_set_capture_f64(tick, 2, count + 1.0);
+            return;
+        }
+    } else if no_callback && !after_write_is_due(stream) {
+        return;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_nanbox_f64(stream);
+    let callback = scope.root_nanbox_f64(callback);
+    let tick = js_closure_alloc(crate::fn_info!(ns_after_write_tick, 0), 3);
+    js_closure_set_capture_f64(tick, 0, s.get_nanbox_f64());
+    js_closure_set_capture_f64(tick, 1, callback.get_nanbox_f64());
+    js_closure_set_capture_f64(tick, 2, 1.0);
+    if shared {
+        set_internal_value(
+            s.get_nanbox_f64(),
+            Slot::WritableAfterWriteTick,
+            box_pointer(tick as *const u8),
+        );
+    }
+    crate::builtins::js_queue_next_tick(tick as i64);
+}
+
+/// Has [`after_write`] anything to do but the callback: a 'drain', the
+/// buffered writes of a destroyed stream, or an `end()` that waits?
+fn after_write_is_due(stream: f64) -> bool {
+    (writable_need_drain_raw(stream) && writable_length(stream) == 0.0)
+        || stream_destroyed(stream)
+        || writable_side_ended(stream)
+        || has_truthy_hidden(stream, hidden_transform_end_pending_key())
+        || has_truthy_hidden(stream, hidden_stream_pipe_end_pending_key())
 }
 
 extern "C" fn ns_write_failed_tick(
@@ -597,9 +649,16 @@ extern "C" fn ns_after_write_tick(
     if closure.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    let stream = js_closure_get_capture_f64(closure, 0);
-    let callback = js_closure_get_capture_f64(closure, 1);
-    after_write(stream, callback);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let [stream, callback] =
+        [0, 1].map(|i| scope.root_nanbox_f64(js_closure_get_capture_f64(closure, i)));
+    let count = js_closure_get_capture_f64(closure, 2);
+    set_internal_value(
+        stream.get_nanbox_f64(),
+        Slot::WritableAfterWriteTick,
+        f64::from_bits(TAG_UNDEFINED),
+    );
+    after_write(stream.get_nanbox_f64(), callback.get_nanbox_f64(), count);
     f64::from_bits(TAG_UNDEFINED)
 }
 
@@ -616,8 +675,8 @@ fn call_write_callback(callback: f64, arg: f64) {
 }
 
 /// node's `afterWrite`: `drain` (when the buffer emptied below the mark),
-/// then the write's callback, then `finishMaybe`.
-fn after_write(stream: f64, callback: f64) {
+/// then the callback of the `count` writes, then `finishMaybe`.
+fn after_write(stream: f64, callback: f64, count: f64) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let s = scope.root_nanbox_f64(stream);
     let callback = scope.root_nanbox_f64(callback);
@@ -634,7 +693,9 @@ fn after_write(stream: f64, callback: f64) {
         }
     }
     if is_callable_value(callback.get_nanbox_f64()) {
-        call_write_callback(callback.get_nanbox_f64(), f64::from_bits(TAG_NULL));
+        for _ in 0..count as u64 {
+            call_write_callback(callback.get_nanbox_f64(), f64::from_bits(TAG_NULL));
+        }
     }
     if stream_destroyed(s.get_nanbox_f64()) {
         error_buffer(s.get_nanbox_f64());
