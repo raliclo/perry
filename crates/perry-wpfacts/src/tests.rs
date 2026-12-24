@@ -331,6 +331,7 @@ mod native_fs;
 mod native_given_proto;
 mod native_given_runtime;
 mod native_member;
+mod native_parent_static;
 mod native_proto;
 mod native_regexp_proto;
 mod native_target_accessor;
@@ -510,6 +511,7 @@ mod super_async_home;
 mod super_heritage;
 mod super_home_proto;
 mod super_key;
+mod super_native_callee;
 mod super_spread;
 mod switch_const_runs;
 mod switch_mask_union;
@@ -520,6 +522,7 @@ mod ta_birth_prim;
 mod ta_elements;
 mod ta_key_miss;
 mod ta_kind_read;
+mod ta_owner_attached;
 mod ta_protos;
 mod ta_views;
 mod tdz_seed;
@@ -690,10 +693,17 @@ fn member_read_keeps_the_typeerror_arm() {
     assert_eq!(objects_of(&all), vec!["t.ts:A".to_string()], "{all:?}");
 }
 
+/// The template of the class written as `name`. The class of a block or function
+/// can be registered under `name$<number>`.
 fn tmpl<'a>(pf: &'a ProgramFacts, name: &str) -> &'a crate::TemplateFacts {
+    let written = format!(":{name}");
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
     pf.templates
         .iter()
-        .find(|t| t.display.ends_with(&format!(":{name}")))
+        .find(|t| match t.display.rsplit_once('$') {
+            Some((class, number)) if is_number(number) => class.ends_with(&written),
+            _ => t.display.ends_with(&written),
+        })
         .unwrap_or_else(|| panic!("template {name} in\n{}", pf.dump_text()))
 }
 
@@ -2202,6 +2212,7 @@ mod rulem1;
 mod run_births;
 mod runtime_held;
 mod scope_a;
+mod search_params_own_iterator;
 mod siteb1;
 mod siteb4;
 mod siteb5;
