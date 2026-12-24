@@ -1,0 +1,1 @@
+`X509Certificate.checkHost` and `checkEmail` check the type of their options and the value of `subject`; `null` and wrong types were ignored. `createPrivateKey` throws `ERR_OSSL_UNSUPPORTED` for a PEM whose key it cannot read. It returned a KeyObject whose `type` is undefined, and the error only came when the key was used.
