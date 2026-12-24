@@ -475,6 +475,9 @@ struct Conn {
     request: Option<u64>,
     /// Armed while the socket is idle in the pool; `NET_TIMER` closes it.
     idle_timer: Option<i64>,
+    /// The last answer ended in this turn of the loop. The pool gets the
+    /// connection back in the next one, when `idle_timer` fires.
+    settling: bool,
     /// Until when an idle socket may take another request; `idle_timer` closes
     /// it later, when none came.
     reuse_until: Option<Instant>,
