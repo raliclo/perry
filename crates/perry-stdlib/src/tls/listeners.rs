@@ -10,6 +10,9 @@ pub(super) enum EventName {
     Text(Cow<'static, [u8]>),
     // A mutable GC root. Symbols with identical descriptions are distinct keys.
     Symbol(i64),
+    /// The callback of one `write()` or `end()`, kept here for the collector
+    /// and until `'close'`. No JS name is equal to it.
+    Written(u64),
 }
 
 impl From<&'static str> for EventName {
@@ -126,6 +129,68 @@ pub(super) fn clear_listeners(handle: i64) {
     listeners().lock().unwrap().remove(&handle);
 }
 
+/// Keep `callback` until its write completes. 0 stands for none.
+pub(super) fn register_write_callback(handle: i64, callback: f64) -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    if !is_closure_value(callback) {
+        return 0;
+    }
+    let token = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let callback = pointer_addr(callback).unwrap() as i64;
+    register_listener(handle, EventName::Written(token), callback, true, false);
+    token
+}
+
+/// Call the callback of the write `token` with its error, if it had one.
+pub(super) unsafe fn written(handle: i64, token: u64, error: Option<f64>) {
+    if token == 0 {
+        return;
+    }
+    emit(handle, &EventName::Written(token), error.as_slice());
+}
+
+/// The socket is closed: the writes that never went out fail, in order.
+pub(super) unsafe fn abandon_writes(handle: i64) {
+    let tokens: Vec<u64> = listeners()
+        .lock()
+        .unwrap()
+        .get(&handle)
+        .into_iter()
+        .flatten()
+        .filter_map(|event| match event.name {
+            EventName::Written(token) => Some(token),
+            _ => None,
+        })
+        .collect();
+    for token in tokens {
+        let (message, code) = DESTROYED;
+        let error = build_error_object_with_code(message, Some(code));
+        written(handle, token, Some(error));
+    }
+}
+
+pub(super) const WRITE_AFTER_END: (&str, &str) = ("write after end", "ERR_STREAM_WRITE_AFTER_END");
+
+/// A write after both sides ended, the peer's first.
+pub(super) const PEER_ENDED: (&str, &str) =
+    ("This socket has been ended by the other party", "EPIPE");
+
+/// What a write to a destroyed socket reports.
+pub(super) const DESTROYED: (&str, &str) = (
+    "Cannot call write after a stream was destroyed",
+    "ERR_STREAM_DESTROYED",
+);
+
+pub(super) const END_DESTROYED: (&str, &str) = (
+    "Cannot call end after a stream was destroyed",
+    "ERR_STREAM_DESTROYED",
+);
+
+pub(super) const ALREADY_FINISHED: (&str, &str) = (
+    "Cannot call end after a stream was finished",
+    "ERR_STREAM_ALREADY_FINISHED",
+);
+
 unsafe fn listener_args(value: f64, cb: f64) -> (EventName, i64) {
     if !is_closure_value(cb) {
         throw_type_error(
@@ -189,7 +254,9 @@ pub unsafe extern "C" fn js_tls_server_remove_listener(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_tls_server_remove_all_listeners(handle: i64, event_bits: i64) -> i64 {
     if event_bits as u64 == TAG_UNDEFINED_BITS {
-        clear_listeners(handle);
+        if let Some(events) = listeners().lock().unwrap().get_mut(&handle) {
+            events.retain(|e| matches!(e.name, EventName::Written(_)));
+        }
     } else {
         let name = event_name(f64_from_raw_bits(event_bits));
         if let Some(events) = listeners().lock().unwrap().get_mut(&handle) {
@@ -235,6 +302,7 @@ pub unsafe extern "C" fn js_tls_server_event_names(handle: i64) -> *mut perry_ru
                 EventName::Symbol(ptr) => {
                     symbols.push(scope.root_nanbox_f64(js_nanbox_pointer(*ptr)))
                 }
+                EventName::Written(_) => {}
             }
         }
     }

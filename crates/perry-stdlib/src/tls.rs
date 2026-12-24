@@ -135,6 +135,25 @@ enum PendingTlsEvent {
     /// The socket was closed before a listener could hear it.
     SocketGone(i64),
     SocketError(i64, String),
+    /// The write with this token (see [`EventName::Written`]) has gone out.
+    SocketWrote(i64, u64),
+    SocketWriteRefused(i64, Refusal),
+    SocketDrain(i64),
+    /// The write side is shut down; the tokens are those of `end()`'s callbacks.
+    SocketFinish(i64, Vec<u64>),
+}
+
+/// A `write()` or `end()` that the socket did not take.
+struct Refusal {
+    token: u64,
+    message: &'static str,
+    code: &'static str,
+    /// It is an `end()`: its callback is called after `'error'`.
+    by_end: bool,
+    /// The first write after `end()` destroys the socket with `'error'`, and
+    /// the callbacks of the `end()` calls that still wait get the same error.
+    fatal: bool,
+    finishing: Vec<u64>,
 }
 
 fn undefined() -> f64 {

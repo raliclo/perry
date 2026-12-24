@@ -36,7 +36,7 @@
 //! back again by subtraction: no side table.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -48,7 +48,8 @@ use perry_tls_session::TlsSession;
 
 use super::{
     liveness, next_tls_handle_id, push_tls_event, servers, sockets, tls_server_connection_finished,
-    tls_server_connection_started, PendingTlsEvent, TlsSocketState,
+    tls_server_connection_started, PendingTlsEvent, Refusal, TlsSocketState, ALREADY_FINISHED,
+    DESTROYED, END_DESTROYED, PEER_ENDED, WRITE_AFTER_END,
 };
 
 /// This module's completion-sink slot. perry-ext-net owns 0, perry-ext-http
@@ -123,9 +124,21 @@ struct Conn {
     write_closed: bool,
     /// That shutdown completed, after everything written before it.
     write_done: bool,
+    /// The tokens of `end()`'s callbacks, until the write side is shut down.
+    finishing: Option<Vec<u64>>,
+    /// A write after `end()` was refused; the socket is about to be destroyed.
+    write_after_end: bool,
+    /// The writes without a completion, in order: whether the transport has
+    /// bytes of it, and its token. An empty write waits for those before it.
+    writes: std::collections::VecDeque<(bool, u64)>,
+    /// `write()` returned false; `'drain'` follows when nothing is queued.
+    need_drain: bool,
     /// Close the handle once the write-side shutdown completes, so a queued
     /// `close_notify` or alert is not cancelled by the close.
     close_after_shutdown: bool,
+    /// The transport is gone. The record stays until `'close'` is out: a write
+    /// from a listener before it still learns who ended the socket.
+    closed: bool,
 }
 
 thread_local! {
@@ -323,7 +336,12 @@ fn on_accept(server_id: i64, socket_id: i64) {
                 read_ended: false,
                 write_closed: false,
                 write_done: false,
+                finishing: None,
+                write_after_end: false,
+                writes: Default::default(),
+                need_drain: false,
                 close_after_shutdown: false,
+                closed: false,
             },
         )
     });
@@ -350,12 +368,18 @@ fn with_conn<R>(socket_id: i64, f: impl FnOnce(&mut Conn) -> R) -> Option<R> {
 
 /// Run the session and write whatever it produced.
 fn pump_and_flush(socket_id: i64, conn: &mut Conn) {
+    pump_and_flush_for(socket_id, conn, 0);
+}
+
+/// [`pump_and_flush`] for the write `token`, which completes with it. The bytes
+/// now queued, or `None` when there was nothing to send.
+fn pump_and_flush_for(socket_id: i64, conn: &mut Conn, token: u64) -> Option<usize> {
     conn.session.pump();
     let done = !conn.session.is_handshaking() && conn.session.failure().is_none();
     if conn.phase == Phase::Handshaking && done {
         // `established` sends the rest: a client that it refuses gets, as in
         // Node, no Finished and no session.
-        return;
+        return None;
     }
     if conn.session.has_output() {
         let bytes = conn.session.take_output();
@@ -366,12 +390,17 @@ fn pump_and_flush(socket_id: i64, conn: &mut Conn) {
             && conn.session.protocol_version().is_none()
             && conn.session.failed_with_invalid_content_type()
         {
-            return;
+            return None;
         }
         // A failed submission is also reported by the handle's own error or
         // close completion, which is where the socket is torn down.
-        let _ = tl::write(tl_id(socket_id), bytes, 0);
+        let queued = tl::write(tl_id(socket_id), bytes, 0).ok();
+        if queued.is_some() {
+            conn.writes.push_back((true, token));
+        }
+        return queued.or(Some(0));
     }
+    None
 }
 
 fn failure_message(conn: &Conn) -> Option<String> {
@@ -647,35 +676,107 @@ fn on_eof(socket_id: i64, conn: &mut Conn) {
 
 // ── JS-side commands ────────────────────────────────────────────────────────
 
-/// `socket.write(data)`.
-pub(super) fn write(socket_id: i64, bytes: Vec<u8>) {
-    on_loop(move || {
-        with_conn(socket_id, |conn| {
-            if conn.phase != Phase::Open || conn.write_closed {
-                return;
+/// From this many queued bytes on, `write()` returns false.
+const HIGH_WATER_MARK: usize = 64 * 1024;
+
+/// Report a `write()` or `end()` that `conn` does not take. `conn` is `None`
+/// when the connection is gone.
+fn refuse_write(
+    socket_id: i64,
+    conn: Option<&mut Conn>,
+    token: u64,
+    (message, code): (&'static str, &'static str),
+    by_end: bool,
+) {
+    let mut fatal = false;
+    let mut finishing = Vec::new();
+    if let Some(conn) = conn {
+        // Both sides ended: 'finish' is out, and 'close' is still to come.
+        let alive = conn.phase == Phase::Open || (conn.read_ended && conn.write_done);
+        if alive && [WRITE_AFTER_END.1, PEER_ENDED.1].contains(&code) {
+            fatal = !std::mem::replace(&mut conn.write_after_end, true);
+            finishing = conn.finishing.take().unwrap_or_default();
+        }
+    }
+    push_tls_event(PendingTlsEvent::SocketWriteRefused(
+        socket_id,
+        Refusal {
+            token,
+            message,
+            code,
+            by_end,
+            fatal,
+            finishing,
+        },
+    ));
+}
+
+/// `socket.write(data)`. `token` names its callback, 0 when it has none.
+/// Whether the program may go on without waiting for `'drain'`: false for a
+/// write that is refused.
+pub(super) fn write(socket_id: i64, bytes: Vec<u8>, token: u64) -> bool {
+    let ran = on_loop(move || {
+        let known = with_conn(socket_id, |conn| {
+            if conn.write_closed {
+                let by_peer = conn.read_ended && !conn.allow_half_open;
+                let why = if by_peer { PEER_ENDED } else { WRITE_AFTER_END };
+                return refuse_write(socket_id, Some(conn), token, why, false);
+            }
+            if conn.phase != Phase::Open {
+                return refuse_write(socket_id, Some(conn), token, DESTROYED, false);
             }
             conn.session.write(&bytes);
-            pump_and_flush(socket_id, conn);
+            match pump_and_flush_for(socket_id, conn, token) {
+                Some(queued) => {
+                    conn.need_drain |= queued.max(bytes.len()) >= HIGH_WATER_MARK;
+                }
+                None => {
+                    conn.writes.push_back((false, token));
+                    complete_empty_writes(socket_id, conn);
+                }
+            }
             if let Some(message) = failure_message(conn) {
                 fail(socket_id, conn, message);
             }
         });
+        if known.is_none() {
+            refuse_write(socket_id, None, token, DESTROYED, false);
+        }
     });
+    let more =
+        |conn: &mut Conn| conn.phase == Phase::Open && !conn.write_closed && !conn.need_drain;
+    // A thread that does not own the loop cannot see the connection.
+    ran && with_conn(socket_id, more).unwrap_or_else(|| !enabled())
 }
 
 /// `socket.end([data])`: flush, send `close_notify`, shut the write side;
-/// the read side stays open for the peer's reply.
-pub(super) fn end(socket_id: i64, bytes: Option<Vec<u8>>) {
+/// the read side stays open for the peer's reply. `token` names its callback.
+/// Until the write side is shut, a second `end()` without data waits with it.
+pub(super) fn end(socket_id: i64, bytes: Option<Vec<u8>>, token: u64) {
     on_loop(move || {
-        with_conn(socket_id, |conn| {
-            if conn.phase != Phase::Open || conn.write_closed {
-                return;
+        let has_data = bytes.is_some();
+        let known = with_conn(socket_id, |conn| {
+            let open = conn.phase == Phase::Open;
+            if conn.write_closed || !open {
+                let why = match &mut conn.finishing {
+                    _ if conn.write_closed && has_data => WRITE_AFTER_END,
+                    _ if has_data => DESTROYED,
+                    Some(tokens) if open => return tokens.push(token),
+                    None if conn.write_closed && !conn.write_after_end => ALREADY_FINISHED,
+                    _ => END_DESTROYED,
+                };
+                return refuse_write(socket_id, Some(conn), token, why, true);
             }
-            if let Some(bytes) = bytes {
+            if let Some(bytes) = bytes.filter(|bytes| !bytes.is_empty()) {
                 conn.session.write(&bytes);
             }
+            conn.finishing = Some(vec![token]);
             close_write_side(socket_id, conn);
         });
+        if known.is_none() {
+            let why = if has_data { DESTROYED } else { END_DESTROYED };
+            refuse_write(socket_id, None, token, why, true);
+        }
     });
 }
 
@@ -684,9 +785,42 @@ pub(super) fn after_end(socket_id: i64) {
     on_loop(move || {
         with_conn(socket_id, |conn| {
             if conn.phase == Phase::Open && !conn.write_closed && !conn.allow_half_open {
+                // 'finish' follows here too.
+                conn.finishing = Some(Vec::new());
                 close_write_side(socket_id, conn);
             }
         });
+    });
+}
+
+fn wrote(socket_id: i64, token: u64) {
+    if token != 0 {
+        push_tls_event(PendingTlsEvent::SocketWrote(socket_id, token));
+    }
+}
+
+fn complete_empty_writes(socket_id: i64, conn: &mut Conn) {
+    while let Some((false, token)) = conn.writes.front().copied() {
+        conn.writes.pop_front();
+        wrote(socket_id, token);
+    }
+}
+
+/// Report the end of the write side that `end()` asked for, once.
+fn finished(socket_id: i64, conn: &mut Conn) {
+    if let Some(tokens) = conn.finishing.take() {
+        push_tls_event(PendingTlsEvent::SocketFinish(socket_id, tokens));
+    }
+}
+
+/// `'close'` is out: drop the record that waited for it.
+pub(super) fn forget_closed(socket_id: i64) {
+    CONNS.with(|conns| {
+        if let Entry::Occupied(conn) = conns.borrow_mut().entry(socket_id) {
+            if conn.get().closed {
+                conn.remove();
+            }
+        }
     });
 }
 
@@ -754,9 +888,26 @@ extern "C" fn sink(completion: *const tl::NetCompletion) {
         tl::NET_EOF => {
             with_conn(handle, |conn| on_eof(handle, conn));
         }
+        tl::NET_WROTE => {
+            with_conn(handle, |conn| {
+                if conn.need_drain && c.queued == 0 {
+                    conn.need_drain = false;
+                    if conn.phase == Phase::Open && !conn.write_closed {
+                        push_tls_event(PendingTlsEvent::SocketDrain(handle));
+                    }
+                }
+                if let Some((_, token)) = conn.writes.pop_front() {
+                    wrote(handle, token);
+                }
+                complete_empty_writes(handle, conn);
+            });
+        }
         tl::NET_SHUTDOWN => {
             with_conn(handle, |conn| {
                 conn.write_done = true;
+                if conn.phase == Phase::Open {
+                    finished(handle, conn);
+                }
                 if conn.close_after_shutdown {
                     let _ = tl::close(c.id);
                 }
@@ -799,7 +950,12 @@ extern "C" fn sink(completion: *const tl::NetCompletion) {
             }
         }
         tl::NET_CLOSED => {
-            CONNS.with(|conns| conns.borrow_mut().remove(&handle));
+            let announced = sockets().lock().unwrap().contains_key(&handle);
+            CONNS.with(|conns| match conns.borrow_mut().entry(handle) {
+                Entry::Occupied(mut conn) if announced => conn.get_mut().closed = true,
+                Entry::Occupied(conn) => drop(conn.remove()),
+                Entry::Vacant(_) => {}
+            });
         }
         _ => {}
     }

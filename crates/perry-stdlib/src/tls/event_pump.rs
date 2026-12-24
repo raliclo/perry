@@ -74,14 +74,47 @@ pub unsafe extern "C" fn js_tls_process_pending() -> i32 {
                 run_poll_callback_checkpoint();
                 turnloop_server::after_end(id);
             }
+            PendingTlsEvent::SocketWrote(id, token) => written(id, token, None),
+            PendingTlsEvent::SocketWriteRefused(id, refusal) => {
+                // Every callback and 'error' get one object.
+                let scope = perry_runtime::gc::RuntimeHandleScope::new();
+                let error = build_error_object_with_code(refusal.message, Some(refusal.code));
+                let error = scope.root_nanbox_f64(error);
+                if !refusal.by_end {
+                    written(id, refusal.token, Some(error.get_nanbox_f64()));
+                }
+                for token in refusal.finishing {
+                    written(id, token, Some(error.get_nanbox_f64()));
+                }
+                if refusal.fatal {
+                    turnloop_server::destroy(id);
+                    emit(id, &"error".into(), &[error.get_nanbox_f64()]);
+                }
+                if refusal.by_end {
+                    written(id, refusal.token, Some(error.get_nanbox_f64()));
+                }
+            }
+            PendingTlsEvent::SocketDrain(id) => {
+                emit(id, &"drain".into(), &[]);
+            }
+            PendingTlsEvent::SocketFinish(id, tokens) => {
+                for token in tokens {
+                    written(id, token, None);
+                }
+                emit(id, &"finish".into(), &[]);
+            }
             event @ (PendingTlsEvent::SocketClose(socket_id)
             | PendingTlsEvent::SocketGone(socket_id)) => {
+                abandon_writes(socket_id);
                 if matches!(event, PendingTlsEvent::SocketClose(_)) {
                     emit(socket_id, &"close".into(), &[]);
+                    // Those that a 'close' listener made.
+                    abandon_writes(socket_id);
                 }
                 if let Some(socket) = sockets().lock().unwrap().remove(&socket_id) {
                     liveness::step(liveness::socket_keeps_alive(&socket), false);
                 }
+                turnloop_server::forget_closed(socket_id);
                 clear_listeners(socket_id);
             }
         }

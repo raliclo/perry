@@ -94,6 +94,12 @@ fn snapshot_events() -> Vec<String> {
             PendingTlsEvent::SocketClose(_) => "close".to_string(),
             PendingTlsEvent::SocketGone(_) => "gone".to_string(),
             PendingTlsEvent::SocketError(_, message) => format!("error:{message}"),
+            PendingTlsEvent::SocketWrote(_, token) => format!("wrote:{token}"),
+            PendingTlsEvent::SocketWriteRefused(_, refusal) => {
+                format!("refused:{}:{}", refusal.token, refusal.code)
+            }
+            PendingTlsEvent::SocketDrain(_) => "drain".to_string(),
+            PendingTlsEvent::SocketFinish(_, tokens) => format!("finish:{tokens:?}"),
         })
         .collect()
 }
@@ -212,7 +218,11 @@ fn handshake_data_both_ways_and_close_notify_end_then_close() {
                 socket_id = Some(id.parse::<i64>().unwrap());
             }
             if event == "data:hello" {
-                turnloop_server::write(socket_id.expect("data before secure"), b"world".to_vec());
+                turnloop_server::write(
+                    socket_id.expect("data before secure"),
+                    b"world".to_vec(),
+                    0,
+                );
             }
         },
         |seen| seen.iter().any(|e| e == "close"),
@@ -228,6 +238,7 @@ fn handshake_data_both_ways_and_close_notify_end_then_close() {
             format!("secure:{}", socket_id.unwrap()),
             "data:hello".to_string(),
             "end".to_string(),
+            "finish:[]".to_string(),
             "close".to_string(),
         ]
     );
@@ -264,7 +275,7 @@ fn the_write_side_outlives_the_clients_end() {
                 }
                 // `react` runs after the listeners of `'end'` would have.
                 if event == "end" {
-                    turnloop_server::end(socket_id, Some(vec![b'y'; 1_000_000]));
+                    turnloop_server::end(socket_id, Some(vec![b'y'; 1_000_000]), 0);
                 }
             },
             |seen| seen.iter().any(|event| event == "close"),
@@ -272,7 +283,12 @@ fn the_write_side_outlives_the_clients_end() {
         closed.send(()).unwrap();
         let expected = if allow_half_open { 1_000_000 } else { 0 };
         assert_eq!(client.join().unwrap().len(), expected);
-        assert_eq!(seen[2..], ["data:hello", "end", "close"]);
+        let outcome = if allow_half_open {
+            "finish:[0]"
+        } else {
+            "refused:0:ERR_STREAM_WRITE_AFTER_END"
+        };
+        assert_eq!(seen[2..], ["data:hello", "end", outcome, "close"]);
         close_server(server);
     }
 }
@@ -371,7 +387,7 @@ fn a_client_certificate_decides_between_a_connection_and_an_error() {
             &mut seen,
             |event| {
                 if let Some(id) = event.strip_prefix("secure:") {
-                    turnloop_server::end(id.parse().unwrap(), None);
+                    turnloop_server::end(id.parse().unwrap(), None, 0);
                 }
             },
             |seen| seen.iter().any(is_outcome) && client.is_finished(),

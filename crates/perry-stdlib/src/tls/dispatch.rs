@@ -10,8 +10,8 @@
 use perry_runtime::JSValue;
 
 use super::{
-    dispatch_event, is_closed_tls_handle, is_tls_server_handle, is_tls_socket_handle,
-    js_tls_server_add_context, js_tls_server_address, js_tls_server_close,
+    dispatch_event, is_closed_tls_handle, is_closure_value, is_tls_server_handle,
+    is_tls_socket_handle, js_tls_server_add_context, js_tls_server_address, js_tls_server_close,
     js_tls_server_get_ticket_keys, js_tls_server_listen, js_tls_server_set_secure_context,
     js_tls_server_set_ticket_keys, js_tls_socket_export_keying_material,
     js_tls_socket_get_certificate, js_tls_socket_get_cipher, js_tls_socket_get_ephemeral_key_info,
@@ -20,8 +20,8 @@ use super::{
     js_tls_socket_get_protocol, js_tls_socket_get_session, js_tls_socket_get_shared_sigalgs,
     js_tls_socket_get_x509_certificate, js_tls_socket_is_session_reused,
     js_tls_socket_set_key_cert, js_tls_socket_set_max_send_fragment, jsvalue_to_bytes,
-    nanbox_handle, nanbox_str, raw_handle_value, server_tls, servers, sockets, turnloop_server,
-    undefined, TAG_UNDEFINED_BITS,
+    nanbox_handle, nanbox_str, raw_handle_value, register_write_callback, server_tls, servers,
+    sockets, turnloop_server, undefined, TAG_UNDEFINED_BITS,
 };
 
 /// Whether `handle` is an established server-side connection whose turnloop
@@ -143,6 +143,29 @@ unsafe fn callback_bits(args: &[f64], idx: usize) -> i64 {
         .unwrap_or(TAG_UNDEFINED_BITS as i64)
 }
 
+/// The bytes of `(chunk?, encoding?, callback?)`, and the callback.
+unsafe fn write_arguments(args: &[f64]) -> (Option<Vec<u8>>, f64) {
+    let given = args.iter().position(|value| is_closure_value(*value));
+    let argument = |i: usize| match args.get(i) {
+        Some(value) if given != Some(i) => *value,
+        _ => undefined(),
+    };
+    // Reading a rope string allocates.
+    let scope = perry_runtime::gc::RuntimeHandleScope::new();
+    let callback = scope.root_nanbox_f64(given.map_or_else(undefined, |i| args[i]));
+    let encoding = scope.root_nanbox_f64(argument(1));
+    let is_text = |value: f64| JSValue::from_bits(value.to_bits()).is_any_string();
+    let encoded = is_text(argument(0)) && is_text(argument(1));
+    let bytes = jsvalue_to_bytes(argument(0)).map(|bytes| {
+        if !encoded {
+            return bytes;
+        }
+        let tag = perry_runtime::buffer::js_encoding_tag_from_value(encoding.get_nanbox_f64());
+        perry_runtime::buffer::string_bytes_in_encoding(&bytes, tag).into_owned()
+    });
+    (bytes, callback.get_nanbox_f64())
+}
+
 pub unsafe fn dispatch_tls_handle(handle: i64, method: &str, args: &[f64]) -> f64 {
     if method == "getConnections" {
         let connections = |server: &super::TlsServerState| server.active_connections;
@@ -215,26 +238,26 @@ pub unsafe fn dispatch_tls_handle(handle: i64, method: &str, args: &[f64]) -> f6
         match method {
             "write" if !args.is_empty() => {
                 perry_runtime::validators::refuse_key_chunk(args[0]);
+                let mut below = false;
                 if has_live_transport(handle) {
-                    if let Some(bytes) = jsvalue_to_bytes(args[0]) {
-                        turnloop_server::write(handle, bytes);
+                    let (bytes, callback) = write_arguments(args);
+                    if let Some(bytes) = bytes {
+                        let token = register_write_callback(handle, callback);
+                        below = turnloop_server::write(handle, bytes, token);
                     }
                 }
-                return f64::from_bits(TAG_UNDEFINED_BITS);
+                return f64::from_bits(JSValue::bool(below).bits());
             }
             "end" => {
                 if let Some(chunk) = args.first() {
                     perry_runtime::validators::refuse_key_chunk(*chunk);
                 }
                 if has_live_transport(handle) {
-                    let bytes = args
-                        .first()
-                        .copied()
-                        .and_then(|value| jsvalue_to_bytes(value))
-                        .filter(|bytes| !bytes.is_empty());
-                    turnloop_server::end(handle, bytes);
+                    let (bytes, callback) = write_arguments(args);
+                    let token = register_write_callback(handle, callback);
+                    turnloop_server::end(handle, bytes, token);
                 }
-                return f64::from_bits(TAG_UNDEFINED_BITS);
+                return nanbox_handle(handle);
             }
             "destroy" => {
                 if has_live_transport(handle) {
