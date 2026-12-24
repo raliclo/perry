@@ -55,8 +55,12 @@ pub unsafe extern "C" fn js_ext_http2_session_dispatch_method(
                     &request_headers,
                     args.get(1).copied().unwrap_or(undef),
                 );
+                // The id of a closed session may go to another one, so the
+                // stream does not keep it.
+                let open = get_handle::<Http2SessionHandle>(handle)
+                    .is_some_and(|session| !session.close_emitted);
                 let stream_handle = register_handle(Http2StreamHandle {
-                    session_handle: handle,
+                    session_handle: if open { handle } else { 0 },
                     id: next_stream_id(),
                     pending: false,
                     closed: false,
@@ -72,10 +76,12 @@ pub unsafe extern "C" fn js_ext_http2_session_dispatch_method(
                     turnloop_conn: 0,
                     exchange: None,
                     state: None,
-                    request_started: false,
+                    request_started: !open,
                     close_queued: false,
                 });
-                if end_stream {
+                if !open {
+                    super::refuse_client_stream(stream_handle);
+                } else if end_stream {
                     start_client_request(stream_handle, Vec::new());
                 }
                 handle_to_pointer_f64(stream_handle)

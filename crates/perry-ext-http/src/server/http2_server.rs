@@ -60,7 +60,9 @@ pub(crate) use pump::{
     process_pending_h2_events, try_recv_pending_h2_nonblocking,
 };
 #[cfg(test)]
-pub(crate) use session::tests::client_session as test_client_session;
+pub(crate) use session::tests::{
+    client_session as test_client_session, errors_for as test_errors_for,
+};
 pub(crate) use session::{
     client_request_ends_stream, local_client_connect_ready, local_server_handle_for_client,
     local_server_session_event_ready, mark_server_sessions_closed, parse_headers_object,
@@ -73,9 +75,10 @@ pub(crate) use turnloop_glue::{
     mark_turnloop_settings_acked, mark_turnloop_stream_closed, queue_turnloop_client_body,
     queue_turnloop_client_response, queue_turnloop_goaway, queue_turnloop_remote_settings,
     queue_turnloop_session_error, queue_turnloop_session_tls_error, queue_turnloop_stream_cancel,
-    queue_turnloop_stream_error, queue_turnloop_stream_reset, register_turnloop_server_session,
-    register_turnloop_stream_handle, release_turnloop_session_socket, server_has_stream_listener,
-    socket_of_session, turnloop_conn_of_session, turnloop_target_of_stream,
+    queue_turnloop_stream_error, queue_turnloop_stream_reset, refuse_client_stream,
+    register_turnloop_server_session, register_turnloop_stream_handle,
+    release_turnloop_session_socket, server_has_stream_listener, socket_of_session,
+    turnloop_conn_of_session, turnloop_target_of_stream,
 };
 
 pub(crate) static H2_PENDING_EVENTS: std::sync::LazyLock<Mutex<Vec<Http2PendingEvent>>> =

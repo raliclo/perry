@@ -70,7 +70,8 @@ mod tests {
     use perry_ffi::{drop_handle, get_handle, handle_exists, register_handle};
 
     use super::super::{
-        emit_session_close, register_turnloop_stream_handle, test_client_session, Http2StreamHandle,
+        emit_session_close, register_turnloop_stream_handle, test_client_session,
+        test_errors_for as errors_for, Http2StreamHandle,
     };
     use crate::server::request::handle_to_pointer_f64;
 
@@ -120,5 +121,68 @@ mod tests {
             drop_handle(stream);
         });
         mutator.join().unwrap();
+    }
+
+    /// `session.request({ ":method": "POST" })`, and its stream's `end("payload")`.
+    fn request(session: i64) -> i64 {
+        let scope = perry_ffi::TransientRootScope::enter();
+        let headers = scope.root_nanbox(f64::from_bits(perry_ffi::alloc_object().bits()));
+        let post = f64::from_bits(
+            perry_ffi::JsValue::from_string_ptr(perry_ffi::alloc_string("POST").as_raw()).bits(),
+        );
+        let name = b"request";
+        let stream = unsafe {
+            perry_ffi::runtime_set(headers.get(), b":method", post);
+            super::super::dispatch::js_ext_http2_session_dispatch_method(
+                session,
+                name.as_ptr(),
+                name.len(),
+                [headers.get()].as_ptr(),
+                1,
+            )
+        };
+        let stream = (stream.to_bits() & 0xFFFF_FFFF_FFFF) as i64;
+        super::super::start_client_request(stream, b"payload".to_vec());
+        stream
+    }
+
+    thread_local! {
+        static REQUESTED: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
+    }
+
+    unsafe extern "C" fn request_on_close(
+        _: *const perry_ffi::RawClosureHeader,
+        this: perry_ffi::JsThis,
+    ) -> f64 {
+        let session = (this.as_f64().to_bits() & 0xFFFF_FFFF_FFFF) as i64;
+        REQUESTED.set(request(session));
+        f64::from_bits(super::TAG_UNDEFINED)
+    }
+
+    /// Its id may already be that of another session.
+    #[test]
+    fn a_request_on_a_closed_session_does_not_name_it() {
+        let _serial = crate::tests::GC_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::test_runtime::install();
+        let listener = perry_ffi::alloc_closure(
+            perry_ffi::js_function_info!(request_on_close, 0; with_flags(perry_ffi::FN_BUILTIN)),
+            0,
+        ) as i64;
+        let mut record = test_client_session(0);
+        record.listeners.insert("close".into(), vec![listener]);
+        let session = register_handle(record);
+        emit_session_close(session);
+        let in_listener = REQUESTED.take();
+        let after = request(session);
+        let gone = register_handle(test_client_session(0));
+        drop_handle(gone);
+        let without_record = request(gone);
+        for stream in [in_listener, after, without_record] {
+            let record = get_handle::<Http2StreamHandle>(stream).unwrap();
+            assert_eq!(record.session_handle, 0);
+            assert_eq!(errors_for(stream), ["The session has been destroyed"]);
+        }
     }
 }

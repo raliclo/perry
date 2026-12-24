@@ -457,7 +457,8 @@ pub(crate) fn client_request_ends_stream(
 pub(crate) fn start_client_request(stream_handle: i64, body: Vec<u8>) {
     match get_handle_mut::<Http2StreamHandle>(stream_handle) {
         Some(stream) if stream.request_started => {
-            if !body.is_empty() {
+            // Without a session it has been refused or is closed.
+            if !body.is_empty() && stream.session_handle != 0 {
                 super::queue_turnloop_stream_error(stream_handle, "ERR_STREAM_WRITE_AFTER_END");
             }
             return;
@@ -544,7 +545,7 @@ pub(crate) mod tests {
     /// The events queued for one handle, without draining the global queue —
     /// these tests run in the same process as every other test in this crate
     /// and must not consume each other's events.
-    fn errors_for(handle: i64) -> Vec<String> {
+    pub(crate) fn errors_for(handle: i64) -> Vec<String> {
         let events = H2_PENDING_EVENTS
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());

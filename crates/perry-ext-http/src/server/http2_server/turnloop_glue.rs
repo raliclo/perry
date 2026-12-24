@@ -368,6 +368,16 @@ pub(crate) fn queue_turnloop_stream_cancel(stream_handle: i64, cause: &str) {
     mark_turnloop_stream_closed(stream_handle);
 }
 
+/// `session.request()` on a session that has closed: the stream never opens.
+pub(crate) fn refuse_client_stream(stream_handle: i64) {
+    push_h2_event(Http2PendingEvent::ClientError {
+        handle: stream_handle,
+        message: "The session has been destroyed".to_string(),
+        code: Some("ERR_HTTP2_INVALID_SESSION".to_string()),
+    });
+    mark_turnloop_stream_closed(stream_handle);
+}
+
 /// The transport let go of the stream. Its `'close'` is queued here, once, so
 /// it follows the `'end'`, `'error'` or reset already queued for it, as in
 /// Node. A server stream decides then what is left to do
