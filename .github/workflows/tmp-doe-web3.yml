@@ -58,8 +58,10 @@ jobs:
           F=tests/parity/node-suite/fetch/handles/reads-of-any-receiver.ts
           I=tests/parity/node-suite/stream/async-iter/emitter-and-iterator-state.ts
           S=tests/parity/node-suite/string/integer-loops.ts
-          one off '' $F $I $S; one fetchowner fetchowner $F; one streamstate streamstate $I; one strloop strloop $S
-          one all httpbase,streamwire,readstream,fetchowner,streamstate,strloop $F $I $S
+          L=tests/parity/node-suite/stream/async-iter/destroyed-source.ts
+          W=tests/parity/node-suite/stream/write/refused-chunks-and-late-writes.ts
+          one off '' $F $I $S $L $W; one fetchowner fetchowner $F; one streamstate streamstate $I $L $W; one strloop strloop $S
+          one all httpbase,streamwire,readstream,fetchowner,streamstate,strloop $F $I $S $L $W
           [ $bad = 0 ] || echo '::error::a case does not pass, see the lines above'; exit $bad
   unit:
     runs-on: ubuntu-24.04-arm
@@ -90,7 +92,7 @@ jobs:
             cargo test --locked --profile perry-dev -p "$1" --lib --no-fail-fast -- "${@:3}" > "$1.log" 2>&1; rc=$?
             grep -E '^error|^  *-->|panicked|FAILED|^test result' "$1.log" | head -40
             n=$(grep -oE '^test result: ok\. [0-9]+' "$1.log" | grep -oE '[0-9]+$'); echo "$1 rc=$rc passed=${n:-0}"
-            [ $rc = 0 ] && [ "${n:-0}" -ge "$2" ] || { echo "::error::$1 tests"; grep -A12 -E '^error' "$1.log" | head -80; bad=1; }
+            [ $rc = 0 ] && [ "${n:-0}" -ge "$2" ] || { echo "::error::$1 tests"; grep -A12 -E '^error' "$1.log" | head -80; grep -E '^(for|while)[._a-z0-9]*:' "$1.log" | sort | uniq -c | head -60; bad=1; }
           }
           t perry-codegen 10 int_lane_loop
           t perry-runtime 20 doe:: node_stream
