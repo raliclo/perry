@@ -1175,6 +1175,7 @@ pub(crate) const API_MANIFEST_PART_4: &[ApiEntry] = &[
     method("http2", "close", true, Some("Http2SecureServer")),
     method("http2", "on", true, Some("Http2SecureServer")),
     method("http2", "address", true, Some("Http2SecureServer")),
+    method("http2", "getConnections", true, Some("Http2SecureServer")),
     // --- node:http2 settings helpers (issue #3168) ---
     method("http2", "getDefaultSettings", false, None),
     method("http2", "getPackedSettings", false, None),

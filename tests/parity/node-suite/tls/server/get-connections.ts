@@ -56,3 +56,32 @@ const quiet = (server: any) => server.on("tlsClientError", () => {});
 await check("tls", quiet(tls.createServer(material)));
 await check("http2 secure", quiet(http2.createSecureServer(material)));
 await check("http2", http2.createServer());
+
+// The same calls on servers whose type the compiler knows.
+const secure = tls.createServer(material);
+const secure2 = http2.createSecureServer(material);
+const plain2 = http2.createServer();
+await new Promise<void>((done) => {
+  console.log("tls", secure.getConnections((error, n) => { console.log("tls", error, n); done(); }) === secure);
+});
+await new Promise<void>((done) => {
+  console.log("http2 secure", secure2.getConnections((error, n) => { console.log("http2 secure", error, n); done(); }) === secure2);
+});
+await new Promise<void>((done) => {
+  console.log("http2", plain2.getConnections((error, n) => { console.log("http2", error, n); done(); }) === plain2);
+});
+for (const call of [
+  // @ts-expect-error: the callback is missing
+  () => secure.getConnections(),
+  // @ts-expect-error: the callback is missing
+  () => secure2.getConnections(),
+  // @ts-expect-error: the callback is missing
+  () => plain2.getConnections(),
+]) {
+  try {
+    call();
+    console.log("no error");
+  } catch (error: any) {
+    console.log(error.name, error.code, error.message);
+  }
+}

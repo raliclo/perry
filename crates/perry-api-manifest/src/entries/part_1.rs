@@ -762,6 +762,7 @@ pub(crate) const API_MANIFEST_PART_1: &[ApiEntry] = &[
     method("tls", "removeAllListeners", true, Some("Server")),
     method("tls", "listenerCount", true, Some("Server")),
     method("tls", "eventNames", true, Some("Server")),
+    method("tls", "getConnections", true, Some("Server")),
     method("tls", "setSecureContext", true, Some("Server")),
     method("tls", "getTicketKeys", true, Some("Server")),
     method("tls", "setTicketKeys", true, Some("Server")),
