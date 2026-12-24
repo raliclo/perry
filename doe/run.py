@@ -30,6 +30,7 @@ KINDS = {  # per load: path, warm-up, counted and timed units
 ap = argparse.ArgumentParser()
 ap.add_argument("what", choices=("count", "time")); ap.add_argument("kind", choices=KINDS); ap.add_argument("program"); ap.add_argument("out"); ap.add_argument("--facts", default="off")
 ap.add_argument("--rounds", type=int, default=10); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--node", required=True); ap.add_argument("--port", type=int, default=4700)
+ap.add_argument("--only", help="count this load alone; the warm-up of the others stays"); ap.add_argument("--times", type=int, default=1, help="so many times the counted units")
 a = ap.parse_args()
 LOADS = KINDS[a.kind]
 if a.what == "time": treatments = ["", name(BASE), ALL]
@@ -93,7 +94,7 @@ COLLECTOR = re.compile(r"perry_runtime::gc::|13perry_runtime2gc")
 def instructions(cmd, treatment, more=None):
     """Instructions of a whole process, all and those of the collector's own
     functions: every load's warm-up, and the counted units of the load `more`."""
-    units = {l: LOADS[l][1] + (LOADS[l][2] if l == more else 0) for l in LOADS}
+    units = {l: LOADS[l][1] + (LOADS[l][2] * a.times if l == more else 0) for l in LOADS}
     out = os.path.abspath(a.out) + ".callgrind"
     p = server(["valgrind", "--tool=callgrind", f"--callgrind-out-file={out}"] + cmd, treatment, 900, PERRY_GC_IDLE_RECLAIM="0")
     for l in LOADS: requests(LOADS[l][0], units[l])
@@ -109,7 +110,7 @@ def instructions(cmd, treatment, more=None):
 
 def per_unit(cmd, treatment, counted):
     base = instructions(cmd, treatment)
-    out = {l: [(x - b) / LOADS[l][2] for x, b in zip(instructions(cmd, treatment, l), base)] for l in counted}
+    out = {l: [(x - b) / LOADS[l][2] / a.times for x, b in zip(instructions(cmd, treatment, l), base)] for l in counted}
     print(treatment or "(none)", out, flush=True); return out
 
 
@@ -144,13 +145,15 @@ if a.what == "time":
         node_cpu.append(timing(node, None))
     result |= {"loads": list(LOADS), "cpu": rows, "node_cpu": node_cpu}
 else:
-    repeats = [per_unit(program, name(BASE), LOADS) for _ in range(4)]
-    spread = {l: max(x[l][0] for x in repeats) / min(x[l][0] for x in repeats) - 1 for l in LOADS}
-    result |= {"repeats": repeats, "spread": spread}
-    unsteady = [l for l in LOADS if spread[l] > 0.001]
+    counted = [l for l in LOADS if a.only in (None, l)]
+    if not counted: sys.exit(f"::error::{a.only} is not to be counted")
+    repeats = [per_unit(program, name(BASE), counted) for _ in range(4)]
+    spread = {l: max(x[l][0] for x in repeats) / min(x[l][0] for x in repeats) - 1 for l in counted}
+    result |= {"times": a.times, "repeats": repeats, "spread": spread}
+    unsteady = [l for l in counted if spread[l] > 0.001]
     for l in unsteady: print(f"::error::{a.kind}/{l}: four counts of one treatment differ by {100 * spread[l]:.2f} %, not counted further", flush=True)
     # Its warm-up stays, so that the other loads are counted as before.
-    wrong.update(dict.fromkeys(unsteady)); steady = [l for l in LOADS if l not in unsteady]
+    wrong.update(dict.fromkeys(unsteady)); steady = [l for l in counted if l not in unsteady]
     others = [t for t in treatments if t != name(BASE)]
     result |= {"loads": steady, "instructions": {t: per_unit(program, t, steady) for t in rng.sample(others, len(others))} if steady else {}}
 json.dump(result, open(a.out, "w"), indent=1)
