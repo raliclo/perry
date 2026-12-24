@@ -480,12 +480,14 @@ fn lower_expr_impl(ctx: &mut LoweringContext, expr: &ast::Expr) -> Result<Expr> 
                 .quasis
                 .iter()
                 .map(|q| {
-                    let cooked_owned: Option<String> = q
-                        .cooked
-                        .as_ref()
-                        .and_then(|c| c.as_str().map(|s| s.to_string()));
-                    let s = cooked_owned.unwrap_or_else(|| q.raw.as_ref().to_string());
-                    Expr::String(s)
+                    // No cooked value: the text holds an escape that is only
+                    // allowed under a tag (`\unicode`), and TV is undefined
+                    // (ECMA-262 12.9.6.1).
+                    let Some(cooked) = q.cooked.as_ref() else {
+                        return Expr::Undefined;
+                    };
+                    let text = cooked.as_str().unwrap_or(q.raw.as_ref());
+                    Expr::String(text.to_string())
                 })
                 .collect();
             let raw_strings: Vec<String> = tpl
@@ -503,6 +505,17 @@ fn lower_expr_impl(ctx: &mut LoweringContext, expr: &ast::Expr) -> Result<Expr> 
             call_args.push(strings_array);
             for e in &tpl.exprs {
                 call_args.push(lower_expr(ctx, e)?);
+            }
+
+            // A SuperProperty as the tag is called on the current `this`
+            // (ECMA-262 13.3.11.1, EvaluateCall with the tag's reference).
+            if let ast::Expr::SuperProp(super_prop) = expr_call::unwrap_ts_wrappers(&tagged.tag) {
+                let token = tagged.span.lo.0;
+                if let Some(call) =
+                    expr_call::super_member_call(ctx, super_prop, token, &mut call_args, None)?
+                {
+                    return Ok(call);
+                }
             }
 
             let callee = lower_expr(ctx, &tagged.tag)?;

@@ -1,0 +1,1 @@
+A template tag that is a member of `super` (`` super.tag`text` ``) runs with the current `this`; it ran with `this` undefined. A tagged template with an escape that is not allowed elsewhere (`` tag`\unicode` ``) gives the tag `undefined` for that text, with the text as written in `raw`.

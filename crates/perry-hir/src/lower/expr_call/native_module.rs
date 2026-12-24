@@ -55,7 +55,7 @@ fn is_process_active_array_helper(method: &str) -> bool {
 /// `satisfies`, angle-bracket assertions, parens) off an expression so a
 /// cast receiver like `(Readable as any).toWeb(...)` still matches the
 /// bare-identifier module/class shape the dispatch arms below expect.
-pub(super) fn unwrap_ts_wrappers(e: &ast::Expr) -> &ast::Expr {
+pub(in crate::lower) fn unwrap_ts_wrappers(e: &ast::Expr) -> &ast::Expr {
     let mut cur = e;
     loop {
         match cur {

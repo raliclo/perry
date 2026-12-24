@@ -1607,6 +1607,17 @@ fn infers_misc_collection_and_reflection_results() {
     );
     assert_eq!(
         infer_expr_type(
+            &Expr::TaggedTemplateStrings {
+                site_id: 2,
+                cooked: vec![Expr::Undefined],
+                raw: vec!["\\unicode".to_string()],
+            },
+            &env,
+        ),
+        Type::Array(Box::new(Type::Any))
+    );
+    assert_eq!(
+        infer_expr_type(
             &Expr::TemplateRaw(Box::new(Expr::Array(vec![], None))),
             &env
         ),

@@ -837,6 +837,12 @@ pub fn infer_expr_type<F: HirTypeFacts + ?Sized>(expr: &Expr, env: &F) -> Type {
         Expr::IteratorToArray(_) | Expr::ForOfToArray(_) | Expr::ForAwaitToArray(_) => {
             Type::Array(Box::new(Type::Any))
         }
+        // An escape only a tag allows has no cooked text: `undefined`.
+        Expr::TaggedTemplateStrings { cooked, .. }
+            if cooked.iter().any(|c| matches!(c, Expr::Undefined)) =>
+        {
+            Type::Array(Box::new(Type::Any))
+        }
         Expr::TaggedTemplateStrings { .. } => Type::Array(Box::new(Type::String)),
         Expr::TemplateRaw(_) => optional_type(Type::Array(Box::new(Type::String))),
         Expr::ArrayReverseValue { receiver } | Expr::ArrayCopyWithinValue { receiver, .. } => {

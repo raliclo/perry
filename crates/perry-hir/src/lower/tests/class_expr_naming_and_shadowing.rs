@@ -832,3 +832,31 @@ fn class_super_home_is_a_lexical_binding_captured_by_arrows() {
         assert!(!text.contains("SuperPropertyGet { property"), "{text}");
     }
 }
+
+/// `` super.tag`x` `` is a call with the current `this`, wherever a
+/// `super.tag(..)` is, not a call of the value `super.tag`.
+#[test]
+fn a_super_property_as_a_template_tag_is_a_super_call() {
+    let ast = perry_parser::parse_typescript(
+        "class B { tag(s: any) {} static tag(s: any) {} }\n\
+         class C extends B {\n\
+           f = super.tag`x`; g = (super['tag'] as any)`x`; h = super[k]`x`;\n\
+           m() { return [super.tag`x`, (super.tag)`x`, () => super[k]`x`]; }\n\
+           static s() { return super.tag`x`; }\n\
+         }\n\
+         const k: any = 'tag';\n\
+         const o = { __proto__: B.prototype, m() { return super.tag`x`; } };",
+        "tag.ts",
+    )
+    .unwrap();
+    let hir = super::lower_module(&ast, "tag", "tag.ts").unwrap();
+    let text = format!("{hir:?}");
+    let tags = text.matches("TaggedTemplateStrings {").count();
+    assert!(tags >= 8, "{text}");
+    let calls = ["ObjectSuperMethodCall {", "SuperMethodCall { method"]
+        .iter()
+        .map(|c| text.matches(c).count())
+        .sum::<usize>();
+    assert_eq!(calls, tags, "{text}");
+    assert!(!text.contains("SuperPropertyGet"), "{text}");
+}

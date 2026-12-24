@@ -84,7 +84,9 @@ mod module_static;
 pub(crate) use module_static::math_intrinsic;
 mod name_fold;
 mod native_module;
-pub(super) use native_module::{written_module_namespace_member, written_node_member_callee};
+pub(super) use native_module::{
+    unwrap_ts_wrappers, written_module_namespace_member, written_node_member_callee,
+};
 mod native_module_spread_tests;
 
 /// Does this call pass any argument with `...`?
@@ -183,6 +185,7 @@ mod server_response_call_tests;
 mod static_and_instance;
 mod static_receiver;
 mod stream;
+mod super_member;
 mod textencoder;
 mod url_date_instance;
 mod url_search_params;
@@ -215,6 +218,7 @@ use post_args_dispatch::{
 use prescans::run_call_prescans;
 use regex_string::try_regex_string_methods;
 use static_and_instance::try_static_method_and_instance;
+pub(super) use super_member::super_member_call;
 use textencoder::try_textencoder_decoder;
 use url_date_instance::try_url_date_weakref_instance;
 
@@ -556,109 +560,11 @@ fn lower_call_inner(
         ast::Callee::Expr(expr) => {
             // Check for super.method() call
             if let ast::Expr::SuperProp(super_prop) = native_module::unwrap_ts_wrappers(expr) {
-                if let (Some(home_id), Some(spread_args)) = (
-                    ctx.object_super_home_stack.last().copied(),
-                    spread_args.as_ref(),
-                ) {
-                    let key = match &super_prop.prop {
-                        ast::SuperProp::Ident(i) => Expr::String(i.sym.to_string()),
-                        ast::SuperProp::Computed(c) => lower_expr(ctx, &c.expr)?,
-                    };
-                    return Ok(Expr::CallSpread {
-                        byte_offset: 0,
-                        byte_end: 0,
-                        callee: Box::new(Expr::ObjectSuperPropertyGet {
-                            home: Box::new(Expr::LocalGet(home_id)),
-                            key: Box::new(key),
-                            receiver: Box::new(Expr::This),
-                        }),
-                        args: spread_args.clone(),
-                        type_args: Vec::new(),
-                        callee_text: None,
-                    });
-                }
-
-                match &super_prop.prop {
-                    ast::SuperProp::Ident(ident) => {
-                        if let Some(home_id) = ctx.object_super_home_stack.last().copied() {
-                            return Ok(Expr::ObjectSuperMethodCall {
-                                byte_offset: crate::lower::call_token(call),
-                                home: Box::new(Expr::LocalGet(home_id)),
-                                key: Box::new(Expr::String(ident.sym.to_string())),
-                                receiver: Box::new(Expr::This),
-                                args,
-                            });
-                        }
-                        if let Some(spread_args) = spread_args.clone() {
-                            return Ok(Expr::SuperMethodCallSpread {
-                                method: ident.sym.to_string(),
-                                args: spread_args,
-                            });
-                        }
-                        return Ok(Expr::SuperMethodCall {
-                            method: ident.sym.to_string(),
-                            args,
-                        });
-                    }
-                    ast::SuperProp::Computed(computed) => {
-                        if let Some(home_id) = ctx.object_super_home_stack.last().copied() {
-                            return Ok(Expr::ObjectSuperMethodCall {
-                                byte_offset: crate::lower::call_token(call),
-                                home: Box::new(Expr::LocalGet(home_id)),
-                                key: Box::new(lower_expr(ctx, computed.expr.as_ref())?),
-                                receiver: Box::new(Expr::This),
-                                args,
-                            });
-                        }
-                        // `super['getThis']()` in a CLASS method with a string-
-                        // literal key is a super METHOD CALL — route it through
-                        // SuperMethodCall (the ident-form path) so it binds the
-                        // current `this` as receiver. Without this it fell through
-                        // to a generic property-get-then-call that lost the
-                        // receiver binding (test262 super/prop-expr-cls-ref-this).
-                        let literal_method = match computed.expr.as_ref() {
-                            ast::Expr::Lit(ast::Lit::Str(s)) => {
-                                s.value.as_str().map(|s| s.to_string())
-                            }
-                            ast::Expr::Lit(ast::Lit::Num(n))
-                                if n.value.is_finite()
-                                    && n.value.fract() == 0.0
-                                    && n.value >= i64::MIN as f64
-                                    && n.value <= i64::MAX as f64 =>
-                            {
-                                Some(if n.value == 0.0 {
-                                    "0".to_string()
-                                } else {
-                                    (n.value as i64).to_string()
-                                })
-                            }
-                            _ => None,
-                        };
-                        if let Some(method) = literal_method {
-                            if let Some(spread_args) = spread_args.clone() {
-                                return Ok(Expr::SuperMethodCallSpread {
-                                    method,
-                                    args: spread_args,
-                                });
-                            }
-                            return Ok(Expr::SuperMethodCall { method, args });
-                        }
-                        // A dynamic computed key still denotes a SuperProperty
-                        // reference. Its lookup starts at the current class's
-                        // home object's prototype, while the call receiver is
-                        // the current `this`. Rewriting it to `this[key]`
-                        // re-selects an override on the derived class (and for
-                        // `super[Symbol.iterator]()` recurses forever).
-                        if let Some(home) = super::expr_misc::class_super_home(ctx) {
-                            return Ok(Expr::ObjectSuperMethodCall {
-                                byte_offset: crate::lower::call_token(call),
-                                home: Box::new(home),
-                                key: Box::new(lower_expr(ctx, computed.expr.as_ref())?),
-                                receiver: Box::new(Expr::This),
-                                args,
-                            });
-                        }
-                    }
+                let token = crate::lower::call_token(call);
+                if let Some(e) =
+                    super_member_call(ctx, super_prop, token, &mut args, spread_args.as_deref())?
+                {
+                    return Ok(e);
                 }
             }
 
