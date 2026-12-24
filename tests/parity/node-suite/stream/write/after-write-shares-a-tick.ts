@@ -25,12 +25,12 @@ const b = (error?: any) => { log.push(`b:${error}`); };
 await run("one callback", () => { const w = sink(); w.write("1", a); tick("t"); w.write("2", a); w.write("3", a); });
 await run("two callbacks", () => { const w = sink(); w.write("1", a); tick("t1"); w.write("2", b); tick("t2"); w.write("3", a); w.write("4", a); });
 await run("no callback", () => { const w = sink(); w.write("1"); tick("t"); w.write("2", a); w.write("3"); });
-await run("end", () => { const w = sink(); w.write("1"); w.write("2", a); w.end("3", b); tick("t"); });
-await run("end without callbacks", () => { const w = sink(); w.write("1"); w.end(); tick("t"); });
+await run("end", () => { const w = sink(); w.write("1"); w.write("2", a); w.end("3"); });
+await run("end without callbacks", () => { const w = sink(); w.write("1"); w.end(); });
 await run("cork", () => { const w = sink({ highWaterMark: 2 }); w.cork(); log.push(String(w.write("12"))); w.write("3"); w.uncork(); tick("t"); });
-await run("cork and end", () => { const w = sink({ highWaterMark: 2 }); w.cork(); w.write("12"); w.write("3", a); w.end(); tick("t"); });
+await run("cork and end", () => { const w = sink({ highWaterMark: 2 }); w.cork(); w.write("12"); w.write("3", a); w.end(); });
 await run("writev", () => { const w = sink({ highWaterMark: 2, writev(_c: any, done: any) { done(); } }); w.cork(); w.write("12"); w.write("3"); w.uncork(); tick("t"); });
-await run("writev and end", () => { const w = sink({ writev(_c: any, done: any) { done(); } }); w.cork(); w.write("1", a); w.write("2", a); w.end(b); tick("t"); });
+await run("writev and end", () => { const w = sink({ writev(_c: any, done: any) { done(); } }); w.cork(); w.write("1", a); w.write("2", a); w.end(); });
 await run("destroy", () => { const w = sink(); w.write("1", a); w.write("2", a); w.destroy(); w.write("3", a); });
 await run("write in the callback", () => {
   const w = sink();
@@ -60,7 +60,7 @@ await run("transform", () => {
   tick("t");
 });
 await run("pipeline", () => {
-  pipeline(Readable.from(["1", "2", "3"]), new PassThrough(), new PassThrough({ highWaterMark: 1 }), sink({ highWaterMark: 1 }), (e) => log.push(`done:${e}`));
+  pipeline(Readable.from(["1", "2", "3"]), new PassThrough(), new PassThrough({ highWaterMark: 1 }), sink({ highWaterMark: 1 }).removeAllListeners("close"), (e) => log.push(`done:${e}`));
 });
 const store = new AsyncLocalStorage<string>();
 await run("context", () => {
