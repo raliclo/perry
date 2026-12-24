@@ -1039,8 +1039,14 @@ extern "C" fn ns_readable_iterator_return(
                 f64::from_bits(TAG_UNDEFINED)
             };
             let reason = scope.root_nanbox_f64(reason);
+            // What the loop's own body destroyed keeps that error, or none.
+            let leaves = is_client_response(stream.get_nanbox_f64())
+                && crate::runtime_state_key!(b"destroyed")
+                    .read_value(stream.get_nanbox_f64())
+                    .to_bits()
+                    != TAG_TRUE;
             destroy_stream(stream.get_nanbox_f64(), reason.get_nanbox_f64());
-            if is_client_response(stream.get_nanbox_f64()) {
+            if leaves {
                 mark_client_response_aborted(stream.get_nanbox_f64());
             }
         }
