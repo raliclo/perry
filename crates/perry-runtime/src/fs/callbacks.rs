@@ -750,8 +750,19 @@ pub extern "C" fn js_fs_realpath_callback(path_value: f64, arg1: f64, arg2: f64)
     realpath_callback(path_value, arg1, arg2, "lstat")
 }
 
+/// The function that `fs.realpath` carries as `native`. The record sits here
+/// because the realm manifest finds it by the path of its body's own module.
+pub(crate) fn realpath_native_info() -> *const crate::closure::JsFunctionInfo {
+    crate::fn_info!(#[realm("node:fs.realpath.native")] export crate::fs::callbacks::fs_realpath_native, 3; with_declared(3))
+}
+
+/// The function that `fs.realpathSync` carries as `native`.
+pub(crate) fn realpath_sync_native_info() -> *const crate::closure::JsFunctionInfo {
+    crate::fn_info!(#[realm("node:fs.realpathSync.native")] export crate::fs::callbacks::fs_realpath_sync_native, 2; with_declared(2))
+}
+
 /// `fs.realpath.native(path[, options], callback)`: `realpath` of the system.
-pub(crate) extern "C" fn fs_realpath_native(
+extern "C" fn fs_realpath_native(
     _closure: *const ClosureHeader,
     _this: crate::closure::JsThis,
     path_value: f64,
@@ -762,7 +773,7 @@ pub(crate) extern "C" fn fs_realpath_native(
 }
 
 /// `fs.realpathSync.native(path[, options])`.
-pub(crate) extern "C" fn fs_realpath_sync_native(
+extern "C" fn fs_realpath_sync_native(
     _closure: *const ClosureHeader,
     _this: crate::closure::JsThis,
     path_value: f64,

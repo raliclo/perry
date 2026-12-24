@@ -1734,8 +1734,13 @@ pub extern "C" fn js_process_memory_usage() -> f64 {
     f64::from_bits(JSValue::pointer(obj.finish() as *const u8).bits())
 }
 
+/// The function that `process.memoryUsage` carries as `rss`.
+pub(crate) fn memory_usage_rss_info() -> *const crate::closure::JsFunctionInfo {
+    crate::fn_info!(#[realm(process.memoryUsage.rss)] export crate::process::env_misc::process_memory_usage_rss, 0; with_name("rss"), with_declared(0))
+}
+
 /// `process.memoryUsage.rss()`.
-pub(crate) extern "C" fn process_memory_usage_rss(
+extern "C" fn process_memory_usage_rss(
     _closure: *const crate::closure::ClosureHeader,
     _this: crate::closure::JsThis,
 ) -> f64 {
