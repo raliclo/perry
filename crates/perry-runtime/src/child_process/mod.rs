@@ -101,8 +101,8 @@ pub(crate) use value_util::{
 
 // signals.rs — signal name/number mapping + kill/timeout reads.
 pub(crate) use signals::{
-    cp_read_kill_signal, cp_read_timeout, cp_signal_from_value, cp_signal_is_valid, cp_signal_name,
-    cp_validate_signal, CP_SIGTERM,
+    cp_kill_argument, cp_read_kill_signal, cp_read_timeout, cp_signal_from_value,
+    cp_signal_is_valid, cp_signal_name, cp_throw_unknown_signal, CP_SIGTERM,
 };
 
 // emitter.rs — EventEmitter listener registry, method bodies, IPC send/disconnect.
@@ -132,17 +132,17 @@ pub(crate) use options::cp_resolve_program_path;
 #[cfg(not(unix))]
 pub(crate) use options::cp_stdio_js_value;
 pub(crate) use options::{
-    cp_abort_signal_is_aborted, cp_apply_argv0, cp_apply_detached, cp_apply_live_stdio,
-    cp_apply_options, cp_build_command, cp_command_for_program, cp_read_abort_signal,
-    cp_read_stdio, cp_spawnargs_argv0, cp_stdio_from_fd, cp_stdio_stream_fd, CpStdio,
+    cp_apply_argv0, cp_apply_detached, cp_apply_live_stdio, cp_apply_options, cp_build_command,
+    cp_read_abort_signal, cp_read_stdio, cp_spawnargs_argv0, cp_stdio_from_fd, cp_stdio_stream_fd,
+    CpStdio,
 };
 
 // output.rs — output encoding, error shape, exit decoding.
 pub(crate) use output::{
     cp_abort_error, cp_box_output, cp_box_run_output, cp_decode_status, cp_errno_number,
-    cp_exec_callback_args, cp_exec_callback_output_bytes, cp_file_cmd_display, cp_io_error_code,
-    cp_make_error, cp_make_launch_error, cp_output_array, cp_read_output_mode, cp_sync_error,
-    cp_sync_settle, cp_try_box_output, CpErrField, CpExit, CpOutput, CpSyncThrow,
+    cp_exec_callback_error, cp_file_cmd_display, cp_io_error_code, cp_make_error,
+    cp_make_launch_error, cp_output_array, cp_read_output_mode, cp_sync_error, cp_sync_settle,
+    cp_try_box_output, CpErrField, CpExit, CpOutput, CpSyncThrow,
 };
 
 // exec.rs — exec / execFile / spawnSync / execSync FFI + promisify wrappers.
