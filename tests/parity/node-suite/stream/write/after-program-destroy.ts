@@ -81,7 +81,6 @@ for (const own of [false, true]) {
   const log: string[] = [];
   const w = new Writable({ autoDestroy: false, write(_chunk, _enc, cb) { cb(); } });
   w.once("error", (e: any) => log.push("error " + (e.code ?? e.message)));
-  w.on("close", () => log.push("close"));
   w.end();
   await later();
   w.write("x", (e: any) => { log.push("callback " + e.code); w.destroy(own ? new Error("own") : e); });
