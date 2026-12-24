@@ -1,7 +1,7 @@
-//! `namespace_lacks_method` turns a call that gave `undefined` into a
-//! TypeError when the module value does not list the name. So every
-//! `(module, name)` arm of the dispatch tables must read as a member, or be
-//! named in `DISPATCHED_BUT_UNLISTED` (#17631).
+//! `dispatched_object_lacks_method` turns a call that gave `undefined` into a
+//! TypeError when the object has no such member. So every name that a dispatch
+//! table answers for an instance, or for a package that Perry implements, must
+//! read as a member (#17631).
 use super::*;
 
 const TABLES: &[&str] = &[
@@ -50,34 +50,19 @@ fn dispatched() -> Vec<(&'static str, &'static str)> {
     out
 }
 
-/// Functions of the `performance` object. It shares a dispatch table with the
-/// exports object of `node:perf_hooks`, which has none of them, as in Node.
-const PERFORMANCE_ONLY: &[&str] = &[
-    "clearMarks",
-    "clearMeasures",
-    "clearResourceTimings",
-    "getEntries",
-    "getEntriesByName",
-    "getEntriesByType",
-    "mark",
-    "markResourceTiming",
-    "measure",
-    "now",
-    "setResourceTimingBufferSize",
-    "toJSON",
-];
-
-fn lacks(module: &str, name: &str) -> bool {
-    // SAFETY: the module name outlives the call; the callers hold collection.
+/// `None` for the object of a Node module: its members are read before any
+/// dispatch.
+fn lacks(tag: &str, name: &str) -> Option<bool> {
+    // SAFETY: the tag outlives the call; the callers hold collection.
     unsafe {
-        let namespace =
-            crate::object::js_create_native_module_namespace(module.as_ptr(), module.len());
-        namespace_lacks_method(namespace, name)
+        let object = crate::object::js_create_native_module_namespace(tag.as_ptr(), tag.len());
+        (!crate::object::native_module::is_module_namespace_value(object))
+            .then(|| dispatched_object_lacks_method(object, name))
     }
 }
 
 #[test]
-fn every_dispatched_name_reads_as_a_member_or_is_listed() {
+fn every_dispatched_name_of_an_instance_reads_as_a_member() {
     let _lock = crate::gc::global_side_table_test_lock();
     let _no_move = crate::gc::GcSuppressScope::new();
     crate::gc::initialize_runtime_fixture();
@@ -85,39 +70,22 @@ fn every_dispatched_name_reads_as_a_member_or_is_listed() {
     crate::object::native_module_registry::js_nm_install_all();
     let pairs = dispatched();
     assert!(pairs.len() > 500, "the tables parse: {}", pairs.len());
+    let mut asked = Vec::new();
     let mut unread = Vec::new();
-    for (module, name) in pairs {
-        // A default import is an object of its own, dispatched the same way.
-        let default = perry_dispatch::cjs_default_namespace_name(module);
-        // Node leaves these two undefined where the system has no `lchmod`.
-        let undefined_here = module == "fs"
-            && matches!(name, "lchmod" | "lchmodSync")
-            && !crate::fs::lchmod_is_callable_on_this_platform();
-        for module in std::iter::once(module).chain(default) {
-            let undefined_here = undefined_here
-                || (module == "perf_hooks.default" && PERFORMANCE_ONLY.contains(&name));
-            if lacks(module, name) != undefined_here {
-                unread.push(format!("{module}: {name}"));
-            }
+    for (tag, name) in pairs {
+        match lacks(tag, name) {
+            None => {}
+            Some(false) => asked.push(tag),
+            Some(true) => unread.push(format!("{tag}: {name}")),
         }
     }
     assert!(
         unread.is_empty(),
-        "these are undefined here and callable in Node, or the reverse: {unread:?}"
+        "these are undefined here and callable in Node: {unread:?}"
     );
-}
-
-#[test]
-fn a_name_no_table_has_is_missing_from_a_module_and_a_default_import() {
-    let _lock = crate::gc::global_side_table_test_lock();
-    let _no_move = crate::gc::GcSuppressScope::new();
-    crate::gc::initialize_runtime_fixture();
-    crate::object::js_get_global_this();
-    crate::object::native_module_registry::js_nm_install_all();
-    for module in ["fs", "path", "path.default", "process"] {
-        assert!(lacks(module, "nope"), "{module}.nope");
+    for tag in ["perf_observer", "v8.GCProfiler"] {
+        assert!(asked.contains(&tag), "{tag} is asked");
+        assert_eq!(lacks(tag, "nope"), Some(true), "{tag}.nope");
     }
-    assert!(!lacks("fs", "accessSync") && !lacks("path.default", "join"));
-    // The list is per module: `on` is `cluster`'s, not `path`'s.
-    assert!(!lacks("cluster.default", "on") && lacks("path", "on"));
+    assert_eq!(lacks("path", "nope"), None);
 }
