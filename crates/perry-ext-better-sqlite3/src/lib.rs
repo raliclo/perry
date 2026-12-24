@@ -16,6 +16,7 @@ mod bind;
 mod database;
 mod dispatch_ext;
 mod error;
+mod functions;
 mod iterate;
 mod rows;
 mod settings;
@@ -36,10 +37,10 @@ use perry_ffi::{
     read_string, register_handle, ArrayHeader, ErrorKind, Handle, JsString, JsValue, ObjectHeader,
     StringHeader, TransientRootScope, TransientRootedNanbox,
 };
-use rusqlite::{CachedStatement, Connection, Statement};
+use rusqlite::{ffi, CachedStatement, Connection, Statement};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 unsafe extern "C" {
     fn js_object_define_property(object: f64, key: f64, descriptor: f64) -> f64;
@@ -104,16 +105,55 @@ fn require_database_open(db_handle: Handle) {
     }
 }
 
+/// An open connection.
+struct Shared {
+    connection: Connection,
+    /// The connection for a call that a SQL function can make: `connection` can
+    /// be borrowed there, and panics.
+    raw: *mut ffi::sqlite3,
+    /// The JS values of its SQL functions.
+    roots: Arc<functions::Roots>,
+}
+
+// SAFETY: every call on a database runs on the thread that owns it.
+unsafe impl Send for Shared {}
+unsafe impl Sync for Shared {}
+
+impl Shared {
+    fn new(connection: Connection) -> Self {
+        // SAFETY: the pointer is not used after the connection.
+        let raw = unsafe { connection.handle() };
+        Self {
+            connection,
+            raw,
+            roots: Arc::default(),
+        }
+    }
+
+    fn in_transaction(&self) -> bool {
+        // SAFETY: the connection is open.
+        unsafe { ffi::sqlite3_get_autocommit(self.raw) == 0 }
+    }
+}
+
+impl Deref for Shared {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
 pub struct SqliteDbHandle {
     /// None once the database is closed.
-    conn: Mutex<Option<Connection>>,
+    conn: Mutex<Option<Arc<Shared>>>,
     name: String,
     memory: bool,
     readonly: bool,
     /// The function that gets each SQL string before it runs, or undefined.
     /// A GC root, visited by the scanner `open` registers.
     verbose: f64,
-    /// A call runs the logger: every other call on the database is refused.
+    /// A call runs the logger or a SQL function: every other call on the database is refused.
     busy: AtomicBool,
     /// Iterations in progress: a call that can write is refused.
     iterators: AtomicU32,
@@ -150,22 +190,37 @@ impl SqliteDbHandle {
         self.iterators.fetch_sub(1, Ordering::Relaxed);
     }
 
-    fn lock(&self) -> MutexGuard<'_, Option<Connection>> {
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Shared>>> {
         self.conn
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// Run `f` on the locked connection of `db_handle`. `f` must not run JS: a
-/// failure is returned, and the caller throws it once the lock is released.
+/// The connection of `db_handle`. No lock is held while the caller uses it.
+fn shared(db_handle: Handle) -> Result<Arc<Shared>, Failure> {
+    perry_ffi::with_handle::<SqliteDbHandle, _, _>(db_handle, |db| db.lock().clone())
+        .flatten()
+        .ok_or(Failure::Type(DATABASE_NOT_OPEN))
+}
+
+/// Run `f` on the connection of `db_handle`. Only a SQL function runs JS in
+/// `f`, and what it throws is the failure of the call.
 fn with_connection<R>(
     db_handle: Handle,
     f: impl FnOnce(&Connection) -> Result<R, Failure>,
 ) -> Result<R, Failure> {
-    perry_ffi::with_handle::<SqliteDbHandle, _, _>(db_handle, |db| db.lock().as_ref().map(f))
-        .flatten()
-        .unwrap_or(Err(Failure::Type(DATABASE_NOT_OPEN)))
+    let shared = shared(db_handle)?;
+    let result = f(&shared);
+    settle(&shared, result)
+}
+
+/// The result of a call that ran SQL, or what a SQL function threw in it.
+fn settle<R>(shared: &Shared, result: Result<R, Failure>) -> Result<R, Failure> {
+    match shared.roots.take_thrown() {
+        Some(thrown) => Err(Failure::Js(thrown)),
+        None => result,
+    }
 }
 
 fn safe_integers(db_handle: Handle) -> bool {

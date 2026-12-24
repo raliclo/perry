@@ -3,7 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, Once};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use perry_ffi::handle_lifecycle::ParkedPayloadOwner;
@@ -17,13 +17,13 @@ use crate::error::Failure;
 use crate::rows::{Mode, RowShape};
 use crate::statement::{check_database, check_idle, owned_rows, DATABASE_BUSY};
 use crate::{bits, js, js_value_typeof_tag, prepare_statement, with_connection};
-use crate::{SqliteDbHandle, NOT_A_STRING, TYPEOF_FUNCTION, TYPEOF_OBJECT};
+use crate::{Shared, SqliteDbHandle, NOT_A_STRING, TYPEOF_FUNCTION, TYPEOF_OBJECT};
 
 unsafe extern "C" {
     fn js_object_has_property(object: f64, key: f64) -> f64;
 }
 
-fn nullish(value: f64) -> bool {
+pub(crate) fn nullish(value: f64) -> bool {
     js(value).is_null() || js(value).is_undefined()
 }
 
@@ -31,7 +31,7 @@ fn undefined() -> f64 {
     bits(JsValue::UNDEFINED)
 }
 
-const NOT_OPTIONS: &str = "Expected second argument to be an options object";
+pub(crate) const NOT_OPTIONS: &str = "Expected second argument to be an options object";
 
 /// An options object, or none when the argument is null or undefined.
 pub(crate) struct Options(Option<TransientRootedNanbox>);
@@ -52,7 +52,7 @@ impl Options {
     }
 
     /// `key in options`
-    fn has(&self, key: &str) -> bool {
+    pub(crate) fn has(&self, key: &str) -> bool {
         self.0.is_some_and(|object| {
             let key = bits(JsValue::from_string_ptr(alloc_string(key).as_raw()));
             js(unsafe { js_object_has_property(object.get(), key) }).to_bool()
@@ -65,7 +65,11 @@ impl Options {
         Some(unsafe { perry_ffi::runtime_get(object.get(), key.as_bytes()) })
     }
 
-    fn flag(&self, key: &'static str, not_a_boolean: &'static str) -> Result<bool, Failure> {
+    pub(crate) fn flag(
+        &self,
+        key: &'static str,
+        not_a_boolean: &'static str,
+    ) -> Result<bool, Failure> {
         match self.get(key).map(js) {
             None => Ok(false),
             Some(value) if value.is_bool() => Ok(value.to_bool()),
@@ -168,21 +172,10 @@ pub(crate) fn open(filename: f64, options: f64) -> Result<Handle, Failure> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     crate::dispatch_ext::ensure_registered();
     if !nullish(verbose.get()) {
-        static SCAN: Once = Once::new();
-        SCAN.call_once(|| {
-            perry_ffi::index_handle_type::<SqliteDbHandle>();
-            perry_ffi::gc_register_mutable_root_scanner_named(
-                "perry-ext-better-sqlite3",
-                |visitor| {
-                    perry_ffi::iter_handles_of_mut::<SqliteDbHandle, _>(|db| {
-                        visitor.visit_nanbox_f64_slot(&mut db.verbose);
-                    })
-                },
-            );
-        });
+        scan_roots();
     }
     Ok(register_handle(SqliteDbHandle {
-        conn: Mutex::new(Some(conn)),
+        conn: Mutex::new(Some(Arc::new(Shared::new(conn)))),
         name,
         memory,
         readonly,
@@ -193,6 +186,24 @@ pub(crate) fn open(filename: f64, options: f64) -> Result<Handle, Failure> {
         unsafe_mode: false.into(),
         transactions: false.into(),
     }))
+}
+
+/// Let the collector see the JS values that databases keep.
+pub(crate) fn scan_roots() {
+    static SCAN: Once = Once::new();
+    SCAN.call_once(|| {
+        perry_ffi::index_handle_type::<SqliteDbHandle>();
+        perry_ffi::gc_register_mutable_root_scanner_named("perry-ext-better-sqlite3", |visitor| {
+            perry_ffi::iter_handles_of_mut::<SqliteDbHandle, _>(|db| {
+                visitor.visit_nanbox_f64_slot(&mut db.verbose);
+                if let Some(shared) = db.lock().as_ref() {
+                    shared.roots.visit(|slot| {
+                        visitor.visit_nanbox_f64_slot(slot);
+                    });
+                }
+            })
+        });
+    });
 }
 
 fn connect(path: &str, readonly: bool, must_exist: bool) -> Result<Connection, Failure> {
@@ -331,21 +342,28 @@ pub(crate) fn log(db_handle: Handle, sql: &str) -> Result<(), Failure> {
     if !has_logger(db_handle) {
         return Ok(());
     }
+    let sql = bits(JsValue::from_string_ptr(alloc_string(sql).as_raw()));
+    // Read after the allocation: a collection moves the function.
+    let logger = perry_ffi::with_handle::<SqliteDbHandle, _, _>(db_handle, |db| db.verbose);
+    let logger = logger.unwrap_or_else(undefined);
+    let logged = while_busy(db_handle, || unsafe {
+        call_value(logger, JsThis::UNDEFINED, &[sql])
+    });
+    logged.map(|_| ()).map_err(Failure::Js)
+}
+
+/// What the JS that `call` runs returns or throws. Every other call on the
+/// database is refused meanwhile. The value is not rooted.
+pub(crate) fn while_busy(db_handle: Handle, call: impl FnOnce() -> f64) -> Result<f64, f64> {
     let set_busy = |busy| {
         perry_ffi::with_handle::<SqliteDbHandle, _, _>(db_handle, |db| {
             db.busy.store(busy, Ordering::Relaxed);
         });
     };
-    let sql = bits(JsValue::from_string_ptr(alloc_string(sql).as_raw()));
-    // Read after the allocation: a collection moves the function.
-    let logger = perry_ffi::with_handle::<SqliteDbHandle, _, _>(db_handle, |db| db.verbose);
-    let logger = logger.unwrap_or_else(undefined);
     set_busy(true);
-    let logged = perry_ffi::catch_throw(|| unsafe {
-        call_value(logger, JsThis::UNDEFINED, &[sql]);
-    });
+    let result = perry_ffi::catch_throw(call);
     set_busy(false);
-    logged.map_err(Failure::Js)
+    result
 }
 
 /// Log a statement with its parameters in place, before it runs.
