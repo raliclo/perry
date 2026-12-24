@@ -9,12 +9,13 @@ use super::*;
 // option reads, and the callback at every position the body takes it from
 // (`extract_closure_ptr` picks it; one declaration covers every dispatch arm
 // of the name). The callback runs from a later event-loop task
-// (`defer_fs_callback`, FSREQCALLBACK: `this` undefined, a throw is the
+// (`defer_fs_callback`, FSREQCALLBACK: `this` undefined, but `readFile`'s is
+// node's `ReadFileContext`, an object declared `unknown`; a throw is the
 // host's) with `(err)` / `(err, undefined)` or `(null[, value])`; `err` is
 // the runtime-made fs Error (`runtime_error`: errno, code, syscall, path,
 // dest are own primitives).
 
-crate::realm_decl! { "node:fs.readFile", effects = { path(arg(0)); coerce(arg(1), ShallowInspect); reads(field(arg(1), encoding)); reads(field(arg(1), flag)); reads(field(arg(1), flags)); coerce(arg(2), ShallowInspect); calls(arg(1), this = prim(undefined), args = [prim(null), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(2), this = prim(undefined), args = [prim(null), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(1), this = prim(undefined), args = [runtime_error], throws = host); calls(arg(2), this = prim(undefined), args = [runtime_error], throws = host); stores(fresh); returns(prim(undefined)) } }
+crate::realm_decl! { "node:fs.readFile", effects = { path(arg(0)); coerce(arg(1), ShallowInspect); reads(field(arg(1), encoding)); reads(field(arg(1), flag)); reads(field(arg(1), flags)); coerce(arg(2), ShallowInspect); calls(arg(1), this = unknown, args = [prim(null), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(2), this = unknown, args = [prim(null), prim(str) | fresh(Buffer.prototype)], throws = host); calls(arg(1), this = unknown, args = [runtime_error], throws = host); calls(arg(2), this = unknown, args = [runtime_error], throws = host); stores(fresh); returns(prim(undefined)) } }
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_read_file_callback(path_value: f64, encoding: f64, callback: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
