@@ -869,10 +869,14 @@ pub(super) fn remove_only_listener_fast(target: f64, event: f64, listener: f64) 
     // `delete events[type]`: the last-added key's rollback when it is one
     // (`object::delete_last_key`), else the full delete. Nothing reads the
     // emitter after it.
-    // SAFETY: `_events` is the live object validated above, `slot` its key's
-    // slot on its current shape; the delete re-validates the receiver.
-    let deleted =
-        unsafe { crate::object::delete_last_key::try_delete_last_added_key_at(events_obj, slot) };
+    let deleted = match place {
+        // SAFETY: `_events` is the live object validated above, `slot` its
+        // key's slot on its current shape; the delete re-validates the receiver.
+        Place::Slot(slot) => unsafe {
+            crate::object::delete_last_key::try_delete_last_added_key_at(events_obj, slot)
+        },
+        Place::Entry(_) => None,
+    };
     if deleted.is_none() {
         let _ = crate::object::delete_dynamic_value(view.events, event);
     }
