@@ -1,5 +1,5 @@
 //! The hooks of a `Bun.build` plugin stay the plugin's hooks while an earlier
-//! hook allocates, on the main thread and in a worker.
+//! hook or a getter of its options allocates, on the main thread and in a worker.
 
 use std::process::Command;
 
@@ -25,7 +25,7 @@ async function job(name: string) {
   }
   writeFileSync(join(dir, "entry.js"), entry);
   const text = name + "-".repeat(40);
-  const seen = [0, 0];
+  const seen = [0, 0, 0];
   const hook = (index: number) => () => {
     allocate();
     if (text === name + "-".repeat(40)) seen[index]++;
@@ -36,6 +36,14 @@ async function job(name: string) {
     setup(build: any) {
       build.onLoad({ filter: /m\d+\.js$/ }, hook(0));
       build.onLoad({ filter: /m\d+\.js$/ }, hook(1));
+      const options = {
+        filter: /m\d+\.js$/,
+        get namespace() {
+          for (let i = 0; i < 10; i++) allocate();
+          return "file";
+        },
+      };
+      build.onLoad(options, hook(2));
     },
   };
   const result: any = await build({ entrypoints: [join(dir, "entry.js")], plugins: [plugin] });
@@ -74,5 +82,8 @@ fn every_hook_runs_after_an_earlier_one_allocated() {
     let run = Command::new(binary).output().unwrap();
     let stdout = String::from_utf8_lossy(&run.stdout).replace("\r\n", "\n");
     let stderr = String::from_utf8_lossy(&run.stderr);
-    assert_eq!(stdout, "main true 12,12\nworker true 12,12\n", "{stderr}");
+    assert_eq!(
+        stdout, "main true 12,12,12\nworker true 12,12,12\n",
+        "{stderr}"
+    );
 }

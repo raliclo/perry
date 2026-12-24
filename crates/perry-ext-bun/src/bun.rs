@@ -738,6 +738,8 @@ fn register_plugin_hook(
     let options = scope.root_nanbox(options);
     let callback = scope.root_nanbox(callback);
     let filter = scope.root_nanbox(f64::from_bits(field(options.get(), "filter").bits()));
+    // Reading `namespace` can run a getter, so the addresses come after it.
+    let namespace = string_value(field(options.get(), "namespace"));
     let filter = raw_heap_address(filter.get());
     let callback = raw_heap_address(callback.get());
     if filter == 0 || callback == 0 {
@@ -747,7 +749,6 @@ fn register_plugin_hook(
             perry_ffi::ErrorKind::TypeError,
         );
     }
-    let namespace = string_value(field(options.get(), "namespace"));
     let hook = PluginHook {
         filter,
         callback,
