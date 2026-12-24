@@ -247,6 +247,7 @@ pub mod async_module;
 #[path = "wasi_net/dgram.rs"]
 pub mod dgram_reactor;
 pub mod disposable;
+pub mod doe;
 pub mod dns;
 pub mod dns_resolver;
 #[cfg(not(windows))]
