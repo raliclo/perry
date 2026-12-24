@@ -11,9 +11,10 @@ use std::ffi::c_void;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Error};
+use perry_ffi::agent_post::current_agent;
 use perry_ffi::{
     alloc_closure, alloc_null_proto_object, alloc_string, closure_capture_f64, drop_handle,
     gc_register_mutable_root_scanner_named, get_handle, iter_handles_of_mut, js_array_alloc,
@@ -680,22 +681,19 @@ struct PluginHook {
     namespace: Option<String>,
 }
 
-#[derive(Default)]
 struct BuildHookSession {
+    /// The JS thread that builds, whose heap holds the hooks.
+    agent: u64,
     resolve: Vec<PluginHook>,
     load: Vec<PluginHook>,
 }
 
-static PLUGIN_GC_REGISTERED: Once = Once::new();
-
-fn ensure_build_runtime_registered() {
-    PLUGIN_GC_REGISTERED.call_once(|| {
-        gc_register_mutable_root_scanner_named("perry-ext-bun:bun-build", scan_build_hook_roots);
-    });
-}
-
 fn scan_build_hook_roots(visitor: &mut GcRootVisitor<'_>) {
+    let agent = current_agent();
     iter_handles_of_mut::<BuildHookSession, _>(|session| {
+        if session.agent != agent {
+            return;
+        }
         for hook in session.resolve.iter_mut().chain(session.load.iter_mut()) {
             visitor.visit_i64_slot(&mut hook.filter);
             visitor.visit_i64_slot(&mut hook.callback);
@@ -801,8 +799,13 @@ fn native_closure_value(info: &'static perry_ffi::JsFunctionInfo, session: Handl
 }
 
 fn configure_plugins(options: f64) -> Handle {
-    ensure_build_runtime_registered();
-    let session = register_handle(BuildHookSession::default());
+    // Each JS thread collects its own heap, so each registers the scanner.
+    gc_register_mutable_root_scanner_named("perry-ext-bun:bun-build", scan_build_hook_roots);
+    let session = register_handle(BuildHookSession {
+        agent: current_agent(),
+        resolve: Vec::new(),
+        load: Vec::new(),
+    });
     let scope = TransientRootScope::enter();
     let options = scope.root_nanbox(options);
     let plugins = scope.root_nanbox(f64::from_bits(field(options.get(), "plugins").bits()));
@@ -867,15 +870,16 @@ fn hook_matches(hook: &PluginHook, path: &str, namespace: &str) -> bool {
     unsafe { js_regexp_test(filter.get() as *const c_void, path.as_raw()) != 0 }
 }
 
-fn hooks_for(session: Handle, resolve: bool) -> Vec<PluginHook> {
-    with_handle::<BuildHookSession, _, _>(session, |hooks| {
-        if resolve {
-            hooks.resolve.clone()
-        } else {
-            hooks.load.clone()
-        }
+/// The hooks in order. Each is read when its turn comes: the collector updates
+/// the session's hooks while an earlier one runs, not a copy of them.
+fn hooks_for(session: Handle, resolve: bool) -> impl Iterator<Item = PluginHook> {
+    (0usize..).map_while(move |index| {
+        with_handle::<BuildHookSession, _, _>(session, |hooks| {
+            let hooks = if resolve { &hooks.resolve } else { &hooks.load };
+            hooks.get(index).cloned()
+        })
+        .flatten()
     })
-    .unwrap_or_default()
 }
 
 fn callback_args(fields: &[(&str, &str)]) -> f64 {
@@ -1309,7 +1313,6 @@ extern "C" fn bun_build_output_text(
 }
 
 fn build_output_value(output: BuildOutput) -> JsValue {
-    ensure_build_runtime_registered();
     let scope = TransientRootScope::enter();
     let contents = scope.root_nanbox(f64::from_bits(
         JsValue::from_string_ptr(alloc_string(&output.contents).as_raw()).bits(),
