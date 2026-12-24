@@ -75,6 +75,17 @@ fn queue_destroy_events(stream: f64, err: f64) {
     // Destroy has completed, even though error/close delivery is deferred.
     // A custom asynchronous _destroy reaches this point only via its callback.
     super::mark_stream_closed(stream.get_nanbox_f64());
+    // node's `onDestroy(err)`: `errored` is set here, before the events.
+    if err.get_nanbox_u64() != TAG_UNDEFINED
+        && err.get_nanbox_u64() != TAG_NULL
+        && super::errored_value(stream.get_nanbox_f64()).is_none()
+    {
+        set_hidden_value(
+            stream.get_nanbox_f64(),
+            Slot::DestroyError,
+            err.get_nanbox_f64(),
+        );
+    }
     let closure = js_closure_alloc(crate::fn_info!(ns_destroy_error_microtask, 0), 2);
     js_closure_set_capture_ptr(closure, 0, stream.get_nanbox_u64() as i64);
     js_closure_set_capture_f64(closure, 1, err.get_nanbox_f64());

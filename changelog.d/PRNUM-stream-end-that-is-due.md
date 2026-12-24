@@ -1,0 +1,1 @@
+fix(stream): `destroy()` without an error no longer cancels an `'end'` that is due, as in Node: `r.push(null); await null; r.destroy()` on a flowing stream gives `'end'` and `'close'`. An error still does, also one that `_destroy` hands its callback. A `pause()` in the listener of the last `'data'` does not hold `'end'` back.

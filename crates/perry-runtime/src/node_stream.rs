@@ -346,7 +346,8 @@ extern "C" fn ns_readable_end_microtask(
         hidden_end_scheduled_key(),
         f64::from_bits(TAG_FALSE),
     );
-    if pending_readable_chunk_count(stream) == 0 && !stream_destroyed(stream) {
+    // node's `endReadableNT`: `destroy()` alone does not cancel an 'end' that is due.
+    if pending_readable_chunk_count(stream) == 0 && !readable_end_cancelled(stream) {
         emit_readable_end_once(stream);
     }
     f64::from_bits(TAG_UNDEFINED)
