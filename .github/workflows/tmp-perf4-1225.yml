@@ -1,0 +1,399 @@
+# Temporary, fork-only: main against main with four branches, compared by the names of the failing tests,
+# and each branch against its own base by instructions per request.
+name: tmp-perf4-1225
+'on':
+  push:
+    branches:
+    - tmp/perf4-1225
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_PERRY_DEV_DEBUG: '0'
+  FIXES: 3069e17d4d368ccb212a3c0be6e636ba8eea307f
+jobs:
+  build:
+    name: build-${{ matrix.leg.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+        - name: base
+          sha: 539207c3ff0a7d85adb2b54b3b94a08de77f8ab0
+        - name: fixes
+          sha: 3069e17d4d368ccb212a3c0be6e636ba8eea307f
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - name: Switch to the leg, with the cases of the fixes
+      shell: bash
+      run: |
+        set -euo pipefail
+        for s in ${{ matrix.leg.sha }} "$FIXES"; do git cat-file -e "$s^{commit}" 2>/dev/null || for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done; git cat-file -e "$s^{commit}"; done
+        git checkout -q --force --detach ${{ matrix.leg.sha }}
+        git log -1 --format='%H %s' | tee "$RUNNER_TEMP/out/head.txt"
+        git checkout -q "$FIXES" -- tests/parity
+    - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+    - uses: ./.github/actions/setup-llvm23
+    - run: |
+        cargo build-perry --profile perry-dev
+        scripts/gc_call_effects/sidecars.sh target/perry-dev
+        scripts/build_instr_runtime.sh "" perry-dev
+        ls target/perry-dev/*_instr.a
+    - name: Pack
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir kit; find target/perry-dev -maxdepth 1 -type f ! -name '*.d' -printf '%f\n' > "$RUNNER_TEMP/files.txt"
+        tar -C target/perry-dev -I 'zstd -T0 -10' -cf kit/perry.tar.zst -T "$RUNNER_TEMP/files.txt"; ls -l kit
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kit-${{ matrix.leg.name }}
+        path: kit/perry.tar.zst
+        if-no-files-found: error
+        retention-days: 3
+  unit:
+    name: unit-${{ matrix.group }}-${{ matrix.leg.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [compiler, runtime]
+        leg:
+        - name: base
+          sha: 539207c3ff0a7d85adb2b54b3b94a08de77f8ab0
+        - name: fixes
+          sha: 3069e17d4d368ccb212a3c0be6e636ba8eea307f
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - name: Switch to the leg, with the cases of the fixes
+      shell: bash
+      run: |
+        set -euo pipefail
+        for s in ${{ matrix.leg.sha }} "$FIXES"; do git cat-file -e "$s^{commit}" 2>/dev/null || for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done; git cat-file -e "$s^{commit}"; done
+        git checkout -q --force --detach ${{ matrix.leg.sha }}
+        git log -1 --format='%H %s' | tee "$RUNNER_TEMP/out/head.txt"
+        git checkout -q "$FIXES" -- tests/parity
+    - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt
+    - uses: ./.github/actions/setup-llvm23
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - run: npm ci --ignore-scripts --no-audit --no-fund
+    - name: Source gates
+      if: ${{ matrix.group == 'compiler' }}
+      shell: bash
+      run: |
+        set +e; python3 -m pip install -q PyYAML==6.0.2
+        BASE_SHA=539207c3ff0a7d85adb2b54b3b94a08de77f8ab0 SKIP_COMPILE_GATES=1 timeout 1800 scripts/run_lint_gates.sh > "$RUNNER_TEMP/out/lint.log" 2>&1; echo "lint exit $?" | tee -a "$RUNNER_TEMP/out/exits.txt"; grep -a FAIL "$RUNNER_TEMP/out/lint.log" | head -30; exit 0
+    - name: Unit tests of the touched crates
+      shell: bash
+      run: |
+        set +e; bad=0; cd "$GITHUB_WORKSPACE"; O="$RUNNER_TEMP/out"
+        t() { n=$1; shift; timeout 6000 cargo test --profile perry-dev --no-fail-fast "$@" > "$O/unit-$n.log" 2>&1; echo "unit $n exit $?" | tee -a "$O/exits.txt"
+          grep -E '^test result|^error|panicked at' "$O/unit-$n.log" | head -40; grep -q '^test result' "$O/unit-$n.log" || { echo "::error::$n ran no test"; tail -40 "$O/unit-$n.log"; bad=1; }; }
+        if [ ${{ matrix.group }} = compiler ]; then
+          export RUST_TEST_THREADS=4; t perry-codegen -p perry-codegen --lib; t perry-hir -p perry-hir; t perry-wpfacts -p perry-wpfacts --lib; t perry -p perry --bins
+        else
+          export RUST_TEST_THREADS=4; t perry-stdlib -p perry-stdlib --lib; export RUST_TEST_THREADS=1; t perry-runtime -p perry-runtime --lib
+        fi
+        cat "$O"/unit-*.log | grep -aE '^test .*FAILED$|^    [A-Za-z_0-9]+(::[A-Za-z_0-9]+)+$' | sed -E 's/^test ([^ ]+) .*/\1/; s/^ +//' | sort -u > "$O/unit.fail"; cat "$O/unit.fail"
+        exit $bad
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: perf4-${{ matrix.leg.name }}-unit-${{ matrix.group }}
+        retention-days: 7
+        path: ${{ runner.temp }}/out
+  parity:
+    name: ${{ matrix.part.name }}-${{ matrix.leg.name }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        leg:
+        - name: base
+          sha: 539207c3ff0a7d85adb2b54b3b94a08de77f8ab0
+        - name: fixes
+          sha: 3069e17d4d368ccb212a3c0be6e636ba8eea307f
+        part:
+        - name: newcases
+          run: ''
+        - name: gc
+          run: ''
+        - name: lang1
+          run: language typescript
+          shard: 1/4
+        - name: lang2
+          run: language typescript
+          shard: 2/4
+        - name: lang3
+          run: language typescript
+          shard: 3/4
+        - name: lang4
+          run: language typescript
+          shard: 4/4
+        - name: programs
+          run: --suite test-files
+          shard: 1/1
+        - name: stream
+          run: node-suite/stream
+          shard: 1/1
+        - name: http
+          run: node-suite/http node-suite/fetch node-suite/events
+          shard: 1/1
+        - name: fs
+          run: node-suite/fs node-suite/string node-suite/buffer node-suite/util
+          shard: 1/1
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - name: Switch to the leg, with the cases of the fixes
+      shell: bash
+      run: |
+        set -euo pipefail
+        for s in ${{ matrix.leg.sha }} "$FIXES"; do git cat-file -e "$s^{commit}" 2>/dev/null || for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done; git cat-file -e "$s^{commit}"; done
+        git checkout -q --force --detach ${{ matrix.leg.sha }}
+        git log -1 --format='%H %s' | tee "$RUNNER_TEMP/out/head.txt"
+        git checkout -q "$FIXES" -- tests/parity
+    - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - uses: ./.github/actions/setup-llvm23
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - run: npm ci --ignore-scripts --no-audit --no-fund
+    - uses: actions/download-artifact@v4
+      with:
+        name: kit-${{ matrix.leg.name }}
+        path: ${{ runner.temp }}/kit
+    - run: mkdir -p target/perry-dev && tar -C target/perry-dev -m -I zstd -xf "$RUNNER_TEMP/kit/perry.tar.zst" && rm "$RUNNER_TEMP/kit/perry.tar.zst" && target/perry-dev/perry --version
+    - name: New cases, with the facts on, off and verified
+      if: ${{ matrix.part.name == 'newcases' }}
+      shell: bash
+      run: |
+        set +e; export PERRY_BIN="$PWD/target/perry-dev/perry"; O="$RUNNER_TEMP/out"; : > "$O/parity.log"
+        for v in PERRY_TMP_PLAIN=1 PERRY_PROGRAM_FACTS=0 PERRY_VERIFY_FACTS=1; do
+          env $v timeout 5400 python3 scripts/parity.py run $(cat "$RUNNER_TEMP/kitdir/new-cases.txt") --mode fast --report "$O/report.json" > "$O/one.log" 2>&1; echo "$v exit $?" | tee -a "$O/exits.txt"
+          sed -E "s/^(\[[0-9]+\/[0-9]+\] +[A-Z_]+ +[^ ]+)/\1@${v%=*}/; s/^REGRESSION: /regression: /" "$O/one.log" | tee -a "$O/parity.log"
+        done; exit 0
+    - name: New cases and two of main with forced collections
+      if: ${{ matrix.part.name == 'gc' }}
+      shell: bash
+      run: |
+        set +e; B="$PWD/target/perry-dev/perry"; O="$RUNNER_TEMP/out"; export PERRY_GC_INSTRUMENTS=1 PERRY_GC_MOVING_LOOP_POLLS=1; : > "$O/parity.log"; i=0
+        for c in string/integer-loops fetch/handles/reads-of-any-receiver stream/async-iter/emitter-and-iterator-state stream/async-iter/two-iterators-error fs/streams/read-stream-own-state; do
+          f="tests/parity/node-suite/$c.ts"; node --no-warnings --experimental-strip-types "$f" > n.txt 2> /dev/null
+          rm -f g.out; "$B" "$f" -o g.out > c.log 2>&1 || tail -8 c.log
+          for e in "PERRY_GC_FORCE_EVACUATE=1 PERRY_GC_VERIFY_EVACUATION=1" "PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=1" "PERRY_GC_SCHEDULE_SEED=2 PERRY_GC_SCHEDULE_RATE=0.25" "PERRY_GC_SCHEDULE_SEED=3 PERRY_GC_SCHEDULE_RATE=0.05"; do
+            env $e PERRY_GC_PROTECT_FROMSPACE=1 PERRY_GC_PROTECT_FROMSPACE_DEPTH=64 timeout 600 ./g.out > p.txt 2> g.err; r=$?; i=$((i+1)); w=FAIL; [ $r != 127 ] && cmp -s n.txt p.txt && w=PASS
+            echo "[$i/20] $w $c@$(echo "$e" | tr ' ' '+') exit $r" | tee -a "$O/parity.log"; grep -m1 'moved_objects' g.err; [ $w = PASS ] || { diff n.txt p.txt | head -10; tail -5 g.err; }
+          done; done; exit 0
+    - name: Parity
+      if: ${{ matrix.part.name != 'newcases' && matrix.part.name != 'gc' }}
+      shell: bash
+      run: |
+        set +e; export PERRY_BIN="$PWD/target/perry-dev/perry"; O="$RUNNER_TEMP/out"
+        timeout 17000 python3 scripts/parity.py run ${{ matrix.part.run }} --shard ${{ matrix.part.shard }} --mode fast --report "$O/report.json" > "$O/parity.log" 2>&1
+        echo "${{ matrix.part.name }} exit $? $(date -u +%H:%M)" | tee -a "$O/exits.txt"; tail -12 "$O/parity.log"; [ -s "$O/report.json" ] || echo "::error::the group did not run to its end"; exit 0
+    - name: Names of the failing cases
+      if: always()
+      shell: bash
+      run: |
+        set +e; O="$RUNNER_TEMP/out"; touch "$O/parity.log"
+        grep -aE '^\[[0-9]+/[0-9]+\] ' "$O/parity.log" | awk '$2 != "PASS" && $2 != "SKIPPED" {print $3}' | sort -u > "$O/parity.fail"; cat "$O/parity.fail"
+        grep -aE '^\[[0-9]+/[0-9]+\] ' "$O/parity.log" | awk '$2 == "PASS" {print $3}' | sort -u > "$O/parity.pass"; wc -l "$O/parity.fail" "$O/parity.pass"
+        [ -s "$O/parity.pass" ] || { echo "::error::no case passed"; exit 1; }
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: perf4-${{ matrix.leg.name }}-${{ matrix.part.name }}
+        retention-days: 7
+        path: |
+          ${{ runner.temp }}/out/hw-info.json
+          ${{ runner.temp }}/out/head.txt
+          ${{ runner.temp }}/out/exits.txt
+          ${{ runner.temp }}/out/report.json
+          ${{ runner.temp }}/out/parity.log
+          ${{ runner.temp }}/out/parity.fail
+          ${{ runner.temp }}/out/parity.pass
+  compare:
+    needs:
+    - unit
+    - parity
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/download-artifact@v4
+      with:
+        path: art
+        pattern: perf4-*
+    - shell: bash
+      run: |
+        bad=0
+        for p in unit-compiler unit-runtime newcases gc lang1 lang2 lang3 lang4 programs stream http fs; do
+          f=parity.fail; case $p in unit-*) f=unit.fail;; esac
+          for l in base fixes; do [ -f "art/perf4-$l-$p/$f" ] || { echo "::error::MISSING $l $p"; bad=1; mkdir -p "art/perf4-$l-$p"; : > "art/perf4-$l-$p/$f"; }; done
+          echo "== $p: fails only with the fixes"; LC_ALL=C comm -13 <(LC_ALL=C sort -u "art/perf4-base-$p/$f") <(LC_ALL=C sort -u "art/perf4-fixes-$p/$f") | tee new.txt; [ -s new.txt ] && bad=1
+          echo "== $p: fails on main only"; LC_ALL=C comm -23 <(LC_ALL=C sort -u "art/perf4-base-$p/$f") <(LC_ALL=C sort -u "art/perf4-fixes-$p/$f")
+        done
+        exit $bad
+  next-app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - name: One build of the Next app for every leg
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd "$RUNNER_TEMP/kitdir/next"; npm ci --ignore-scripts --no-audit --no-fund; npx next build --webpack
+        cp -R .next/static .next/standalone/.next/static; cp -R public .next/standalone/public
+        mkdir "$RUNNER_TEMP/app"; cp -R .next/standalone "$RUNNER_TEMP/app/next"; node "$RUNNER_TEMP/kitdir/lean-next.mjs" "$RUNNER_TEMP/app/next"
+        mkdir "$RUNNER_TEMP/app/small"; cd "$RUNNER_TEMP/app/small"; echo '{"private":true}' > package.json; npm install --ignore-scripts --no-audit --no-fund send@1.2.1
+        cp "$RUNNER_TEMP/kitdir/static.cjs" send.cjs; sed '/^  send: /d' send.cjs > pipe.cjs
+        tar -C "$RUNNER_TEMP/app" -I 'zstd -T0 -10' -cf "$GITHUB_WORKSPACE/app.tar.zst" next small
+    - uses: actions/upload-artifact@v4
+      with:
+        name: next-app
+        path: app.tar.zst
+        if-no-files-found: error
+        retention-days: 7
+  count-programs:
+    name: count-programs-${{ matrix.leg.name }}
+    needs: next-app
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        leg:
+        - { name: base, sha: 7374412f96bf37664a8b7b2454bb7a866f9b2100 }
+        - { name: fetch, sha: 11157c1741f1a50fcdf358c677be653d069afd47 }
+        - { name: iterator, sha: 5e5a423edbccacadcb31e27b5f159e6ebf93ab44 }
+        - { name: loops, sha: f1f2a2d88e0dbf370ab4d58c120c6226fcbf7952 }
+        - { name: file, sha: 8072b5032c6f47f700ccfba3a7a38ef87e232118 }
+    env:
+      PERRY_NO_AUTO_OPTIMIZE: '1'
+      PERRY_NO_CACHE: '1'
+      PERRY_KEEP_SYMBOLS: '1'
+      PERRY_PROGRAM_FACTS: '0'
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: actions/download-artifact@v4
+      with:
+        name: next-app
+        path: ${{ runner.temp }}
+    - name: Switch to the leg
+      shell: bash
+      run: |
+        set -euo pipefail
+        s=${{ matrix.leg.sha }}; for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done
+        git checkout -q --force --detach "$s"; git log -1 --format='%H %s' | tee "$RUNNER_TEMP/out/head.txt"
+    - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+    - uses: ./.github/actions/setup-llvm23
+    - name: Perry as it is released
+      run: |
+        cargo build-perry --locked --release
+        scripts/gc_call_effects/sidecars.sh target/release
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - name: The Next app and the two file servers
+      shell: bash
+      run: |
+        set -euo pipefail
+        P="$PWD/target/release/perry" O="$RUNNER_TEMP/out"; export PERRY_RUNTIME_DIR="$PWD/target/release"
+        mkdir "$RUNNER_TEMP/apps"; cd "$RUNNER_TEMP/apps"; tar -I zstd -xf "$RUNNER_TEMP/app.tar.zst"
+        cd next; PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$P" compile --no-auto-optimize server.js -o server-perry \
+          --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > "$O/next.log" 2>&1 || { tail -40 "$O/next.log"; exit 1; }
+        cd ../small; for p in send pipe; do "$P" compile $p.cjs -o $p --define 'process.env.NODE_ENV="production"' > c.log 2>&1 || { tail -30 c.log; exit 1; }; done; cd ..
+        { grep -E 'Maximum resident|Elapsed|User time' "$O/next.log"; stat -c '%s %n' next/server-perry small/send small/pipe; cp next/server-perry s; strip s; stat -c '%s %n stripped' s; rm s; } | tee "$O/compile-cost.txt"
+        tar -I 'zstd -T0 -10' -cf "$RUNNER_TEMP/apps.tar.zst" next small
+    - uses: actions/upload-artifact@v4
+      with:
+        name: count-${{ matrix.leg.name }}
+        path: ${{ runner.temp }}/apps.tar.zst
+        if-no-files-found: error
+        retention-days: 7
+    - uses: actions/upload-artifact@v4
+      with:
+        name: perf4-cost-${{ matrix.leg.name }}
+        path: ${{ runner.temp }}/out
+        retention-days: 7
+  counts:
+    name: counts-${{ matrix.leg }}
+    needs: count-programs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [fetch, iterator, loops, file]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-perf4 "$RUNNER_TEMP/kitdir" && bash .tmp-perf4/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - uses: actions/download-artifact@v4
+      with:
+        name: count-base
+        path: dl/base
+    - uses: actions/download-artifact@v4
+      with:
+        name: count-${{ matrix.leg }}
+        path: dl/${{ matrix.leg }}
+    - name: Instructions per request, both binaries on this machine
+      shell: bash
+      run: |
+        set -euo pipefail
+        for l in base ${{ matrix.leg }}; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
+        python3 .tmp-perf4/counts.py art ${{ matrix.leg }} "$RUNNER_TEMP/out/counts.json" | tee "$RUNNER_TEMP/out/counts.txt"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: perf4-counts-${{ matrix.leg }}
+        path: ${{ runner.temp }}/out
+        retention-days: 14

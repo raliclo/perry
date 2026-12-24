@@ -1,0 +1,1 @@
+module.exports = { output: "standalone", outputFileTracingRoot: __dirname, async headers(){return [{source:"/:path*",headers:[{key:"X-Test",value:"1"}]}]}, async redirects(){return [{source:"/old",destination:"/",permanent:true}]} };
