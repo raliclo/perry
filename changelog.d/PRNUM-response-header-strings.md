@@ -1,0 +1,1 @@
+A `node:http` response keeps one string per header name instead of three, finds up to 16 names without a hash table, and turns its header values into text once for the wire and `_header`. A response with seven `setHeader` calls takes about 8 % fewer instructions.
