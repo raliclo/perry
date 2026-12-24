@@ -43,8 +43,6 @@ pub(crate) fn request(closed: bool) -> Handle {
         url: "http://localhost/".to_string(),
         headers: HashMap::new(),
         body: Vec::new(),
-        response_callback: 0,
-        response_raw_wrapper: 0,
         listeners: HashMap::new(),
         timeout_ms: None,
         ended: true,

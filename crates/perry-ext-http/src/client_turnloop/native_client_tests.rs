@@ -70,20 +70,18 @@ fn request(owner: f64, mode: Mode, port: u16, secure: bool, callback: i64) -> Ou
         url: url.clone(),
         headers: HashMap::new(),
         body: Vec::new(),
-        response_callback: if mode == Mode::Upgrade { 0 } else { callback },
-        response_raw_wrapper: 0,
-        listeners: if mode == Mode::Upgrade {
-            HashMap::from([(
-                "upgrade".into(),
-                vec![crate::ClientEventListener {
-                    callback,
-                    raw_wrapper: 0,
-                    once: false,
-                }],
-            )])
-        } else {
-            HashMap::new()
-        },
+        listeners: HashMap::from([(
+            if mode == Mode::Upgrade {
+                "upgrade".into()
+            } else {
+                "response".into()
+            },
+            vec![crate::ClientEventListener {
+                callback,
+                raw_wrapper: 0,
+                once: false,
+            }],
+        )]),
         timeout_ms: None,
         ended: true,
         flushed_early: false,

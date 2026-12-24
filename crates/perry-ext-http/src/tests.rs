@@ -80,6 +80,14 @@ fn gc_mutable_scanner_rewrites_request_response_listener_roots() {
             once: true,
         }],
     );
+    request_listeners.insert(
+        "response".to_string(),
+        vec![ClientEventListener {
+            callback: response_callback,
+            raw_wrapper: response_raw_wrapper,
+            once: true,
+        }],
+    );
     let request_handle = register_handle(ClientRequestHandle {
         surface: client_request_surface::ClientRequestSurfaceState::default(),
         owner_agent: perry_ffi::agent_post::current_agent(),
@@ -88,8 +96,6 @@ fn gc_mutable_scanner_rewrites_request_response_listener_roots() {
         url: "http://localhost/".to_string(),
         headers: HashMap::new(),
         body: Vec::new(),
-        response_callback,
-        response_raw_wrapper,
         listeners: request_listeners,
         timeout_ms: None,
         ended: false,
@@ -172,10 +178,13 @@ fn gc_mutable_scanner_rewrites_request_response_listener_roots() {
     {
         let req = get_handle::<ClientRequestHandle>(request_handle)
             .expect("request handle should remain live");
-        assert_rewritten(response_callback, req.response_callback);
+        assert_rewritten(response_callback, req.listeners["response"][0].callback);
         assert_rewritten(request_socket, req.socket_handle);
         assert_rewritten(pool_agent, (req.pool_agent_bits & PTR_MASK) as i64);
-        assert_rewritten(response_raw_wrapper, req.response_raw_wrapper);
+        assert_rewritten(
+            response_raw_wrapper,
+            req.listeners["response"][0].raw_wrapper,
+        );
         assert_rewritten(request_listener, req.listeners["error"][0].callback);
         assert_rewritten(request_once_callback, req.listeners["timeout"][0].callback);
         assert_rewritten(
@@ -241,8 +250,6 @@ fn drain_streamed_body(chunks: &[&[u8]]) -> Vec<u8> {
         url: "http://localhost/".to_string(),
         headers: HashMap::new(),
         body: Vec::new(),
-        response_callback: 0,
-        response_raw_wrapper: 0,
         listeners: HashMap::new(),
         timeout_ms: None,
         ended: false,
