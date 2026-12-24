@@ -1301,7 +1301,13 @@ pub(crate) fn finalize_buffered_end(
         jsvalue_to_body_bytes(chunk)
     };
 
-    let original_headers = header_values::snapshot(response_root.get());
+    // A streamed response has its head already: its values are not read again.
+    let streamed = response_state(response_root.get()).is_some_and(|sr| sr.turnloop_streaming);
+    let original_headers = if streamed {
+        Vec::new()
+    } else {
+        header_values::snapshot(response_root.get())
+    };
     let has_explicit_length = original_headers.iter().any(|(n, _)| {
         n.eq_ignore_ascii_case("content-length") || n.eq_ignore_ascii_case("transfer-encoding")
     });
@@ -1470,6 +1476,11 @@ pub(crate) fn begin_streaming(handle: i64) -> bool {
 pub(crate) fn begin_streaming_head(handle: i64, defer_head: bool) -> bool {
     let response_scope = perry_ffi::TransientRootScope::enter();
     let response_root = response_scope.root_addr(handle);
+    if response_state(response_root.get())
+        .is_some_and(|sr| sr.turnloop_streaming && !sr.writable_ended)
+    {
+        return true;
+    }
     let heap_head = heap::is_response(response_root.get())
         && response_state(response_root.get()).is_some_and(|sr| {
             sr.turnloop.is_some() && !(sr.turnloop_streaming || sr.standalone || sr.writable_ended)
