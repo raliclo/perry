@@ -876,6 +876,8 @@ pub struct CompilationContext {
     pub(crate) macro_import_stack: Vec<PathBuf>,
     /// Native TypeScript modules to compile
     pub native_modules: BTreeMap<PathBuf, HirModule>,
+    /// Files that start with `"use native"`, for `native_files`.
+    pub(crate) native_files: super::native_files::NativeFiles,
     pub(crate) reexport_pruner: super::collect_modules::reexport_prune::ReexportPruner,
     /// Some module of the program uses worker_threads (imports it, names it in
     /// a string literal, or constructs a Worker). Gates worker entries named
@@ -1011,6 +1013,8 @@ pub struct CompilationContext {
     pub solid_client_recollect: bool,
     /// Packages to compile natively instead of routing to V8 (from perry.compilePackages)
     pub compile_packages: HashSet<String>,
+    /// The wildcards `compile_packages` was expanded from.
+    pub package_wildcard: Option<super::package_wildcard::PackageWildcard>,
     /// Node native-addon packages omitted from wildcard/automatic whole-package
     /// AOT routing. A statically imported pure JS/TS subpath may still be
     /// promoted file-by-file; reaching an actual `.node` binary remains a hard
@@ -1301,6 +1305,11 @@ pub struct CompilationContext {
     /// module is only known at runtime, so auto-optimized runtimes must retain
     /// optional builtin namespace data such as the HTTP/2 key tables.
     pub uses_get_builtin_module: bool,
+    /// The modules whose source loads `events` by a constant name, any module
+    /// by a name that is no constant, or uses a loader as a value
+    /// (`RealmTop::DynamicModule`). Every CommonJS
+    /// wrapper is one, so a reader also looks at the lowered module.
+    pub possible_events_loads: std::collections::BTreeSet<PathBuf>,
     /// A module uses the global object as a value (`globalThis[k]`, `show(
     /// globalThis)`), which reaches every global by a run-time key. Like a
     /// dynamic-code site, this is reach the source never names:
@@ -1753,6 +1762,7 @@ impl CompilationContext {
     pub fn new(project_root: PathBuf) -> Self {
         Self {
             native_modules: BTreeMap::new(),
+            native_files: Default::default(),
             has_build_time_execution: false,
             macro_import_stack: Vec::new(),
             reexport_pruner: Default::default(),
@@ -1802,6 +1812,7 @@ impl CompilationContext {
             solid_client: false,
             solid_client_recollect: false,
             compile_packages: HashSet::new(),
+            package_wildcard: None,
             auto_skipped_node_addon_packages: HashSet::new(),
             aot_discovered_modules: HashSet::new(),
             embedded_assets: Vec::new(),
@@ -1877,6 +1888,7 @@ impl CompilationContext {
             uses_child_process: false,
             uses_node_test: false,
             uses_get_builtin_module: false,
+            possible_events_loads: Default::default(),
             global_object_escapes: false,
             reached_by_run_time_key: Default::default(),
             reaches_node_module_by_value: false,

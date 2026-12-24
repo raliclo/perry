@@ -199,9 +199,9 @@ pub(crate) use buffer_access::{
 pub(crate) use buffer_views::{
     alias_buffer_view_slot, attach_buffer_view_facts, attach_buffer_view_pointer_state_for_expr,
     buffer_access_materialization_reason, buffer_view_lowered_value, downgrade_buffer_alias,
-    downgrade_buffer_aliases_in_expr, invalidate_buffer_view_pointer,
-    invalidate_native_owned_views_for_dispose, native_arena_canonical_owner_id,
-    record_native_arena_owner_assignment, update_buffer_view_for_assignment,
+    downgrade_buffer_aliases_in_expr, end_buffer_view_at_assignment,
+    invalidate_buffer_view_pointer, invalidate_native_owned_views_for_dispose,
+    native_arena_canonical_owner_id, record_native_arena_owner_assignment,
 };
 pub(crate) use channel::{
     extract_array_of_object_shape, lower_channel_reduction, try_match_channel_reduction,
@@ -210,10 +210,11 @@ pub(crate) use channel::{
 pub(crate) use collection_receiver::{select_collection_receiver, unbox_collection_receiver};
 pub(crate) use helpers::{
     array_store_needs_layout_note, array_store_needs_write_barrier, buffer_alias_metadata_suffix,
-    emit_all_pointer_array_declaration, expr_has_numeric_pointer_free_array_layout,
-    expr_produces_fresh_heap_allocation, expr_produces_non_pointer_bits_by_construction,
-    is_global_this_builtin_name, lower_expr_with_expected_type, lower_js_args_array,
-    unbox_ffi_str_arg, unbox_pointer_or_null, unbox_str_handle, unbox_to_i64,
+    emit_all_pointer_array_declaration, emit_string_addref_if_heap_string,
+    expr_has_numeric_pointer_free_array_layout, expr_produces_fresh_heap_allocation,
+    expr_produces_non_pointer_bits_by_construction, is_global_this_builtin_name,
+    lower_expr_with_expected_type, lower_js_args_array, unbox_ffi_str_arg, unbox_pointer_or_null,
+    unbox_str_handle, unbox_to_i64,
 };
 pub(crate) use i32_fast_path::clamp_calls;
 pub(crate) use i32_fast_path::exact as exact_sum;
@@ -611,9 +612,11 @@ pub(crate) struct FnCtx<'a> {
     /// This one is **taken** (`mem::take`) at the top of
     /// [`dispatch::lower_expr`], so it reaches exactly one expression — the one
     /// the statement is made of — and every operand lowered beneath it reads
-    /// `false`. Handlers that need it receive it as a parameter rather than
-    /// reading the field, because they consult it *after* lowering their
-    /// operands, by which point the field has been taken again.
+    /// `false`, but for an operand whose value would only be that discarded
+    /// value: `&&`, `||`, `??`, `?:` and `,` set it again for that operand, and
+    /// `void` sets it always. Handlers that need it receive it as a parameter
+    /// rather than reading the field, because they consult it *after* lowering
+    /// their operands, by which point the field has been taken again.
     pub discard_this_expr: bool,
     /// SNAP census frame: the two innermost expressions `lower_expr` is
     /// lowering, saved and restored by each lowering. A `process.env` /
@@ -959,6 +962,8 @@ pub(crate) struct FnCtx<'a> {
     /// receiver-free string method): it skips the sole-owner mark
     /// (`literals_vars::demote_extracted_string_binding`).
     pub non_escaping_read_of: Option<u32>,
+    /// The same for a read of an imported binding its module appends to.
+    pub non_escaping_import: Option<String>,
     /// Closure rest param index: closure `FuncId` → index of the rest
     /// parameter. Built once in `compile_module` from the collected
     /// closures. Used by the closure call site in `lower_call` to
@@ -1498,6 +1503,8 @@ pub(crate) struct FnCtx<'a> {
     pub nopoll_resumed_init: Option<usize>,
     /// R-TA-HOLD: binding -> (kind, length slot, base slot).
     pub ta_held: std::collections::HashMap<u32, (u8, crate::block::TaHold)>,
+    /// R-TA-RESOLVE-ONCE: the bindings whose element base is known.
+    pub ta_resolves: crate::expr::ta_resolve::Resolves,
     /// R-TA-HOLD: the live regions lowered so far (`ta_hold::prove_regions`).
     pub ta_hold_regions: Vec<crate::expr::ta_hold::Region>,
     /// Set while R-TA-INT-CMP lowers a compare through its generic (slow)
@@ -3583,6 +3590,7 @@ pub(crate) mod booleans;
 #[cfg(test)]
 mod const_read_binding_tests;
 pub(crate) mod exact_local;
+pub(crate) mod fixed_owner;
 pub(crate) mod heal_holder;
 pub(crate) mod held_extent;
 pub(crate) mod held_len;
@@ -3623,6 +3631,7 @@ mod ptr_numarray_access;
 pub(crate) mod ta_element_read;
 pub(crate) mod ta_hold;
 mod ta_param_f64_read;
+pub(crate) mod ta_resolve;
 mod toint32;
 #[cfg(test)]
 mod toint32_tests;
@@ -3668,7 +3677,7 @@ pub(crate) mod resume_locals;
 pub(crate) use literals_vars::{
     bind_local, bind_lowered_value_to_local, demote_extracted_string_binding,
     note_born_local_write, operand_keeps_string, receiver_free_string_method,
-    string_read_marks_held, with_non_escaping_read,
+    string_read_marks_held, with_character_read, with_non_escaping_import, with_non_escaping_read,
 };
 pub(crate) mod logical_collections;
 mod math_simple;
@@ -5374,12 +5383,9 @@ fn lower_expr_value_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<Option<Low
             })? {
                 return Ok(Some(LoweredValue::i1(bit)));
             }
-            match literals_vars::compare_operand_read(ctx, left, right) {
-                Some(id) => literals_vars::with_non_escaping_read(ctx, id, |ctx| {
-                    lower_compare_value(ctx, *op, left, right)
-                }),
-                None => lower_compare_value(ctx, *op, left, right),
-            }
+            literals_vars::with_compare_operand_read(ctx, left, right, |ctx| {
+                lower_compare_value(ctx, *op, left, right)
+            })
         }
         Expr::Unary {
             op: UnaryOp::Not,
@@ -5388,10 +5394,15 @@ fn lower_expr_value_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<Option<Low
             let Some(lowered_operand) = lower_expr_value(ctx, operand)? else {
                 return Ok(None);
             };
-            if !matches!(lowered_operand.rep, NativeRep::I1) {
-                return Ok(None);
-            }
-            let lowered = LoweredValue::i1(ctx.block().xor(I1, &lowered_operand.value, "true"));
+            // The operand is emitted: answering `None` here would evaluate it again.
+            let truthy = if matches!(lowered_operand.rep, NativeRep::I1) {
+                lowered_operand.value
+            } else {
+                let boxed =
+                    materialize_js_value(ctx, lowered_operand, MaterializationReason::RuntimeApi);
+                crate::lower_conditional::lower_truthy(ctx, &boxed, operand)
+            };
+            let lowered = LoweredValue::i1(ctx.block().xor(I1, &truthy, "true"));
             ctx.record_lowered_value(
                 "Unary",
                 None,
@@ -5497,6 +5508,8 @@ mod compare_chain_tests;
 #[cfg(test)]
 mod byte_scanning_tests;
 
+#[cfg(test)]
+mod buffer_view_assignment_tests;
 #[cfg(test)]
 mod byte_prepass_tests;
 

@@ -334,6 +334,7 @@ fn compile_target(
         exported_classes,
         class_canonical_path,
         exported_var_names,
+        exported_append_names,
         exported_func_param_counts,
         exported_func_has_rest,
         exported_func_synthetic_arguments,
@@ -429,7 +430,8 @@ fn compile_target(
         Vec::new()
     };
 
-    let ffi_functions = codegen_inputs::ffi_functions(&ctx);
+    let mut ffi_functions = codegen_inputs::ffi_functions(&ctx);
+    ffi_functions.extend(super::native_files::signatures(&ctx));
 
     // #1110 (follow-up): every loaded `perry.nativeLibrary` static
     // archive carries unresolved references to `perry_ffi_promise_new`
@@ -696,6 +698,7 @@ fn compile_target(
         exported_object_literals: &exported_object_literals,
         exported_return_shapes: &exported_return_shapes,
         exported_var_names: &exported_var_names,
+        exported_append_names: &exported_append_names,
         ffi_functions: &ffi_functions,
         gc_effects: &gc_effects,
         i18n_snapshot: &i18n_snapshot,
@@ -954,7 +957,15 @@ fn compile_target(
                               owned_hir: perry_hir::Module,
                               opts: Result<perry_codegen::CompileOptions, String>|
      -> Result<NativeObjectArtifact, String> {
-        module_job::compile_module_job(&module_job_env, path, owned_hir, opts)
+        let result = module_job::compile_module_job(&module_job_env, path, owned_hir, opts);
+        // The summary of all failures waits for the last module; a large
+        // program reaches it long after this one.
+        if let Err(error) = &result {
+            if codegen_progress_enabled && total_codegen_modules > 1 {
+                eprintln!("[perry] codegen: module {} FAILED: {error}", path.display());
+            }
+        }
+        result
     };
     let compile_results = module_job::run_all(
         &module_pool,
@@ -989,6 +1000,11 @@ fn compile_target(
         &parse_cache,
         verbose,
     )?;
+
+    for path in super::native_files::write_objects(&ctx, target.as_deref(), &object_output_dir)? {
+        obj_cleanup_paths.push(path.clone());
+        obj_paths.push(path);
+    }
 
     if let Some(ui) = web_ui {
         *ui = ctx.needs_ui;

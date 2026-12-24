@@ -62,6 +62,9 @@ pub enum SpecParamRep {
     /// call site still validates that expectation with a descriptor guard;
     /// this marker only carries the profitable shape through tuple selection.
     NumberArray,
+    /// An `i64`: an integer of this interval, or the one value that stands
+    /// for `undefined` (`codegen::int_arg`). The facts prove it, never a site.
+    IntOrUndefined { lo: i64, hi: i64 },
     /// Raw `TypedArrayHeader*` of a proven non-view typed array.
     TaPtr {
         /// `perry_hir::TYPED_ARRAY_KIND_*` element kind.
@@ -80,6 +83,7 @@ impl SpecParamRep {
             Self::I32 => "i32".to_string(),
             Self::F64 => "f64".to_string(),
             Self::NumberArray => "narr".to_string(),
+            Self::IntOrUndefined { .. } => "iu".to_string(),
             Self::TaPtr { kind, const_len } => match const_len {
                 Some(len) => format!("ta{kind}x{len}"),
                 None => format!("ta{kind}"),
@@ -339,6 +343,30 @@ pub(crate) fn string_accumulator_locals(hir: &Module) -> StringAppendLocals {
         accumulators,
         self_appended: scan.self_appends,
     }
+}
+
+/// The public names of the exported bindings a self-append writes. Codegen gives
+/// each a second getter (`symbol_names::unmarked_getter`), and the driver tells
+/// an importer that it has one (`crate::imported_append_key`).
+pub fn exported_append_targets(hir: &Module) -> HashSet<String> {
+    let targets = scan_whole_module(hir).self_appends;
+    let names: HashSet<&str> = hir
+        .init
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::Let { id, name, .. } if targets.contains(id) => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    hir.exports
+        .iter()
+        .filter_map(|export| match export {
+            perry_hir::Export::Named { local, exported } if names.contains(local.as_str()) => {
+                Some(exported.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Module-wide string append targets: the bindings a self-append
