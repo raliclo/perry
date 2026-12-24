@@ -261,6 +261,19 @@ fn what_a_program_puts_on_the_tables_of_inspect_runs() {
             "(inspect as any).colors.mine = { get 0() { external(s); return 1; }, 1: 2 };".to_string(),
         ),
         (
+            "a prototype given to the table",
+            format!("Object.setPrototypeOf((inspect as any).styles, {{ mine: {run} }});"),
+        ),
+        (
+            "__proto__ of the table",
+            format!("(inspect as any).styles.__proto__ = {{ mine: {run} }};"),
+        ),
+        (
+            "a prototype with a getter",
+            "Object.setPrototypeOf((inspect as any).colors, { get mine() { external(s); return [1, 2]; } });"
+                .to_string(),
+        ),
+        (
             "a code with a hook",
             "(inspect as any).colors.red[0] = { [inspect.custom]() { external(s); return \"1\"; } };"
                 .to_string(),

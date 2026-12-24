@@ -65,3 +65,12 @@ styles[["com", "puted"].join("")] = function (text: string) {
   return "[" + text + "]";
 };
 console.log("computed key", show("computed"), f.v, f.length);
+
+let g: any = { v: 1 };
+Object.setPrototypeOf(tables.styles, {
+  inherited: (text: string) => {
+    g = [7, 8];
+    return "{" + text + "}";
+  },
+});
+console.log("prototype of the table", show("inherited"), g.v, g.length);

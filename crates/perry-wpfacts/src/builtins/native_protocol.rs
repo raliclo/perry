@@ -1497,11 +1497,13 @@ pub fn settle_native_given(m: &mut Model) -> bool {
         let exact = exact && m.gives_exactly(t);
         if exact {
             // The runtime's own lookups on `t` (its protocols) may find, and
-            // call, what `src`'s chain holds under their keys.
+            // call, what `src`'s chain holds under their keys. The formatter
+            // looks up any key on a table of `util.inspect`.
             let protocol = crate::model::Protocol::runtime_keys();
+            let any_key = super::inspect_table(m, t);
             let r = m.reason("E6 member of a prototype given to a runtime object");
             for &a in &keys {
-                if protocol.contains(&m.atoms[a as usize].as_str()) {
+                if any_key || protocol.contains(&m.atoms[a as usize].as_str()) {
                     let n = given_read(m, src, a);
                     m.sink_node(n, r);
                 }
