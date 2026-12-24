@@ -27,6 +27,7 @@ factors! {
     STREAM_WIRE = 4, "streamwire";
     READ_STREAM = 5, "readstream";
     FETCH_OWNER = 6, "fetchowner";
+    STREAM_STATE = 7, "streamstate";
 }
 
 /// Set once the switches are read; never a factor.

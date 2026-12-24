@@ -874,7 +874,15 @@ fn layout_events_reset(target: f64) -> Option<bool> {
         let fields = (obj as *const u8).add(std::mem::size_of::<crate::object::ObjectHeader>())
             as *const u64;
         let own = *fields.add(slot as usize);
-        (own == crate::value::TAG_HOLE || own == crate::value::TAG_UNDEFINED).then_some(true)
+        if own == crate::value::TAG_HOLE || own == crate::value::TAG_UNDEFINED {
+            return Some(true);
+        }
+        // On the layout's own word the unwritten chain ends at an `_events`
+        // that is undefined, so an object here is not a prototype's map.
+        (crate::doe::on(crate::doe::STREAM_STATE)
+            && (*obj).parent_class_id == (*layout).layout_id
+            && crate::JSValue::from_bits(own).is_pointer())
+        .then_some(false)
     }
 }
 
