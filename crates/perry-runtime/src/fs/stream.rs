@@ -1679,4 +1679,4 @@ pub(crate) fn js_fs_create_write_stream_from_filehandle(
     create_write_stream_with_state(state)
 }
 
-pub(crate) use crate::closure::extract_closure_ptr;
+pub(crate) use crate::closure::{extract_callback_ptr, extract_closure_ptr};

@@ -371,7 +371,7 @@ pub(super) fn cp_exec_fire_close(
     let Ok((err, out, errout)) = cp_exec_close_args(*exec, code, signal, pid) else {
         crate::string::throw_invalid_string_length()
     };
-    let cb = crate::fs::extract_closure_ptr(cb.get_nanbox_f64());
+    let cb = crate::closure::extract_callback_ptr(cb.get_nanbox_f64());
     if !cb.is_null() {
         crate::closure::js_closure_call3(
             cb,
@@ -448,7 +448,7 @@ pub(super) extern "C" fn cp_exec_cb_thunk(
     let err = f64::from_bits(js_closure_get_capture_ptr(closure, 1) as u64);
     let out = f64::from_bits(js_closure_get_capture_ptr(closure, 2) as u64);
     let errout = f64::from_bits(js_closure_get_capture_ptr(closure, 3) as u64);
-    let cbptr = crate::fs::extract_closure_ptr(cb);
+    let cbptr = crate::closure::extract_callback_ptr(cb);
     if !cbptr.is_null() {
         crate::closure::js_closure_call3(
             cbptr,

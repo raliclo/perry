@@ -7,7 +7,7 @@ use super::*;
 // The callback forms declare what their bodies do (realm_decl): the argument
 // checks (a type error formats the received value: ShallowInspect), the
 // option reads, and the callback at every position the body takes it from
-// (`extract_closure_ptr` picks it; one declaration covers every dispatch arm
+// (`extract_callback_ptr` picks it; one declaration covers every dispatch arm
 // of the name). The callback runs from a later event-loop task
 // (`defer_fs_callback`, FSREQCALLBACK: `this` undefined, but `readFile`'s is
 // node's `ReadFileContext`, an object declared `unknown`; a throw is the
@@ -22,7 +22,7 @@ pub extern "C" fn js_fs_read_file_callback(path_value: f64, encoding: f64, callb
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
 
     let cb_ptr = callback_from_options_arg(encoding, callback);
-    let encoding_is_callback = !extract_closure_ptr(encoding).is_null();
+    let encoding_is_callback = !extract_callback_ptr(encoding).is_null();
     let encoding = if encoding_is_callback {
         f64::from_bits(TAG_UNDEFINED)
     } else {
@@ -66,7 +66,7 @@ fn is_undefined_value(value: f64) -> bool {
 }
 
 fn callback_or_arg2(arg1: f64, arg2: f64) -> *const ClosureHeader {
-    let first = extract_closure_ptr(arg1);
+    let first = extract_callback_ptr(arg1);
     if !first.is_null() {
         first
     } else {
@@ -75,7 +75,7 @@ fn callback_or_arg2(arg1: f64, arg2: f64) -> *const ClosureHeader {
 }
 
 fn callback_or_arg2_named(arg_name: &str, arg1: f64, arg2: f64) -> *const ClosureHeader {
-    let first = extract_closure_ptr(arg1);
+    let first = extract_callback_ptr(arg1);
     if !first.is_null() {
         first
     } else {
@@ -84,7 +84,7 @@ fn callback_or_arg2_named(arg_name: &str, arg1: f64, arg2: f64) -> *const Closur
 }
 
 fn callback_or_arg3(arg2: f64, arg3: f64) -> *const ClosureHeader {
-    let second = extract_closure_ptr(arg2);
+    let second = extract_callback_ptr(arg2);
     if !second.is_null() {
         second
     } else {
@@ -93,7 +93,7 @@ fn callback_or_arg3(arg2: f64, arg3: f64) -> *const ClosureHeader {
 }
 
 fn callback_or_symlink_type_arg(arg2: f64, arg3: f64) -> *const ClosureHeader {
-    let fourth = extract_closure_ptr(arg3);
+    let fourth = extract_callback_ptr(arg3);
     if !fourth.is_null() {
         return fourth;
     }
@@ -101,7 +101,7 @@ fn callback_or_symlink_type_arg(arg2: f64, arg3: f64) -> *const ClosureHeader {
         return required_callback(arg3);
     }
 
-    let third = extract_closure_ptr(arg2);
+    let third = extract_callback_ptr(arg2);
     if !third.is_null() {
         third
     } else {
@@ -110,13 +110,13 @@ fn callback_or_symlink_type_arg(arg2: f64, arg3: f64) -> *const ClosureHeader {
 }
 
 fn callback_from_options_arg(options: f64, callback: f64) -> *const ClosureHeader {
-    let cb = extract_closure_ptr(callback);
+    let cb = extract_callback_ptr(callback);
     if !cb.is_null() {
         cb
     } else if crate::value::js_is_truthy(callback) != 0 {
         required_callback(callback)
     } else {
-        let options_cb = extract_closure_ptr(options);
+        let options_cb = extract_callback_ptr(options);
         if !options_cb.is_null() {
             options_cb
         } else {
@@ -183,7 +183,7 @@ pub extern "C" fn js_fs_write_file_callback(
     arg3: f64,
 ) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg2).is_null() {
+    let options = if extract_callback_ptr(arg2).is_null() {
         arg2
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -211,7 +211,7 @@ pub extern "C" fn js_fs_append_file_callback(
     arg3: f64,
 ) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg2).is_null() {
+    let options = if extract_callback_ptr(arg2).is_null() {
         arg2
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -234,7 +234,7 @@ crate::realm_decl! { "node:fs.mkdir", effects = { path(arg(0)); reads(field(arg(
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_mkdir_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -288,7 +288,7 @@ crate::realm_decl! { "node:fs.rm", effects = { path(arg(0)); coerce(arg(1), Shal
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_rm_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -309,7 +309,7 @@ crate::realm_decl! { "node:fs.access", effects = { path(arg(0)); coerce(arg(1), 
 pub extern "C" fn js_fs_access_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     crate::fs::validate::validate_path("path", path_value);
-    let mode = if extract_closure_ptr(arg1).is_null() {
+    let mode = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -357,7 +357,7 @@ pub extern "C" fn js_fs_readdir_callback(path_value: f64, arg1: f64, arg2: f64) 
     // made it read garbage out of the closure object and halt the program
     // before the callback ever fired. Disambiguate the same way the stat/lstat
     // callbacks do: a closure in `arg1` means there are no options.
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -395,7 +395,7 @@ crate::realm_decl! { "node:fs.stat", effects = { path(arg(0)); reads(field(arg(1
 pub extern "C" fn js_fs_stat_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -420,7 +420,7 @@ crate::realm_decl! { "node:fs.lstat", effects = { path(arg(0)); reads(field(arg(
 pub extern "C" fn js_fs_lstat_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -445,7 +445,7 @@ crate::realm_decl! { "node:fs.statfs", effects = { path(arg(0)); reads(field(arg
 pub extern "C" fn js_fs_statfs_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -469,7 +469,7 @@ pub extern "C" fn js_fs_statfs_callback(path_value: f64, arg1: f64, arg2: f64) -
 pub extern "C" fn js_fs_opendir_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -493,7 +493,7 @@ pub extern "C" fn js_fs_opendir_callback(path_value: f64, arg1: f64, arg2: f64) 
 pub extern "C" fn js_fs_glob_callback(pattern_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -520,7 +520,7 @@ pub extern "C" fn js_fs_fstat_callback(fd_value: f64, arg1: f64, arg2: f64) -> f
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
     crate::fs::validate::validate_fd(fd_value);
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -626,13 +626,13 @@ crate::realm_decl! { "node:fs.truncate", effects = { path(arg(0)); coerce(arg(1)
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_truncate_callback(path_value: f64, len_value: f64, callback: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let len = if extract_closure_ptr(len_value).is_null() {
+    let len = if extract_callback_ptr(len_value).is_null() {
         len_value
     } else {
         0.0
     };
-    let cb = if !extract_closure_ptr(len_value).is_null() {
-        extract_closure_ptr(len_value)
+    let cb = if !extract_callback_ptr(len_value).is_null() {
+        extract_callback_ptr(len_value)
     } else {
         required_callback(callback)
     };
@@ -686,7 +686,7 @@ crate::realm_decl! { "node:fs.readlink", effects = { path(arg(0)); coerce(arg(1)
 pub extern "C" fn js_fs_readlink_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -711,7 +711,7 @@ crate::realm_decl! { "node:fs.realpath", effects = { path(arg(0)); coerce(arg(1)
 pub extern "C" fn js_fs_realpath_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -736,7 +736,7 @@ crate::realm_decl! { "node:fs.mkdtemp", effects = { path(arg(0)); coerce(arg(1),
 pub extern "C" fn js_fs_mkdtemp_callback(prefix_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -771,10 +771,10 @@ crate::realm_decl! { "node:fs.open", effects = { path(arg(0)); coerce(arg(1), Sh
 pub extern "C" fn js_fs_open_callback(path_value: f64, arg1: f64, arg2: f64, arg3: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
-    let cb = if !extract_closure_ptr(arg3).is_null() {
-        extract_closure_ptr(arg3)
-    } else if !extract_closure_ptr(arg2).is_null() {
-        extract_closure_ptr(arg2)
+    let cb = if !extract_callback_ptr(arg3).is_null() {
+        extract_callback_ptr(arg3)
+    } else if !extract_callback_ptr(arg2).is_null() {
+        extract_callback_ptr(arg2)
     } else if !is_undefined_value(arg2) {
         required_callback(arg3)
     } else if !is_undefined_value(arg1) {
@@ -782,14 +782,14 @@ pub extern "C" fn js_fs_open_callback(path_value: f64, arg1: f64, arg2: f64, arg
     } else {
         required_callback(arg1)
     };
-    let flags = if !extract_closure_ptr(arg1).is_null() {
+    let flags = if !extract_callback_ptr(arg1).is_null() {
         f64::from_bits(TAG_UNDEFINED)
     } else {
         arg1
     };
     // `open(path, flags, mode, callback)`: the mode precedes a callback in
     // the fourth slot.
-    let mode = if extract_closure_ptr(arg3).is_null() {
+    let mode = if extract_callback_ptr(arg3).is_null() {
         f64::from_bits(TAG_UNDEFINED)
     } else {
         arg2
@@ -854,7 +854,7 @@ pub extern "C" fn js_fs_close_callback(fd_value: f64, callback: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_cp_callback(from_value: f64, to_value: f64, arg2: f64, arg3: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg2).is_null() {
+    let options = if extract_callback_ptr(arg2).is_null() {
         arg2
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -875,7 +875,7 @@ crate::realm_decl! { "node:fs.rmdir", effects = { path(arg(0)); coerce(arg(1), S
 #[unsafe(no_mangle)]
 pub extern "C" fn js_fs_rmdir_callback(path_value: f64, arg1: f64, arg2: f64) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let options = if extract_closure_ptr(arg1).is_null() {
+    let options = if extract_callback_ptr(arg1).is_null() {
         arg1
     } else {
         f64::from_bits(TAG_UNDEFINED)
@@ -1365,7 +1365,7 @@ pub extern "C" fn js_fs_copy_file_callback(
     arg3: f64,
 ) -> f64 {
     const TAG_UNDEFINED: u64 = 0x7FFC_0000_0000_0001;
-    let flags = if extract_closure_ptr(arg2).is_null() {
+    let flags = if extract_callback_ptr(arg2).is_null() {
         arg2
     } else {
         f64::from_bits(TAG_UNDEFINED)

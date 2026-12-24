@@ -157,3 +157,20 @@ pub(crate) fn extract_closure_ptr(v: f64) -> *const ClosureHeader {
         raw as *const ClosureHeader
     }
 }
+
+/// The pointer of a function an API takes as its callback: a closure, or a
+/// Proxy of a function. A Proxy's pointer names no closure. Store it as a root,
+/// and call it with `js_closure_call*`, which run the Proxy's `apply` trap.
+/// Null for a value that is not callable. Does not allocate.
+pub fn extract_callback_ptr(value: f64) -> *const ClosureHeader {
+    let closure = extract_closure_ptr(value);
+    if !closure.is_null() {
+        return closure;
+    }
+    match crate::proxy_hooks::proxy_address(value) {
+        Some(proxy) if crate::proxy_hooks::proxy_wraps_callable(value) => {
+            proxy as *const ClosureHeader
+        }
+        _ => std::ptr::null(),
+    }
+}

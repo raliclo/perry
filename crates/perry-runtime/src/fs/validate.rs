@@ -293,7 +293,7 @@ pub(crate) fn fd_open_callback_error(value: f64, syscall: &'static str) -> Optio
 /// points; `fs.opendir` is the notable `"callback"` exception, so callers pass
 /// the exact name they need.
 pub(crate) fn validate_required_callback(arg_name: &str, value: f64) -> *const ClosureHeader {
-    let ptr = super::stream::extract_closure_ptr(value);
+    let ptr = super::stream::extract_callback_ptr(value);
     if ptr.is_null() {
         throw_received_type_error(
             &format!(
@@ -470,12 +470,12 @@ pub(crate) fn validate_fs_mode(value: f64) {
     }
 }
 
-/// Validate that `value` is a function (closure). On failure throws
+/// Validate that `value` is a function (a closure or a Proxy of one). On failure throws
 /// `TypeError [ERR_INVALID_ARG_TYPE]`. Mirrors Node's `validateFunction`
 /// helper — used to catch `fs.exists(path)` / `fs.copyFile(src, dest, 0, 0)`
 /// where the trailing callback is missing or the wrong type.
 pub(crate) fn validate_function(arg_name: &str, value: f64) {
-    if super::stream::extract_closure_ptr(value).is_null() {
+    if super::stream::extract_callback_ptr(value).is_null() {
         throw_received_type_error(
             &format!(
                 "The \"{}\" argument must be of type function. Received ",

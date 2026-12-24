@@ -305,7 +305,7 @@ fn callback_sink_value(callback: *const ClosureHeader) -> f64 {
 }
 
 fn callback_from_sink(sink: f64) -> *const ClosureHeader {
-    super::extract_closure_ptr(sink)
+    super::extract_callback_ptr(sink)
 }
 
 /// The parked operation. Runs on a later event-loop turn; never on the turn

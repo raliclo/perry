@@ -60,7 +60,7 @@ fn value_is_array(value: f64) -> bool {
 }
 
 pub(super) fn is_callable_value(value: f64) -> bool {
-    !crate::fs::extract_closure_ptr(value).is_null()
+    !crate::closure::extract_callback_ptr(value).is_null()
 }
 
 fn describe_received_async_hooks(value: f64) -> String {

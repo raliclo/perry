@@ -1469,7 +1469,7 @@ pub(crate) extern "C" fn dir_read_impl(
         Ok(()) => dir_read_next_result(id),
         Err(err) => Err(err),
     };
-    let cb = extract_closure_ptr(callback);
+    let cb = extract_callback_ptr(callback);
     if !cb.is_null() {
         if pending {
             dir_schedule_read_callback(id, cb, entry);
@@ -1520,7 +1520,7 @@ pub(crate) extern "C" fn dir_close_impl(
 ) -> f64 {
     const TAG_NULL: u64 = 0x7FFC_0000_0000_0002;
     let closed = dir_close_result(dir_id_of(closure));
-    let cb = extract_closure_ptr(callback);
+    let cb = extract_callback_ptr(callback);
     if !cb.is_null() {
         let err = match closed {
             Ok(()) => f64::from_bits(TAG_NULL),

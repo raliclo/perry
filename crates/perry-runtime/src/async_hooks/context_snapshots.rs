@@ -49,7 +49,7 @@ pub(super) fn call_callback_with_rest(callback_value: f64, this_arg: f64, rest: 
         this_arg_handle.get_nanbox_f64(),
     );
     let rebound_handle = scope.root_nanbox_f64(f64::from_bits(rebound_bits));
-    let callback = crate::fs::extract_closure_ptr(rebound_handle.get_nanbox_f64());
+    let callback = crate::closure::extract_callback_ptr(rebound_handle.get_nanbox_f64());
     if callback.is_null() {
         throw_apply_not_function(callback_handle.get_nanbox_f64());
     }

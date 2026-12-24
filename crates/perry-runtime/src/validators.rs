@@ -249,7 +249,7 @@ pub fn validate_boolean(value: f64, name: &str) {
 
 /// node `validateFunction(value, name)`.
 pub fn validate_function(value: f64, name: &str) {
-    if !is_closure_value(value) {
+    if crate::closure::extract_callback_ptr(value).is_null() {
         throw_invalid_arg_type(name, "of type function", value);
     }
 }

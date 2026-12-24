@@ -176,11 +176,11 @@ pub fn random_bytes_buffer(size: f64) -> *mut crate::buffer::BufferHeader {
 /// Component's `await auth()` completed one event-loop iteration ahead of
 /// Node and reordered the React Flight rows of the streamed response).
 ///
-/// Only a genuine closure is a schedulable callback: the timer queue calls
-/// the pointer without validation, so a non-function value
+/// Only a function is a schedulable callback: the timer queue calls the
+/// pointer without validation, so a non-function value
 /// (`randomBytes(n, {})`, which Node rejects with ERR_INVALID_CALLBACK) is a
-/// no-op here rather than a miscast closure. `is_closure_ptr` rejects the
-/// handle band and any non-heap address, primitives included.
+/// no-op here rather than a miscast closure. `extract_callback_ptr` rejects
+/// the handle band and any non-heap address, primitives included.
 pub unsafe fn random_bytes_async(size: f64, callback_bits: f64) -> f64 {
     crate::effect!(host_read, random);
     let buf = random_bytes_buffer(size);
@@ -189,11 +189,11 @@ pub unsafe fn random_bytes_async(size: f64, callback_bits: f64) -> f64 {
     } else {
         f64::from_bits(JSValue::pointer(buf as *const u8).bits())
     };
-    let cb_ptr = crate::value::js_nanbox_get_pointer(callback_bits);
-    if crate::closure::is_closure_ptr(cb_ptr as usize) {
+    let cb_ptr = crate::closure::extract_callback_ptr(callback_bits);
+    if !cb_ptr.is_null() {
         let err = f64::from_bits(JSValue::null().bits());
         let args = [err, value];
-        crate::timer::schedule_native_job_callback(cb_ptr, &args, "RANDOMBYTESREQUEST");
+        crate::timer::schedule_native_job_callback(cb_ptr as i64, &args, "RANDOMBYTESREQUEST");
     }
     f64::from_bits(JSValue::undefined().bits())
 }

@@ -1600,11 +1600,11 @@ pub extern "C" fn js_async_resource_run_in_async_scope(
         this_arg_handle.get_nanbox_f64(),
     );
     let rebound_handle = scope.root_nanbox_f64(f64::from_bits(rebound_bits));
-    if crate::fs::extract_closure_ptr(rebound_handle.get_nanbox_f64()).is_null() {
+    if crate::closure::extract_callback_ptr(rebound_handle.get_nanbox_f64()).is_null() {
         throw_apply_not_function(callback_handle.get_nanbox_f64());
     }
     let outcome = try_run_resource_scope(ids, || {
-        let callback = crate::fs::extract_closure_ptr(rebound_handle.get_nanbox_f64());
+        let callback = crate::closure::extract_callback_ptr(rebound_handle.get_nanbox_f64());
         let callback_outcome = crate::exception::catch_thrown(|| {
             args_array_handle.with_const_ptr::<ArrayHeader, _>(|arr| {
                 if arr.is_null() {

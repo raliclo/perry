@@ -719,6 +719,10 @@ pub unsafe extern "C" fn js_timer_validate_callback(value: f64, fn_name_idx: i32
     if let Some(ptr) = raw_closure_pointer(bits) {
         return ptr as i64;
     }
+    let callback = crate::closure::extract_callback_ptr(value);
+    if !callback.is_null() {
+        return callback as i64;
+    }
     // 0 = setTimeout, 1 = setInterval, 2 = setImmediate, anything
     // else falls back to the generic "callback" wording.
     let fn_name: &str = match fn_name_idx {

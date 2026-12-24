@@ -254,7 +254,7 @@ crate::realm_decl! { "node:child_process.exec", effects = { coerce(arg(0), ToPri
 #[unsafe(no_mangle)]
 pub extern "C" fn js_child_process_exec(cmd_ptr: *const StringHeader, arg1: f64, arg2: f64) -> f64 {
     cp_require_process_support();
-    use crate::fs::extract_closure_ptr;
+    use crate::closure::extract_callback_ptr;
     // Copied out first, as in `exec_sync`: the option Gets below can run a
     // getter.
     let cmd_str = unsafe { cp_read_command(cmd_ptr) };
@@ -262,11 +262,11 @@ pub extern "C" fn js_child_process_exec(cmd_ptr: *const StringHeader, arg1: f64,
     // Keep the NaN-boxed value too — the async path (#4912) GC-roots it while
     // the call is deferred to the reactor.
     let (cb, cb_val) = {
-        let c2 = extract_closure_ptr(arg2);
+        let c2 = extract_callback_ptr(arg2);
         if !c2.is_null() {
             (c2, arg2)
         } else {
-            (extract_closure_ptr(arg1), arg1)
+            (extract_callback_ptr(arg1), arg1)
         }
     };
 
@@ -345,7 +345,7 @@ fn cp_exec_buffered_stdout(
 /// be left out, as Node's `normalizeExecFileArgs` reads them: a function ends
 /// the list, and an object that is no array is the options.
 fn exec_file_arguments(args: f64, opts: f64, cb: f64) -> (f64, f64, f64) {
-    let is_function = |value| !crate::fs::extract_closure_ptr(value).is_null();
+    let is_function = |value| !crate::closure::extract_callback_ptr(value).is_null();
     let undefined = cp_undefined();
     let (args, opts, cb) = if is_function(args) {
         (undefined, undefined, args)

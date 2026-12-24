@@ -1,0 +1,1 @@
+A Proxy of a function is accepted as a callback, and the later call runs its `apply` trap: `fs`, `process.nextTick`, `queueMicrotask`, the timers, `crypto`, `dns.lookup`, one-shot `zlib`, `child_process.exec` and `execFile`, `AsyncLocalStorage`, `AsyncResource` and `process.on`. They threw `ERR_INVALID_ARG_TYPE`, or never called the callback (#17707).

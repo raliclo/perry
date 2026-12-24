@@ -110,6 +110,10 @@ fn coerce_event_name(event_bits: i64) -> Option<String> {
 /// `TypeError [ERR_INVALID_ARG_TYPE]` with the shared `"listener"` message
 /// via `js_validate_event_listener`, matching `EventEmitter.prototype`.
 fn validate_listener(listener_bits: i64) -> *const crate::closure::ClosureHeader {
+    let callback = crate::closure::extract_callback_ptr(f64::from_bits(listener_bits as u64));
+    if !callback.is_null() {
+        return callback;
+    }
     let name = "listener";
     let ptr = unsafe {
         crate::fs::validate::js_validate_event_listener(
@@ -126,15 +130,7 @@ fn validate_listener(listener_bits: i64) -> *const crate::closure::ClosureHeader
 /// Node simply finds no match for a non-callable rather than raising. A
 /// non-closure value yields a null pointer that matches no stored listener.
 pub(crate) fn listener_lookup_ptr(listener_bits: i64) -> *const crate::closure::ClosureHeader {
-    let value = f64::from_bits(listener_bits as u64);
-    let jv = crate::value::JSValue::from_bits(value.to_bits());
-    if jv.is_pointer() {
-        let ptr = jv.as_pointer::<u8>() as usize;
-        if crate::closure::is_closure_ptr(ptr) {
-            return ptr as *const crate::closure::ClosureHeader;
-        }
-    }
-    std::ptr::null()
+    crate::closure::extract_callback_ptr(f64::from_bits(listener_bits as u64))
 }
 
 extern "C" fn process_once_raw_wrapper(
