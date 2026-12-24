@@ -247,13 +247,21 @@ const load = createRequire(import.meta.url);
 load("node:http"); load( 'crypto', );
 createRequire(import.meta.url)("node:net").createServer();
 loaders[0]("zlib");
+createRequire("file:///main.js")("node:dns");
 // load("vm")
 const text = 'load("tls")';
 load(name); load("a", "b"); load("node:http");
 "#;
     assert_eq!(
         extract_create_require_specifiers(src),
-        ["node:http", "crypto", "node:net", "zlib"]
+        [
+            "node:http",
+            "crypto",
+            "node:net",
+            "zlib",
+            "file:///main.js",
+            "node:dns"
+        ]
     );
     assert!(extract_create_require_specifiers("load(\"http\")").is_empty());
 }
@@ -559,6 +567,23 @@ fn a_require_alias_the_body_declares_again_stays_in_the_body() {
     assert!(!stays("function f() { function util() {} var util; }"));
     assert!(!stays("{ let util = 1; }"));
     assert!(!stays("const o = { m() { var util; } };"));
+}
+
+/// A class that reads such an alias stays with it, also when the alias is
+/// declared in a block.
+#[test]
+fn a_class_stays_with_a_block_alias_the_body_declares_again() {
+    let class = "class C { read() { return util; } }";
+    let hoists = |block: &str| {
+        let source = format!("{{\n  {block}\n}}\n{class}\nexports.C = C;\n");
+        let wrapped = wrap_commonjs(&source, &PathBuf::from("/tmp/block-alias.js"));
+        wrapped.find(class).unwrap() < wrapped.find("const _cjs = (function()").unwrap()
+    };
+    assert!(!hoists("var util = require('util');\n  var util;"));
+    assert!(!hoists(
+        "var util = require('util');\n}\n{\n  function util() {}"
+    ));
+    assert!(hoists("var util = require('util');"));
 }
 
 #[test]
