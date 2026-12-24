@@ -68,6 +68,7 @@ fn lower_expr_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
     // one. Handlers that care receive it as an argument, because they consult
     // it after lowering their operands — by which point the field is gone.
     let value_discarded = std::mem::take(&mut ctx.discard_this_expr);
+    let value_unused = std::mem::take(&mut ctx.append_value_unused) || value_discarded;
     // R-INT-OR-MISS: a write of a local with a pair, a node over one.
     if let Some(v) = super::int_or_miss::try_lower_expr(ctx, expr)? {
         return Ok(v);
@@ -153,7 +154,9 @@ fn lower_expr_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
         | Expr::LocalSet(..)
         | Expr::Update { .. }
         | Expr::DateNow
-        | Expr::ArrayIterationPatched => super::literals_vars::lower(ctx, expr, value_discarded),
+        | Expr::ArrayIterationPatched => {
+            super::literals_vars::lower(ctx, expr, value_discarded, value_unused)
+        }
         Expr::Binary { .. } => super::binary::lower(ctx, expr),
         Expr::Unary { .. } => super::unary::lower(ctx, expr),
         Expr::Compare { left, right, .. } => {
@@ -242,7 +245,7 @@ fn lower_expr_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                 super::property_get::lower(ctx, expr)
             }
         },
-        Expr::Conditional { .. } => super::conditional::lower(ctx, expr),
+        Expr::Conditional { .. } => super::conditional::lower(ctx, expr, value_unused),
         Expr::ArrayPush { .. } | Expr::ArrayPushSpread { .. } => {
             super::array_push::lower(ctx, expr, value_discarded)
         }
@@ -329,7 +332,7 @@ fn lower_expr_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
         | Expr::RegExpDynamic { .. }
         | Expr::ObjectSpread { .. }
         | Expr::ObjectAssign { .. }
-        | Expr::SetNewFromArray(..) => super::logical_collections::lower(ctx, expr),
+        | Expr::SetNewFromArray(..) => super::logical_collections::lower(ctx, expr, value_unused),
         Expr::StaticMethodCall { .. } => super::static_method::lower(ctx, expr),
         Expr::ClassMethodHome { .. }
         | Expr::SuperMethodCall { .. }
@@ -381,7 +384,7 @@ fn lower_expr_inner(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
         | Expr::JsonIsRawJson(..)
         | Expr::JsonParseTyped { .. }
         | Expr::JsonParseReviver { .. }
-        | Expr::JsonParseWithReviver(..) => super::instance_misc1::lower(ctx, expr),
+        | Expr::JsonParseWithReviver(..) => super::instance_misc1::lower(ctx, expr, value_unused),
         Expr::DateNew(..)
         | Expr::BoxedPrimitiveNew { .. }
         | Expr::ArrayFind { .. }

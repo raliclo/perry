@@ -295,8 +295,20 @@ pub(crate) fn demote_extracted_string_binding(ctx: &mut FnCtx<'_>, id: u32, valu
 /// (`t = (x += s)`, `f(x += s)`), it is a second name for that string, so it
 /// is marked held exactly as a read of the binding would be. A statement
 /// append (the accumulator loop) hands its value to no one and marks nothing.
-fn mark_used_append_value(ctx: &mut FnCtx<'_>, value: &str, value_discarded: bool) {
-    if !value_discarded {
+///
+/// EXPERIMENT: a value that is an operand but that no one uses
+/// (`append_value_unused`) is marked by a call that asks the run-time switch.
+fn mark_used_append_value(
+    ctx: &mut FnCtx<'_>,
+    value: &str,
+    value_discarded: bool,
+    value_unused: bool,
+) {
+    if value_discarded {
+    } else if value_unused {
+        ctx.block()
+            .call_void("js_doe_unused_append_value", &[(DOUBLE, value)]);
+    } else {
         super::helpers::emit_string_addref_if_heap_string(ctx, value);
     }
 }
@@ -424,7 +436,12 @@ fn persistent_binding(ctx: &FnCtx<'_>, id: u32) -> bool {
 
 /// `value_discarded`: the expression is a statement's own expression
 /// (`FnCtx::discard_this_expr`), so its value reaches no one.
-pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> Result<String> {
+pub(crate) fn lower(
+    ctx: &mut FnCtx<'_>,
+    expr: &Expr,
+    value_discarded: bool,
+    value_unused: bool,
+) -> Result<String> {
     match expr {
         Expr::Integer(i) => Ok(double_literal(*i as f64)),
         Expr::Number(f) => Ok(double_literal(*f)),
@@ -448,6 +465,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
         // undefined. Used both as `void 0` (a common idiom for `undefined`)
         // and `void (sideEffect = 42)` for discarding an assignment value.
         Expr::Void(operand) => {
+            ctx.append_value_unused = true;
             let _ = lower_expr(ctx, operand)?;
             Ok(double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED)))
         }
@@ -776,7 +794,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                             let v = lower_string_self_append(ctx, *id, right)?;
                             emit_shadow_slot_update_for_expr(ctx, *id, &v, value);
                             super::record_native_arena_owner_assignment(ctx, *id, value.as_ref());
-                            mark_used_append_value(ctx, &v, value_discarded);
+                            mark_used_append_value(ctx, &v, value_discarded, value_unused);
                             return Ok(v);
                         }
                     }
@@ -802,7 +820,7 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
                         let v = lower_string_self_append_chain(ctx, *id, &parts[1..])?;
                         emit_shadow_slot_update_for_expr(ctx, *id, &v, value);
                         super::record_native_arena_owner_assignment(ctx, *id, value.as_ref());
-                        mark_used_append_value(ctx, &v, value_discarded);
+                        mark_used_append_value(ctx, &v, value_discarded, value_unused);
                         return Ok(v);
                     }
                 }

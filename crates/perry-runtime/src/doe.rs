@@ -24,6 +24,7 @@ factors! {
     HTTP_BASE = 2, "httpbase";
     PROPERTY = 3, "property";
     IDLE_MEMORY = 4, "idlememory";
+    APPEND = 5, "append";
 }
 
 /// Set once the switches are read; never a factor.
@@ -64,6 +65,17 @@ fn parse(text: &str) -> Result<u32, &str> {
             let factor = FACTORS.iter().find(|(text, _)| *text == name).ok_or(name)?;
             Ok(bits | factor.1)
         })
+}
+
+/// The value of a self-append (`x += s`) in an operand that no one uses:
+/// main marks it as held, so the next append copies the whole string. The
+/// factor leaves it to its one owner, as a statement append does.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn js_doe_unused_append_value(value: f64) {
+    if !on(APPEND) {
+        crate::string::js_string_addref_if_heap_string(value);
+    }
 }
 
 /// The switches for crates that do not depend on `perry-runtime`.

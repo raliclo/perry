@@ -1196,6 +1196,7 @@ pub(super) fn compile_module_entry(
             current_block: 0,
             discard_expr_value: false,
             discard_this_expr: false,
+            append_value_unused: false,
             snap_lowering: Default::default(),
             literal_chunk_fill: false,
             truthy_call_result_requested: false,

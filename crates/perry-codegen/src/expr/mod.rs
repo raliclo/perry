@@ -615,6 +615,11 @@ pub(crate) struct FnCtx<'a> {
     /// reading the field, because they consult it *after* lowering their
     /// operands, by which point the field has been taken again.
     pub discard_this_expr: bool,
+    /// EXPERIMENT: the next expression's value is used by no one, although it
+    /// is an operand (`c && (s += x);`, `c ? (s += x) : 0;`, `void (s += x)`,
+    /// the last part of a discarded comma). Taken like `discard_this_expr`;
+    /// only a string self-append reads it.
+    pub append_value_unused: bool,
     /// SNAP census frame: the two innermost expressions `lower_expr` is
     /// lowering, saved and restored by each lowering. A `process.env` /
     /// `process.argv` read takes its census kind from its own parent

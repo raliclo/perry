@@ -450,6 +450,7 @@ pub(crate) fn lower_conditional(
     condition: &Expr,
     then_expr: &Expr,
     else_expr: &Expr,
+    value_unused: bool,
 ) -> Result<String> {
     if let Some(args) = array_record::finish_args(condition, then_expr, else_expr) {
         return lower_expr(
@@ -484,6 +485,7 @@ pub(crate) fn lower_conditional(
     if let Some((id, Some(proof), _)) = branch_proofs.as_ref() {
         ctx.proven_local_types.insert(*id, proof.clone());
     }
+    ctx.append_value_unused = value_unused;
     let then_val = lower_expr(ctx, then_expr)?;
     let then_int = exact_arm(ctx, &then_val);
     let then_after_label = ctx.block().label.clone();
@@ -503,6 +505,7 @@ pub(crate) fn lower_conditional(
     if let Some((id, _, Some(proof))) = branch_proofs.as_ref() {
         ctx.proven_local_types.insert(*id, proof.clone());
     }
+    ctx.append_value_unused = value_unused;
     let else_val = lower_expr(ctx, else_expr)?;
     let else_int = exact_arm(ctx, &else_val);
     let else_after_label = ctx.block().label.clone();
@@ -580,6 +583,7 @@ pub(crate) fn lower_logical(
     op: LogicalOp,
     left: &Expr,
     right: &Expr,
+    value_unused: bool,
 ) -> Result<String> {
     // ?? — nullish coalesce. Inline test: bitcast left to i64, compare
     // against TAG_NULL_I64 and TAG_UNDEFINED_I64. If either matches, the
@@ -609,6 +613,7 @@ pub(crate) fn lower_logical(
         ctx.block().cond_br(&is_nullish, &then_label, &merge_label);
 
         ctx.current_block = then_idx;
+        ctx.append_value_unused = value_unused;
         let r = lower_expr(ctx, right)?;
         let r_block_label = ctx.block().label.clone();
         if !ctx.block().is_terminated() {
@@ -652,6 +657,7 @@ pub(crate) fn lower_logical(
         let (value, truthy) = lower_expr_with_truthy(ctx, right)?;
         (value, Some(truthy))
     } else {
+        ctx.append_value_unused = value_unused;
         (lower_expr(ctx, right)?, None)
     };
     let r_block_label = ctx.block().label.clone();
