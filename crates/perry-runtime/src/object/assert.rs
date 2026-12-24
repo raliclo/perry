@@ -1453,6 +1453,41 @@ pub extern "C" fn js_assert_assert_ctor(options: f64) -> f64 {
     instance
 }
 
+/// `super(options)` in a class extending `Assert`: node's constructor gives the
+/// receiver these own properties. Its other methods are inherited, and the
+/// strict ones may be the subclass's.
+pub(crate) fn js_assert_assert_init_receiver(receiver: f64, options: f64) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let receiver = scope.root_nanbox_f64(receiver);
+    let strict = assert_option_bool(options, "strict").unwrap_or(true);
+    let define = |key: &str, value: f64| {
+        let value = scope.root_nanbox_f64(value);
+        let key_ptr = crate::string::js_string_from_bytes(key.as_ptr(), key.len() as u32);
+        super::define_builtin_data_property(
+            crate::value::js_nanbox_get_pointer(receiver.get_nanbox_f64()) as *mut ObjectHeader,
+            key_ptr,
+            value.get_nanbox_f64(),
+            key.to_string(),
+            super::PropertyAttrs::new(true, true, true),
+        );
+    };
+    define(
+        "AssertionError",
+        super::native_module::assert_assertion_error_export(0),
+    );
+    if strict {
+        for (key, method) in [
+            ("equal", "strictEqual"),
+            ("deepEqual", "deepStrictEqual"),
+            ("notEqual", "notStrictEqual"),
+            ("notDeepEqual", "notDeepStrictEqual"),
+        ] {
+            define(key, read_property(receiver.get_nanbox_f64(), method));
+        }
+    }
+    receiver.get_nanbox_f64()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn js_assert_if_error(value: f64) -> f64 {
     if is_null_or_undefined(value) {
