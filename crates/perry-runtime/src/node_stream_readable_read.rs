@@ -213,7 +213,7 @@ pub(super) fn read_stream_exact_size(stream: f64, size: f64) -> f64 {
     {
         // A zero-byte probe at EOF is not consumption. The request's end
         // must run before the response's subsequently queued close tick.
-        schedule_readable_end_next_tick(s.get_nanbox_f64());
+        schedule_readable_end_after_read_zero(s.get_nanbox_f64());
         return f64::from_bits(TAG_NULL);
     }
     let taking = if size <= available {

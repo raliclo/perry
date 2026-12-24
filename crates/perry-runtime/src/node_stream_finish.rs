@@ -58,17 +58,8 @@ pub(in crate::node_stream) fn schedule_writable_finish(stream: f64, callback: Op
         cb().unwrap_or_else(|| f64::from_bits(TAG_UNDEFINED))
             .to_bits() as i64,
     );
-    if has_truthy_hidden(st.get_nanbox_f64(), hidden_writable_final_invoked_key())
-        && crate::node_stream::native_hooks::hooks_of(st.get_nanbox_f64())
-            .is_some_and(|h| h.timing == crate::node_stream::native_hooks::StepTiming::DEFERRED)
-    {
-        // A deferred binding whose _final has completed queues writable
-        // finish before Promise continuations from that task. The default
-        // Transform final queues readable end first through the normal queue.
-        crate::builtins::js_queue_next_tick(closure as i64);
-    } else {
-        crate::builtins::js_queue_microtask(closure as i64);
-    }
+    // node: `process.nextTick` in `finishMaybe`.
+    crate::builtins::js_queue_next_tick(closure as i64);
 }
 
 pub(in crate::node_stream) fn schedule_writable_finish_then_transform_end(
@@ -126,8 +117,9 @@ pub(in crate::node_stream) fn take_pending_writable_finish_callback(stream: f64)
 }
 
 pub(in crate::node_stream) fn schedule_pending_writable_finish_if_ready(stream: f64) {
-    // A write that completes after `destroy()` does not finish the stream.
-    if stream_destroyed(stream) {
+    // node's `needFinish`: an errored or destroyed stream runs no `flush` and
+    // no `_final`. A pending `end()` callback gets the error from `error_buffer`.
+    if errored_value(stream).is_some() || stream_destroyed(stream) {
         return;
     }
     if has_truthy_hidden(stream, hidden_transform_end_pending_key())

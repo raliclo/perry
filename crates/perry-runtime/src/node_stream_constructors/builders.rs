@@ -21,7 +21,7 @@ pub(crate) enum StreamInit {
 /// payload family's prototype carries builtin `_transform`/`_flush` for
 /// `super._transform(...)` parity; those are the hooks themselves, not an
 /// override of them).
-fn user_hook(value: f64) -> Option<f64> {
+pub(crate) fn user_hook(value: f64) -> Option<f64> {
     if !is_callable_value(value) {
         return None;
     }

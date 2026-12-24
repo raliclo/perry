@@ -1,0 +1,1 @@
+fix(stream): `destroy()` calls the `_destroy` method of a Writable, Duplex, Transform or PassThrough subclass, and one assigned after construction. Only the `destroy` option and a Readable subclass's method worked. busboy lost the error and the `close` of a truncated file this way.

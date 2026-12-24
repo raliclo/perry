@@ -128,6 +128,8 @@ stream_slots! {
     WritableWriteCallback,
     WritableWriting,
     WritableSync,
+    /// A write failed synchronously and its `onwriteError` tick is queued.
+    WritableErrorScheduled,
     WritableBufferProcessing,
     WritableCustomSink,
     DuplexPairPeer,

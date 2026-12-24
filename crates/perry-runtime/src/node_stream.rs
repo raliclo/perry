@@ -369,23 +369,12 @@ extern "C" fn ns_readable_resume_tick(
         hidden_readable_resume_scheduled_key(),
         f64::from_bits(TAG_FALSE),
     );
-    if stream_destroyed(stream.get_nanbox_f64()) {
-        // An unread request ends, and is destroyed for it, before a `resume()`
-        // of the 'finish' listener gets here: 'resume' is still due before
-        // 'close', paused again or not, and nothing is left to read or deliver.
-        if http_incoming::is_incoming_message(stream.get_nanbox_f64())
-            && !has_truthy_hidden(stream.get_nanbox_f64(), Slot::CloseEmitted)
-        {
-            let _ = emit_stream_event(
-                stream.get_nanbox_f64(),
-                literal_string_value(b"resume"),
-                &[],
-            );
-        }
-    } else if readable_is_flowing(stream.get_nanbox_f64()) {
+    if readable_is_flowing(stream.get_nanbox_f64()) {
         // node's `resume_`: `read(0)` unless a `_read` is in flight, then
-        // 'resume', the flow, and `read(0)` again while flowing.
-        let hook = has_read_hook(stream.get_nanbox_f64());
+        // 'resume', the flow, and `read(0)` again while flowing. A destroyed
+        // stream reads no more; what it has buffered still flows.
+        let hook =
+            !stream_destroyed(stream.get_nanbox_f64()) && has_read_hook(stream.get_nanbox_f64());
         if hook && !read_in_flight(stream.get_nanbox_f64()) {
             invoke_read_once(stream.get_nanbox_f64());
         }
@@ -396,12 +385,25 @@ extern "C" fn ns_readable_resume_tick(
         );
         flush_pending_readable_chunks(stream.get_nanbox_f64());
         schedule_readable_from_drain(stream.get_nanbox_f64());
-        if !hook
-            || (readable_is_flowing(stream.get_nanbox_f64())
-                && !read_in_flight(stream.get_nanbox_f64()))
+        if !stream_destroyed(stream.get_nanbox_f64())
+            && (!hook
+                || (readable_is_flowing(stream.get_nanbox_f64())
+                    && !read_in_flight(stream.get_nanbox_f64())))
         {
             invoke_read_once(stream.get_nanbox_f64());
         }
+    } else if stream_destroyed(stream.get_nanbox_f64())
+        && http_incoming::is_incoming_message(stream.get_nanbox_f64())
+        && !has_truthy_hidden(stream.get_nanbox_f64(), Slot::CloseEmitted)
+    {
+        // An unread request ended, and was destroyed for it, before a `resume()`
+        // of the 'finish' listener got here, and was paused again: 'resume' is
+        // still due before 'close'.
+        let _ = emit_stream_event(
+            stream.get_nanbox_f64(),
+            literal_string_value(b"resume"),
+            &[],
+        );
     }
     f64::from_bits(TAG_UNDEFINED)
 }
@@ -437,7 +439,8 @@ extern "C" fn ns_finished_error_false_close(
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let stream = js_closure_get_capture_f64(closure, 0);
     let callback = js_closure_get_capture_f64(closure, 1);
-    if let Some(err) = readable_hidden_error(stream) {
+    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
+    if let Some(err) = errored_value(stream) {
         call_listener_args(stream, callback, &[err]);
     } else {
         call_listener_args(stream, callback, &[]);
@@ -458,14 +461,14 @@ extern "C" fn ns_finished_default_completion(
     let writable_done = !js_node_stream_has_writable_side(stream)
         || has_truthy_hidden(stream, hidden_finish_emitted_key());
     let closed = has_truthy_hidden(stream, Slot::Closed);
-    let error = readable_hidden_error(stream);
-    if error.is_none() && !closed && !(readable_done && writable_done) {
+    if readable_hidden_error(stream).is_none() && !closed && !(readable_done && writable_done) {
         return f64::from_bits(TAG_UNDEFINED);
     }
 
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let callback = js_closure_get_capture_f64(closure, 1);
-    if let Some(error) = error {
+    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
+    if let Some(error) = errored_value(stream) {
         call_listener_args(stream, callback, &[error]);
     } else {
         call_listener_args(stream, callback, &[]);
@@ -541,14 +544,17 @@ extern "C" fn ns_writable_finish_microtask(
             hidden_finish_emitted_key(),
             f64::from_bits(TAG_TRUE),
         );
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let rooted = scope.root_nanbox_f64(stream);
+        let callback = scope.root_nanbox_f64(callback);
         mark_writable_finished(stream);
-        if is_callable_value(callback) {
-            call_listener_args(stream, callback, &[]);
+        if is_callable_value(callback.get_nanbox_f64()) {
+            call_listener_args(rooted.get_nanbox_f64(), callback.get_nanbox_f64(), &[]);
         }
         let finish = literal_string_value(b"finish");
         emit_stream_event_via_method(rooted.get_nanbox_f64(), finish);
-        // `destroy()` has queued its own `close`.
-        if destroyed {
+        // `destroy()`, by a listener too, has queued its own `close`.
+        if stream_destroyed(rooted.get_nanbox_f64()) {
             return f64::from_bits(TAG_UNDEFINED);
         }
         let stream = rooted.get_nanbox_f64();
@@ -556,9 +562,15 @@ extern "C" fn ns_writable_finish_microtask(
             || has_truthy_hidden(stream, hidden_end_emitted_key());
         if readable_done {
             if stream_auto_destroy_enabled(stream) {
-                mark_stream_destroyed(stream);
+                // node's autoDestroy is `stream.destroy()`: a `_destroy` hook
+                // runs, and `close` waits for its callback.
+                if destroy_state::destroy_hook(stream).is_some() {
+                    destroy_stream(rooted.get_nanbox_f64(), f64::from_bits(TAG_UNDEFINED));
+                    return f64::from_bits(TAG_UNDEFINED);
+                }
+                mark_stream_destroyed(rooted.get_nanbox_f64());
             }
-            mark_stream_closed_and_emit_close(stream);
+            mark_stream_closed_and_emit_close(rooted.get_nanbox_f64());
         }
     }
     f64::from_bits(TAG_UNDEFINED)
@@ -1644,6 +1656,14 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
     }
     flush_writable_buffered(s.get_nanbox_f64());
     let stream = s.get_nanbox_f64();
+    if write_state::write_error_scheduled(stream) {
+        // node: `end()` on an errored stream does not end it, so no `flush`
+        // and no `_final` run. Its callback gets the error from a tick.
+        if let Some(callback) = callback() {
+            write_state::queue_end_error_callback(stream, callback);
+        }
+        return;
+    }
     // node's `needFinish`: a stream destroyed before it finished, as by a
     // write that failed, runs no `_final` or flush and emits no 'finish'.
     if stream_destroyed(stream)

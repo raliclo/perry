@@ -50,6 +50,11 @@ extern "C" fn ns_destroy_option_done(
     if closure.is_null() {
         return f64::from_bits(TAG_UNDEFINED);
     }
+    // node's `called`: the first outcome counts, a later call does nothing.
+    if js_closure_get_capture_f64(closure, 1).to_bits() == TAG_TRUE {
+        return f64::from_bits(TAG_UNDEFINED);
+    }
+    js_closure_set_capture_f64(closure as *mut ClosureHeader, 1, f64::from_bits(TAG_TRUE));
     let stream = js_closure_get_capture_f64(closure, 0);
     // node's `onDestroy(err)`: the error `_destroy` hands its callback is
     // the outcome; `cb()` destroys without an error, whatever `destroy(err)`
@@ -81,7 +86,21 @@ fn queue_destroy_events(stream: f64, err: f64) {
         );
         return;
     }
-    crate::builtins::js_queue_microtask(closure as i64);
+    // node: `process.nextTick(emitErrorCloseNT)`. What was pushed before
+    // `destroy()` flows on an earlier tick and arrives first.
+    crate::builtins::js_queue_next_tick(closure as i64);
+}
+
+/// The `_destroy` that `stream.destroy()` runs. node calls
+/// `this._destroy(err, cb)`: the method of a subclass, or one the program
+/// assigned at any time. A native body found there is not an override; the
+/// stream's constructor recorded the hook it needs.
+pub(super) fn destroy_hook(stream: f64) -> Option<f64> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let visible = crate::runtime_state_key!(b"_destroy").read_value(stream.get_nanbox_f64());
+    super::constructors::user_hook(visible)
+        .or_else(|| get_hidden_value(stream.get_nanbox_f64(), super::STREAM_DESTROY_KEY))
 }
 
 pub(super) fn destroy_stream(stream: f64, err: f64) {
@@ -124,37 +143,47 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
         set_hidden_value(stream, Slot::DestroyError, err);
     }
     super::write_state::queue_error_buffer(rooted[0].get_nanbox_f64());
-    let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
-    if let Some(destroy) = get_hidden_value(stream, super::STREAM_DESTROY_KEY) {
+    if let Some(destroy) = destroy_hook(rooted[0].get_nanbox_f64()) {
         if super::is_callable_value(destroy) {
-            let scope = crate::gc::RuntimeHandleScope::new();
-            let stream = scope.root_nanbox_f64(stream);
-            let err = scope.root_nanbox_f64(err);
             let destroy = scope.root_nanbox_f64(destroy);
             let cb = js_closure_alloc(
                 crate::fn_info!(ns_destroy_option_done, 1; with_declared(1)),
                 2,
             );
-            js_closure_set_capture_f64(cb, 0, stream.get_nanbox_f64());
-            js_closure_set_capture_f64(cb, 1, err.get_nanbox_f64());
+            let destroy = destroy.get_nanbox_f64();
+            let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
+            js_closure_set_capture_f64(cb, 0, stream);
+            js_closure_set_capture_f64(cb, 1, f64::from_bits(TAG_FALSE));
             let cb_value = f64::from_bits(JSValue::pointer(cb as *const u8).bits());
-            let destroy_arg = if err.get_nanbox_f64().to_bits() == TAG_UNDEFINED {
+            let destroy_arg = if err.to_bits() == TAG_UNDEFINED {
                 f64::from_bits(TAG_NULL)
             } else {
-                err.get_nanbox_f64()
+                err
             };
+            let done = scope.root_nanbox_f64(cb_value);
             let args = [destroy_arg, cb_value];
-            unsafe {
-                let _ = crate::closure::native_call_value_this(
-                    destroy.get_nanbox_f64(),
-                    crate::closure::JsThis::from_f64(stream.get_nanbox_f64()),
+            let ran = crate::exception::catch_js_throw(|| unsafe {
+                crate::closure::native_call_value_this(
+                    destroy,
+                    crate::closure::JsThis::from_f64(stream),
                     args.as_ptr(),
                     args.len(),
+                )
+            });
+            // node: what `_destroy` throws is its outcome, unless it has
+            // called back already.
+            if let Err(thrown) = ran {
+                let done = super::raw_ptr_from_value(done.get_nanbox_f64());
+                ns_destroy_option_done(
+                    done as *const ClosureHeader,
+                    crate::closure::JsThis::from_f64(f64::from_bits(TAG_UNDEFINED)),
+                    thrown,
                 );
             }
             return;
         }
     }
+    let [stream, err] = rooted.map(|value| value.get_nanbox_f64());
     queue_destroy_events(stream, err);
 }
 

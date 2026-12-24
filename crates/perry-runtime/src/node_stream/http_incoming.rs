@@ -128,7 +128,7 @@ fn drain_or_resume(this: f64) {
         }
     };
     match (own.is_some(), empty) {
-        (true, true) => schedule_readable_end_next_tick(r()),
+        (true, true) => schedule_readable_end_after_read_zero(r()),
         (true, false) => {
             resume_readable_stream(r());
         }
