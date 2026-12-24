@@ -112,39 +112,6 @@ fn net_constructor(export: &str) -> Option<&str> {
     }
 }
 
-/// The native exports that codegen's `lower_builtin_new` (and its readline arm)
-/// constructs from the class name. An export missing here is constructed
-/// through its runtime value.
-fn codegen_constructs_by_name(export: &str) -> bool {
-    matches!(
-        export,
-        "AsyncLocalStorage"
-            | "AsyncResource"
-            | "BroadcastChannel"
-            | "ChildProcess"
-            | "Console"
-            | "DatabaseSync"
-            | "Duplex"
-            | "EventEmitter"
-            | "EventEmitterAsyncResource"
-            | "MessageChannel"
-            | "MessagePort"
-            | "PassThrough"
-            | "PerformanceMark"
-            | "PerformanceObserver"
-            | "Readable"
-            | "Readline"
-            | "Resolver"
-            | "Session"
-            | "StatementSync"
-            | "StringDecoder"
-            | "Transform"
-            | "Transpiler"
-            | "Writable"
-            | "X509Certificate"
-    )
-}
-
 /// Keep the resolved module property as the constructor operand of [[Construct]].
 fn lower_module_export_new(
     ctx: &mut LoweringContext,
@@ -1814,17 +1781,12 @@ pub(super) fn lower_new(ctx: &mut LoweringContext, new_expr: &ast::NewExpr) -> R
                 ));
             }
 
-            // #17822: a named import of a native class with no construction
-            // arm of its own (`assert.AssertionError`, `vm.Script`, the zlib
-            // classes) constructs its export value, like the member form. The
-            // by-name `Expr::New` below would allocate an empty object.
+            // #17822: codegen has no arm for these classes, so the by-name
+            // `Expr::New` below would allocate an empty object. Construct the
+            // export's value, like the member form.
             if !shadowed_by_user_binding
                 && ctx.resolve_class_alias(&class_name).is_none()
-                && let Some((module, Some(export))) = ctx.lookup_native_module(&class_name)
-                && module != "net"
-                && !codegen_constructs_by_name(export)
-                && perry_dispatch::native_callable_exports::export_value_symbol(module, export)
-                    .is_some()
+                && let Some((module, export)) = ctx.constructed_through_export(&class_name)
             {
                 let (module, export) = (module.to_owned(), export.to_owned());
                 return lower_module_export_new(ctx, new_expr, &module, &export);

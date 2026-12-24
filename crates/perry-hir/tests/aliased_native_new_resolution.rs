@@ -180,3 +180,19 @@ fn named_native_class_without_a_codegen_arm_constructs_its_export() {
         "{debug}"
     );
 }
+
+#[test]
+fn an_instance_of_an_export_constructed_class_is_read_as_an_object() {
+    // A native instance tag lowers these reads to native method calls.
+    for source in [
+        "const s = new Server(); const x = s.listening;",
+        "let s; s = new Server(); const x = s.listening;",
+        "export const s = new Server(); const x = s.listening;",
+    ] {
+        let debug = lower_debug(&format!("import {{ Server }} from \"node:http\"; {source}"));
+        assert!(
+            debug.contains("property: \"listening\"") && !debug.contains("NativeMethodCall"),
+            "`{source}`:\n{debug}"
+        );
+    }
+}
