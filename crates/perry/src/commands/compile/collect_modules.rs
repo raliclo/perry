@@ -826,6 +826,13 @@ fn collect_module_one(
     {
         ctx.possible_events_loads.insert(canonical.clone());
     }
+    for module in &reach.loaded {
+        ctx.uses_dns |= is_dns(module);
+        if perry_hir::requires_stdlib(module) {
+            ctx.needs_stdlib = true;
+            ctx.native_module_imports.insert(module.clone());
+        }
+    }
     ctx.realm_reach.merge(&reach);
     let patched_before = ctx.patched_builtins.len_without_statics();
     let guarded_before = ctx
