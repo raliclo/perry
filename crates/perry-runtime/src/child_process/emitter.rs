@@ -199,12 +199,18 @@ pub(crate) extern "C" fn cp_method_set_encoding(
 }
 pub(crate) extern "C" fn cp_method_kill(
     closure: *const ClosureHeader,
-    _this: crate::closure::JsThis,
+    receiver: crate::closure::JsThis,
     signal: f64,
 ) -> f64 {
+    // `kill.call(other)` is about `other`; a call without a receiver is about
+    // the child the method was read from.
+    let this = match cp_object_ptr(receiver.as_f64()) {
+        Some(_) => receiver.as_f64(),
+        None => cp_this(receiver, closure),
+    };
     // Reading the signal's name can collect: the ChildProcess is rooted first.
     let scope = crate::gc::RuntimeHandleScope::new();
-    let this = scope.root_nanbox_f64(cp_this(_this, closure));
+    let this = scope.root_nanbox_f64(this);
     let signal = cp_kill_argument(signal);
     // #1934: signal the live child if one is still running. `__cpHandle` is the
     // reactor registry key set by `spawn`. Returns true when the signal was
