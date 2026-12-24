@@ -120,9 +120,9 @@ pub(in crate::node_stream) fn take_pending_writable_finish_callback(stream: f64)
 }
 
 pub(in crate::node_stream) fn schedule_pending_writable_finish_if_ready(stream: f64) {
-    // node's `needFinish`: an errored stream runs no `flush` and no `_final`.
-    // A pending `end()` callback gets the error from `error_buffer`.
-    if errored_value(stream).is_some() {
+    // node's `needFinish`: an errored or destroyed stream runs no `flush` and
+    // no `_final`. A pending `end()` callback gets the error from `error_buffer`.
+    if errored_value(stream).is_some() || stream_destroyed(stream) {
         return;
     }
     if has_truthy_hidden(stream, hidden_transform_end_pending_key())
