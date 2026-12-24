@@ -24,6 +24,8 @@ factors! {
     PROPERTY = 1, "property";
     HTTP_BASE = 2, "httpbase";
     INSTANCEOF = 3, "instanceof";
+    STREAM_WIRE = 4, "streamwire";
+    READ_STREAM = 5, "readstream";
 }
 
 /// Set once the switches are read; never a factor.

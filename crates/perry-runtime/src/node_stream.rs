@@ -522,7 +522,18 @@ extern "C" fn ns_construct_callback_done(
     if err.to_bits() != TAG_UNDEFINED && err.to_bits() != TAG_NULL {
         destroy_stream(stream.get_nanbox_f64(), err);
     } else if let Some(event) = get_hidden_value(stream.get_nanbox_f64(), Slot::ConstructEvent) {
-        emit_stream_event(stream.get_nanbox_f64(), event, &[]);
+        if crate::doe::on(crate::doe::READ_STREAM) && is_callable_value(event) {
+            let ready = scope.root_nanbox_f64(event);
+            // A second completion finds no callback, as `once` leaves none.
+            set_hidden_value(
+                stream.get_nanbox_f64(),
+                Slot::ConstructEvent,
+                f64::from_bits(TAG_UNDEFINED),
+            );
+            call_listener_args(stream.get_nanbox_f64(), ready.get_nanbox_f64(), &[]);
+        } else {
+            emit_stream_event(stream.get_nanbox_f64(), event, &[]);
+        }
     }
     f64::from_bits(TAG_UNDEFINED)
 }
