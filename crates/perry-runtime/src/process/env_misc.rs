@@ -1734,6 +1734,14 @@ pub extern "C" fn js_process_memory_usage() -> f64 {
     f64::from_bits(JSValue::pointer(obj.finish() as *const u8).bits())
 }
 
+/// `process.memoryUsage.rss()`.
+pub(crate) extern "C" fn process_memory_usage_rss(
+    _closure: *const crate::closure::ClosureHeader,
+    _this: crate::closure::JsThis,
+) -> f64 {
+    get_rss_bytes() as f64
+}
+
 /// Read a JS string (heap `StringHeader` or inline SSO) into a Rust `String`.
 pub(super) fn read_js_string_lossy(value: f64) -> String {
     let ptr = crate::value::js_get_string_pointer_unified(value) as *const StringHeader;
