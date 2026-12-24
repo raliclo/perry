@@ -857,7 +857,10 @@ fn configure_plugins(options: f64) -> Handle {
     session
 }
 
-fn hook_matches(hook: &PluginHook, path: &str, namespace: &str) -> bool {
+fn hook_matches(session: Handle, resolve: bool, index: usize, path: &str, namespace: &str) -> bool {
+    let Some(hook) = hook_at(session, resolve, index) else {
+        return false;
+    };
     if hook
         .namespace
         .as_deref()
@@ -871,37 +874,45 @@ fn hook_matches(hook: &PluginHook, path: &str, namespace: &str) -> bool {
     unsafe { js_regexp_test(filter.get() as *const c_void, path.as_raw()) != 0 }
 }
 
-/// The hooks in order. Each is read when its turn comes: the collector updates
-/// the session's hooks while an earlier one runs, not a copy of them.
-fn hooks_for(session: Handle, resolve: bool) -> impl Iterator<Item = PluginHook> {
-    (0usize..).map_while(move |index| {
-        with_handle::<BuildHookSession, _, _>(session, |hooks| {
-            let hooks = if resolve { &hooks.resolve } else { &hooks.load };
-            hooks.get(index).cloned()
-        })
-        .flatten()
+/// The numbers of the hooks in order. A hook is read by its number whenever its
+/// addresses are needed: the collector updates the session's hooks while a hook
+/// or a filter runs, not a copy of them.
+fn hooks_for(session: Handle, resolve: bool) -> impl Iterator<Item = usize> {
+    (0usize..).take_while(move |&index| hook_at(session, resolve, index).is_some())
+}
+
+fn hook_at(session: Handle, resolve: bool, index: usize) -> Option<PluginHook> {
+    with_handle::<BuildHookSession, _, _>(session, |hooks| {
+        let hooks = if resolve { &hooks.resolve } else { &hooks.load };
+        hooks.get(index).cloned()
     })
+    .flatten()
 }
 
 fn callback_args(fields: &[(&str, &str)]) -> f64 {
+    let scope = TransientRootScope::enter();
     let values = fields
         .iter()
         .map(|(name, value)| {
-            (
-                *name,
-                JsValue::from_string_ptr(alloc_string(value).as_raw()),
-            )
+            let value = JsValue::from_string_ptr(alloc_string(value).as_raw());
+            (*name, scope.root_nanbox(f64::from_bits(value.bits())))
         })
+        .collect::<Vec<_>>();
+    let values = values
+        .iter()
+        .map(|(name, value)| (*name, JsValue::from_bits(value.get().to_bits())))
         .collect::<Vec<_>>();
     f64::from_bits(alloc_null_proto_object(&values).bits())
 }
 
-fn invoke_hook(hook: &PluginHook, args: f64) -> JsValue {
-    let scope = TransientRootScope::enter();
-    let callback = scope.root_addr(hook.callback);
-    let args = scope.root_nanbox(args);
-    let closure = unsafe { JsClosure::from_raw(callback.get() as *const RawClosureHeader) };
-    JsValue::from_bits(unsafe { closure.call1(perry_ffi::JsThis::UNDEFINED, args.get()) }.to_bits())
+/// Call the hook with `args`. Its address is read here: the filter that chose
+/// it can run the program's code, and `args` was allocated since.
+fn invoke_hook(session: Handle, resolve: bool, index: usize, args: f64) -> JsValue {
+    let Some(hook) = hook_at(session, resolve, index) else {
+        return JsValue::UNDEFINED;
+    };
+    let closure = unsafe { JsClosure::from_raw(hook.callback as *const RawClosureHeader) };
+    JsValue::from_bits(unsafe { closure.call1(perry_ffi::JsThis::UNDEFINED, args) }.to_bits())
 }
 
 fn file_parts(file: &FileName) -> (String, String) {
@@ -932,7 +943,7 @@ impl Resolve for BunResolver {
     fn resolve(&self, base: &FileName, specifier: &str) -> Result<Resolution, Error> {
         let (base_namespace, importer) = file_parts(base);
         for hook in hooks_for(self.session, true) {
-            if !hook_matches(&hook, specifier, &base_namespace) {
+            if !hook_matches(self.session, true, hook, specifier, &base_namespace) {
                 continue;
             }
             let resolve_dir = Path::new(&importer)
@@ -947,7 +958,9 @@ impl Resolve for BunResolver {
                 ("kind", "import-statement"),
             ]);
             let scope = TransientRootScope::enter();
-            let result = scope.root_nanbox(f64::from_bits(invoke_hook(&hook, args).bits()));
+            let result = scope.root_nanbox(f64::from_bits(
+                invoke_hook(self.session, true, hook, args).bits(),
+            ));
             let result_value = result.get();
             let Some(path) = string_value(field(result_value, "path")) else {
                 if JsValue::from_bits(result_value.to_bits()).is_undefined()
@@ -1024,12 +1037,14 @@ impl BunLoaderHost {
         namespace: &str,
     ) -> Result<Option<(String, BunLoader)>, Error> {
         for hook in hooks_for(self.session, false) {
-            if !hook_matches(&hook, path, namespace) {
+            if !hook_matches(self.session, false, hook, path, namespace) {
                 continue;
             }
             let args = callback_args(&[("path", path), ("namespace", namespace)]);
             let scope = TransientRootScope::enter();
-            let result = scope.root_nanbox(f64::from_bits(invoke_hook(&hook, args).bits()));
+            let result = scope.root_nanbox(f64::from_bits(
+                invoke_hook(self.session, false, hook, args).bits(),
+            ));
             let result_value = result.get();
             if JsValue::from_bits(result_value.to_bits()).is_undefined()
                 || JsValue::from_bits(result_value.to_bits()).is_null()
