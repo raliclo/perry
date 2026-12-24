@@ -161,6 +161,9 @@ pub(in crate::commands::compile) fn module_syntax_is_esm(path: &std::path::Path)
             ast::ModuleDecl::ExportDecl(export) => !erased(&export.decl),
             ast::ModuleDecl::ExportNamed(export) => !export.type_only,
             ast::ModuleDecl::ExportAll(export) => !export.type_only,
+            ast::ModuleDecl::ExportDefaultDecl(export) => {
+                !matches!(export.decl, ast::DefaultDecl::TsInterfaceDecl(_))
+            }
             ast::ModuleDecl::TsImportEquals(import) => !import.is_type_only,
             _ => true,
         },
@@ -897,6 +900,8 @@ mod declared_format_tests {
             ("import type { A } from \"./a\";", Some(false)),
             ("export type A = 1; export interface B {}", Some(false)),
             ("export declare const a: number;", Some(false)),
+            ("export default interface A {}", Some(false)),
+            ("export default class {}", Some(true)),
             ("import(\"node:fs\");", Some(false)),
             ("async () => { await 1; };", Some(false)),
             ("let = = 1", None),
