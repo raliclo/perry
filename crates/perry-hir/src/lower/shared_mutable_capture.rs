@@ -480,15 +480,15 @@ fn rewrite_declaring_fn(f: &mut Function, shared: &BodySharedCaptures) -> DeadNa
     let names = declare_early(&mut f.body, &late, &mut |_| {});
     rewrite_declaring_stmts(&f.params, &mut f.body, ids, &late, &names);
     for id in shared_params.into_iter().rev() {
-        f.body.insert(
-            0,
-            Stmt::Expr(Expr::LocalSet(
-                id,
-                Box::new(Expr::Array(vec![Expr::LocalGet(id)], None)),
-            )),
-        );
+        f.body.insert(0, wrap_in_cell(id));
     }
     names
+}
+
+/// `id = [id]`: the binding holds its value; from here on it holds the cell.
+fn wrap_in_cell(id: LocalId) -> Stmt {
+    let value = Expr::Array(vec![Expr::LocalGet(id)], None);
+    Stmt::Expr(Expr::LocalSet(id, Box::new(value)))
 }
 
 fn rewrite_declaring_stmts(
@@ -1575,6 +1575,11 @@ fn rewrite_stmt(stmt: &mut Stmt, shared: &HashSet<LocalId>, index_uses: &HashSet
             rewrite_stmts(body, shared, index_uses);
             if let Some(c) = catch {
                 rewrite_stmts(&mut c.body, shared, index_uses);
+                // Like a function's parameter: the binding takes the thrown
+                // value, then a cell of it, new each time the clause runs.
+                if let Some((id, _)) = c.param.as_ref().filter(|(id, _)| shared.contains(id)) {
+                    c.body.insert(0, wrap_in_cell(*id));
+                }
             }
             if let Some(fin) = finally {
                 rewrite_stmts(fin, shared, index_uses);

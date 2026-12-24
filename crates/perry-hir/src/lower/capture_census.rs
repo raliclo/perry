@@ -217,6 +217,9 @@ impl<'a> CensusWalker<'a> {
             } => {
                 self.stmts(body, scope, loop_depth, false);
                 if let Some(c) = catch {
+                    if let Some((id, name)) = &c.param {
+                        self.declare(*id, name, scope, false);
+                    }
                     self.stmts(&c.body, scope, loop_depth, false);
                 }
                 if let Some(fin) = finally {

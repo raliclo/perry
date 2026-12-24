@@ -179,6 +179,93 @@ fn is_fixed(expr: &Expr) -> bool {
     )
 }
 
+/// The key a class definition step evaluates, and the step's place in the
+/// definition.
+fn definition_key(step: &mut Expr) -> Option<(u32, &mut Expr)> {
+    match step {
+        Expr::RegisterClassComputedMethod {
+            key_expr,
+            definition_order,
+            ..
+        }
+        | Expr::RegisterClassComputedAccessor {
+            key_expr,
+            definition_order,
+            ..
+        } => Some((*definition_order, key_expr.as_mut())),
+        _ => None,
+    }
+}
+
+/// `class A extends f() { [a()]() {} [await b()]() {} }`: the heritage and the
+/// keys up to the last suspending one move to temps, in source order. A class
+/// whose first evaluation is the shared class holds its steps twice, one copy
+/// for the first evaluation and one for the later ones; both read the temps,
+/// so a key runs once.
+fn settle_class_definition(
+    expr: &mut Expr,
+    next_id: &mut LocalId,
+    hoisted: &mut Vec<Stmt>,
+    suspends: fn(&Expr) -> bool,
+    hoist: fn(&mut Expr, &mut LocalId, &mut Vec<Stmt>),
+) {
+    let Expr::ClassExprFresh {
+        shared_first_evaluation,
+        evaluated_parent,
+        definition_steps,
+        ..
+    } = expr
+    else {
+        return;
+    };
+    let Some(last) = definition_steps.iter().rposition(suspends) else {
+        return;
+    };
+    let mut settle = |value: &mut Expr| {
+        hoist(value, next_id, hoisted);
+        if is_fixed(value) {
+            return;
+        }
+        let id = *next_id;
+        *next_id += 1;
+        hoisted.push(Stmt::Let {
+            lexical: false,
+            byte_offset: 0, /*HPOS*/
+            id,
+            name: format!("__operand_{id}"),
+            ty: Type::Any,
+            mutable: false,
+            init: Some(std::mem::replace(value, Expr::LocalGet(id))),
+        });
+    };
+    if let Some(parent) = evaluated_parent {
+        settle(parent);
+    }
+    let first = match shared_first_evaluation.as_deref_mut() {
+        Some(Expr::Sequence(steps)) => steps.as_mut_slice(),
+        _ => &mut [],
+    };
+    for step in &mut definition_steps[..=last] {
+        // The key of a field, kept in the class. Such a class shares no
+        // evaluation.
+        if let Expr::StaticFieldSet { value, .. } = step {
+            settle(value);
+            continue;
+        }
+        let Some((order, key)) = definition_key(step) else {
+            continue;
+        };
+        settle(key);
+        let copy = first
+            .iter_mut()
+            .filter_map(definition_key)
+            .find(|(place, _)| *place == order);
+        if let Some((_, copy)) = copy {
+            *copy = key.clone();
+        }
+    }
+}
+
 /// Move every operand that precedes the last suspending one into a temp.
 /// `hoist` is the pass's own full expression hoist.
 pub(crate) fn spill_before_suspension(
@@ -188,6 +275,7 @@ pub(crate) fn spill_before_suspension(
     suspends: fn(&Expr) -> bool,
     hoist: fn(&mut Expr, &mut LocalId, &mut Vec<Stmt>),
 ) {
+    settle_class_definition(expr, next_id, hoisted, suspends, hoist);
     references::Hoist {
         next_id,
         hoisted,
@@ -462,6 +550,79 @@ mod tests {
             args.as_slice(),
             [Expr::LocalGet(100), Expr::Await(..)]
         ));
+    }
+
+    /// A class whose first evaluation is the shared class has its steps twice:
+    /// the heritage and each key run once, in order.
+    #[test]
+    fn a_class_key_runs_once_for_both_copies_of_its_step() {
+        let step = |definition_order: u32, key: Expr| Expr::RegisterClassComputedMethod {
+            class_name: "A".to_string(),
+            key_expr: Box::new(key),
+            method_name: format!("m{definition_order}"),
+            is_static: false,
+            param_count: 0,
+            has_rest: false,
+            definition_order,
+        };
+        let awaited = || Expr::Await(Box::new(call(3)), 0);
+        let steps = vec![step(1, call(2)), step(2, awaited()), step(3, call(4))];
+        let mut class = Expr::ClassExprFresh {
+            template: "A".to_string(),
+            evaluation_owner: None,
+            named_statics: Vec::new(),
+            computed_keys: Vec::new(),
+            computed_statics: Vec::new(),
+            static_init_order: Vec::new(),
+            captured_args: Vec::new(),
+            shared_first_evaluation: Some(Box::new(Expr::Sequence(steps.clone()))),
+            evaluated_parent: Some(Box::new(call(1))),
+            definition_steps: steps,
+        };
+        let (mut next_id, mut hoisted) = (100, Vec::new());
+        hoist(&mut class, &mut next_id, &mut hoisted);
+        assert!(
+            matches!(
+                hoisted.as_slice(),
+                [
+                    Stmt::Let {
+                        id: 100,
+                        init: Some(Expr::Call { .. }),
+                        ..
+                    },
+                    Stmt::Let {
+                        id: 101,
+                        init: Some(Expr::Call { .. }),
+                        ..
+                    },
+                    Stmt::Let {
+                        id: 102,
+                        init: Some(Expr::Await(..)),
+                        ..
+                    },
+                ]
+            ),
+            "{hoisted:?}"
+        );
+        let Expr::ClassExprFresh {
+            shared_first_evaluation: Some(first),
+            evaluated_parent: Some(parent),
+            mut definition_steps,
+            ..
+        } = class
+        else {
+            unreachable!()
+        };
+        assert!(matches!(*parent, Expr::LocalGet(100)));
+        let Expr::Sequence(mut first) = *first else {
+            unreachable!()
+        };
+        for steps in [&mut first, &mut definition_steps] {
+            let mut keys = steps.iter_mut().filter_map(definition_key);
+            assert!(matches!(keys.next(), Some((1, Expr::LocalGet(101)))));
+            assert!(matches!(keys.next(), Some((2, Expr::LocalGet(102)))));
+            assert!(matches!(keys.next(), Some((3, Expr::Call { .. }))));
+        }
     }
 
     #[test]

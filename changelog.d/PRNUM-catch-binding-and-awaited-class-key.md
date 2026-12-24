@@ -1,0 +1,1 @@
+A class in a `catch` block holds the clause's parameter, not its value: it sees a later assignment, and its own writes reach the clause (#18045). A computed class key with an `await` or a `yield` runs once instead of twice, after the `extends` expression and between the keys around it; before, the heritage ran after it.

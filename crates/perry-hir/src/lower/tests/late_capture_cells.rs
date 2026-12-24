@@ -87,3 +87,22 @@ fn the_first_evaluation_test_does_not_throw() {
     }
     assert!(tests > 0, "g tests the cell: {text}");
 }
+
+/// A catch clause's parameter has no `Let`: the clause makes the cell first.
+#[test]
+fn a_reassigned_catch_parameter_is_a_cell_of_its_clause() {
+    let text = body(
+        "function f() { try { g(); } catch (e) { class C { m() { return e; } } const c = new C(); \
+         e = 6; return c.m(); } } function g() {}",
+    );
+    let cell = text
+        .find("Expr(LocalSet(")
+        .filter(|at| text[*at..].contains(",Array([LocalGet("))
+        .expect("the cell");
+    let class = text.find("ClassExprFresh").expect("the class");
+    let store = text.find("IndexSet").expect("the assignment");
+    assert!(cell < class && class < store, "{text}");
+
+    let settled = body("function f() { try { g(); } catch (e) { class C { m() { return e; } } return new C(); } } function g() {}");
+    assert!(!settled.contains("Array("), "{settled}");
+}
