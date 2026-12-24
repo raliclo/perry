@@ -94,6 +94,7 @@ fn request(owner: f64, mode: Mode, port: u16, secure: bool, callback: i64) -> Ou
         end_callback: 0,
         completed: false,
         timeout_fired: false,
+        timeout_arms: 0,
         close_emitted: false,
         agent_handle: 0,
         agent_key: format!("127.0.0.1:{port}:"),

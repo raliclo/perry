@@ -204,11 +204,10 @@ pub unsafe extern "C" fn js_http_set_timeout_full(
 }
 
 /// Arm a one-shot timer that pushes `PendingHttpEvent::Timeout` after
-/// `ms` milliseconds. The drain dedupes (`timeout_fired`) and suppresses
-/// stale timers (`completed`), so over-arming is harmless — rescheduled
-/// `setTimeout` calls and the per-dispatch transport deadline can all
-/// race the same request safely. The timer is a deadline on the agent's
-/// turnloop loop (`client_turnloop::arm_request_timeout`).
+/// `ms` milliseconds. It takes the place of an earlier one. The drain
+/// dedupes (`timeout_fired`), so it may race the socket's own timeout. The
+/// timer is a deadline on the agent's turnloop loop
+/// (`client_turnloop::arm_request_timeout`).
 pub(crate) fn arm_client_timeout(request_handle: Handle, ms: u64) {
     crate::client_turnloop::arm_request_timeout(request_handle, ms);
 }

@@ -74,7 +74,7 @@ pub fn tls_handshakes_total() -> u64 {
     HANDSHAKES.load(Ordering::Relaxed)
 }
 
-/// Exchanges torn down by their deadline.
+/// Timeouts of a socket that carried an exchange.
 pub fn timed_out_total() -> u64 {
     TIMED_OUT.load(Ordering::Relaxed)
 }
@@ -519,6 +519,11 @@ pub(crate) fn cancel(request: Handle) {
     });
 }
 
+/// The new timeout of a request that may be on its connection already.
+pub(crate) fn set_timeout(request: Handle, ms: Option<u64>) {
+    native_client::set_timeout(request, ms);
+}
+
 /// A deferred request timeout is an ordinary runtime Timeout callback. It
 /// owns its callback on the current JS heap; no HTTP timer identity map.
 pub(crate) fn arm_request_timeout(request: Handle, ms: u64) {
@@ -526,16 +531,27 @@ pub(crate) fn arm_request_timeout(request: Handle, ms: u64) {
         fn js_perry_schedule_native_timeout(callback: i64, delay: f64) -> i64;
         fn js_timer_unref(timer: i64);
     }
+    let Some(arm) = perry_ffi::get_handle_mut::<ClientRequestHandle>(request).map(|req| {
+        req.timeout_arms = req.timeout_arms.wrapping_add(1);
+        req.timeout_arms
+    }) else {
+        return;
+    };
     let scope = TransientRootScope::enter();
     let callback = scope.root_addr(perry_ffi::alloc_closure(
         perry_ffi::js_function_info!(deferred_timeout, 0; with_flags(perry_ffi::FN_BUILTIN)),
-        1,
+        2,
     ) as i64);
     unsafe {
         perry_ffi::set_closure_capture_f64(
             callback.get() as *mut perry_ffi::RawClosureHeader,
             0,
             crate::client_payloads::handle_capture(request),
+        );
+        perry_ffi::set_closure_capture_f64(
+            callback.get() as *mut perry_ffi::RawClosureHeader,
+            1,
+            f64::from(arm),
         );
         let timer = js_perry_schedule_native_timeout(callback.get(), ms as f64);
         js_timer_unref(timer);
@@ -547,7 +563,11 @@ unsafe extern "C" fn deferred_timeout(
 ) -> f64 {
     unsafe {
         let request = crate::client_payloads::capture_handle_at(closure, 0);
-        if perry_ffi::get_handle::<ClientRequestHandle>(request).is_some_and(|req| !req.completed) {
+        let arm = perry_ffi::closure_capture_f64(closure, 1);
+        // While a response is under way only the socket knows when it is idle.
+        if perry_ffi::get_handle::<ClientRequestHandle>(request).is_some_and(|req| {
+            !req.completed && req.incoming_handle == 0 && f64::from(req.timeout_arms) == arm
+        }) {
             DEFERRED_FIRED.fetch_add(1, Ordering::Relaxed);
             push_event(PendingHttpEvent::Timeout {
                 request_handle: request,

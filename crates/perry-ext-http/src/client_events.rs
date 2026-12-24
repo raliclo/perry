@@ -943,62 +943,26 @@ pub(crate) unsafe fn handle_transport_error_event(
 
 /// #4905 / #4909 — drain handler for `PendingHttpEvent::Timeout`.
 ///
-/// `'timeout'` fires at most once per request and never after the
-/// response/error completed it. For an in-flight exchange our transport
-/// deadline has already aborted the request, so when nobody listens the
-/// legacy error surface (+ `'close'`) keeps existing waiters finishing;
-/// a request that was never dispatched just gets the event (Node doesn't
-/// tear anything down on `'timeout'` — the canonical handler calls
-/// `req.destroy()`, which emits its own coded ECONNRESET + `'close'`).
+/// As in Node, `'timeout'` fires at most once per request, also while its
+/// response is under way, and does nothing else: the request and its
+/// connection stay open until the exchange ends or the program destroys them.
 ///
 /// # Safety
 ///
 /// Same listener-liveness contract as [`fire_request_event_listeners`].
 pub(crate) unsafe fn handle_timeout_event(request_handle: Handle) {
-    unsafe {
-        let (fire, ended) = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
-            if req.completed || req.timeout_fired {
-                (false, req.ended)
-            } else {
-                req.timeout_fired = true;
-                (true, req.ended)
-            }
-        })
-        .unwrap_or((false, false));
-        if !fire {
-            return;
-        }
-
-        let timeout_listeners = get_handle_mut::<ClientRequestHandle>(request_handle)
-            .map(|request| take_request_event_listeners(request, "timeout"))
-            .unwrap_or_default();
-        if timeout_listeners.is_empty() {
-            if ended {
-                // In-flight exchange aborted by the transport deadline with no
-                // `'timeout'` listener — keep the legacy error surface. Node
-                // has no such error, so nobody listening is no uncaught one.
-                let heard = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
-                    req.listeners.get("error").is_some_and(|l| !l.is_empty())
-                });
-                if heard == Some(true) {
-                    fire_request_error_listeners(
-                        request_handle,
-                        error_event_arg("request timed out"),
-                    );
-                }
-                end_request(request_handle);
-            }
-            return;
-        }
-        let scope = perry_ffi::TransientRootScope::enter();
-        let timeout_listeners = scope.root_addrs(&timeout_listeners);
-        call_listeners(&timeout_listeners, perry_ffi::JsThis::UNDEFINED, &[]);
-        // The transport deadline killed an in-flight exchange; if the handler
-        // didn't destroy the request (destroy emits its own error + close),
-        // fire `'close'` so waiters still finish — nothing else will arrive.
-        if ended && !client_request_surface::request_destroyed(request_handle) {
-            end_request(request_handle);
-        }
+    let fire = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
+        let over = req.surface.destroyed
+            || req.close_emitted
+            || req.answered
+            || (req.completed && req.incoming_handle == 0);
+        // A program that sets a timeout on the socket gave the request none.
+        let fire = !over && req.timeout_ms.is_some() && !req.timeout_fired;
+        req.timeout_fired |= fire;
+        fire
+    });
+    if fire == Some(true) {
+        unsafe { fire_request_event_listeners(request_handle, "timeout") };
     }
 }
 

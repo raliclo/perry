@@ -437,11 +437,13 @@ pub struct ClientRequestHandle {
     /// callbacks and the `'finish'` listeners.
     end_callback: i64,
     /// #4909 — set once the response/error was delivered (or the request
-    /// destroyed); suppresses late `'timeout'` timers and stale events.
+    /// destroyed); suppresses stale events.
     completed: bool,
     /// #4909 — `'timeout'` fires at most once per request, no matter how
     /// many timers (`options.timeout` + `setTimeout()` reschedules) land.
     timeout_fired: bool,
+    /// Counts the timers of the request; only the newest one may fire.
+    timeout_arms: u32,
     /// #4909 — `'close'` fires at most once per request.
     close_emitted: bool,
     /// `options.agent` handle id when the caller supplied an Agent
@@ -711,6 +713,7 @@ fn make_request_handle(
         end_callback: 0,
         completed: false,
         timeout_fired: false,
+        timeout_arms: 0,
         close_emitted: false,
         agent_handle,
         agent_key,
@@ -1640,6 +1643,7 @@ pub(crate) unsafe fn client_request_set_timeout_impl(handle: Handle, ms: f64) ->
                 None
             };
         });
+        client_turnloop::set_timeout(handle, (effective > 0.0).then_some(effective as u64));
         handle
     }
 }

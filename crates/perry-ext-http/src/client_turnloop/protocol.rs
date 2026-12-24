@@ -15,12 +15,13 @@ pub(super) enum Effect {
     InstallTls(tls::TlsPlan),
     Ciphertext(Vec<u8>),
     Close,
+    /// `Some` is the socket's `setTimeout`, `None` only stops its timer.
     Deadline(Option<u64>),
     Push(PendingHttpEvent),
     RetireRequest(Handle),
     Park,
-    /// The time the Agent gave an idle socket ran out.
-    IdleTimeout,
+    /// The socket was idle for its `setTimeout`: its `'timeout'` event.
+    SocketTimeout,
     Upgrade {
         request: Handle,
         status: u16,
@@ -172,6 +173,17 @@ impl Conn {
     }
     pub(super) fn request(&self) -> Option<Handle> {
         self.exchange.as_ref().map(|ex| ex.out.request_handle)
+    }
+    /// Whether `request` is on the connection, which then has its timeout.
+    pub(super) fn set_timeout(&mut self, request: Handle, ms: Option<u64>) -> bool {
+        let ex = self.exchange.as_mut();
+        let Some(ex) = ex.filter(|ex| ex.out.request_handle == request) else {
+            return false;
+        };
+        if ms.is_some() {
+            ex.out.timeout_ms = ms;
+        }
+        true
     }
     /// Whether the exchange runs on a socket the program opened.
     pub(super) fn program(&self) -> bool {
@@ -628,8 +640,14 @@ fn finish(conn: &mut Conn, never_reuse: bool, fx: &mut Vec<Effect>) {
         && !ex.closes
         && conn.decoder.reusable()
         && conn.inbuf.is_empty();
+    let timed = ex.out.timeout_ms.is_some();
     drop(ex);
     if reuse {
+        // The next request does not get this one's timeout. One that the
+        // program set on the socket itself stays, as in Node.
+        if timed {
+            fx.push(Effect::Deadline(Some(0)));
+        }
         conn.phase = Phase::Idle;
         conn.served = conn.served.saturating_add(1);
         fx.push(Effect::Park);
@@ -792,15 +810,15 @@ pub(super) fn on_closed(conn: &mut Conn) -> Vec<Effect> {
     conn.phase = Phase::Closing;
     fx
 }
-pub(super) fn on_timer(conn: &mut Conn) -> Vec<Effect> {
+/// The socket was idle for its timeout. As in Node this is only an event: the
+/// exchange goes on until it ends or the program destroys it.
+pub(super) fn on_timer(conn: &Conn) -> Vec<Effect> {
     let mut fx = Vec::new();
-    if conn.phase == Phase::Idle {
-        fx.push(Effect::IdleTimeout);
-    } else if let Some(ex) = take_exchange(conn, &mut fx) {
-        fx.push(Effect::Push(PendingHttpEvent::Timeout {
-            request_handle: ex.out.request_handle,
-        }));
-        close(conn, &mut fx);
+    if let Some(request_handle) = conn.request() {
+        fx.push(Effect::Push(PendingHttpEvent::Timeout { request_handle }));
+    }
+    if conn.phase != Phase::Closing {
+        fx.push(Effect::SocketTimeout);
     }
     fx
 }

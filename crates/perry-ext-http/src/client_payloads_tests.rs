@@ -56,6 +56,7 @@ pub(crate) fn request(closed: bool) -> Handle {
         end_callback: 0,
         completed: closed,
         timeout_fired: false,
+        timeout_arms: 0,
         close_emitted: closed,
         agent_handle: 0,
         agent_key: "localhost::".to_string(),

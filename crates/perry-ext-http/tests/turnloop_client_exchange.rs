@@ -23,7 +23,7 @@
 //! * **the transport's own counters** moved — `completed_total()` for a
 //!   response decoded to its end, `reused_total()` for a pooled connection,
 //!   `tls_handshakes_total()` for a handshake, `timed_out_total()` for a
-//!   deadline. An exchange that errored also drops the in-flight guard, so
+//!   timeout. An exchange that errored also drops the in-flight guard, so
 //!   "the loop went quiet" alone would not distinguish success from failure;
 //! * **the server's view** — a plain `std::net::TcpListener` (or a rustls
 //!   server over one) that knows nothing about turnloop received the exact
@@ -362,7 +362,7 @@ fn every_client_shape_is_carried_end_to_end_on_turnloop() {
     a_cleartext_get_is_carried_and_a_307_is_not_followed();
     a_post_body_and_an_explicit_host_reach_the_wire();
     an_agent_with_keep_alive_reuses_one_connection();
-    a_deadline_tears_down_an_exchange_the_server_never_answers();
+    a_timeout_leaves_an_exchange_open_for_a_late_answer();
     a_te_trailers_response_is_decoded_to_its_end();
     an_https_request_handshakes_with_the_callers_ca();
     a_create_connection_socket_is_read_when_net_says_it_is_ready();
@@ -544,35 +544,37 @@ fn an_agent_with_keep_alive_reuses_one_connection() {
     settle();
 }
 
-fn a_deadline_tears_down_an_exchange_the_server_never_answers() {
+fn a_timeout_leaves_an_exchange_open_for_a_late_answer() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("an ephemeral port");
     let port = listener.local_addr().expect("a bound address").port();
+    let (late, answer) = mpsc::channel::<()>();
     let server = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().expect("one connection");
         let _ = read_request(&mut stream);
-        // Never answer; return once the client gives up and closes.
+        let _ = answer.recv_timeout(Duration::from_secs(30));
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n\r\nlate");
         let mut rest = Vec::new();
         let _ = stream.read_to_end(&mut rest);
     });
 
-    // The request's own timer and the transport's deadline race.
-    let timed_out = || client_turnloop::timed_out_total() + client_turnloop::deferred_fired_total();
-    let timed_out_before = timed_out();
+    let timed_out_before = client_turnloop::timed_out_total();
     let completed_before = client_turnloop::completed_total();
     let url = format!("http://127.0.0.1:{port}/silent");
     let started = Instant::now();
     assert!(dispatch("GET", &url, &no_headers(), &[], Some(150), 0));
-    drive("deadline");
-    assert!(
-        timed_out() > timed_out_before,
-        "the deadline, not anything else, must have ended the exchange"
-    );
-    assert_eq!(client_turnloop::completed_total(), completed_before);
+    while client_turnloop::timed_out_total() == timed_out_before {
+        turn();
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the timeout never came"
+        );
+    }
     assert!(started.elapsed() >= Duration::from_millis(150));
-    join(
-        server,
-        "the server sees the connection close after the deadline",
-    );
+    assert_ne!(perry_ext_http::js_ext_http_client_inflight(), 0);
+    late.send(()).expect("the server still waits");
+    drive("late answer");
+    assert_eq!(client_turnloop::completed_total(), completed_before + 1);
+    join(server, "the server sees the connection close");
     settle();
 }
 

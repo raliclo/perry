@@ -176,12 +176,43 @@ fn a_reused_socket_without_response_bytes_hangs_up() {
         Effect::Push(PendingHttpEvent::CodedError { code, .. }) if code == "ECONNRESET")));
 }
 #[test]
-fn deadline_retires_the_request_and_discards_later_response_bytes() {
+fn a_kept_socket_loses_the_timeout_of_its_request() {
+    let cleared = |ms, set| {
+        let mut out = request(Mode::Normal);
+        out.reuse = true;
+        out.timeout_ms = ms;
+        let mut conn = connected(out);
+        if set {
+            let handle = conn.request().unwrap();
+            assert!(!conn.set_timeout(handle + 1, Some(40)));
+            assert!(conn.set_timeout(handle, Some(40)));
+        }
+        let effects = on_data(&mut conn, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        assert!(effects.iter().any(|fx| matches!(fx, Effect::Park)));
+        effects
+            .iter()
+            .any(|fx| matches!(fx, Effect::Deadline(Some(0))))
+    };
+    assert!(cleared(Some(40), false));
+    assert!(cleared(None, true));
+    assert!(!cleared(None, false));
+}
+#[test]
+fn a_timeout_leaves_the_exchange_open() {
     let mut conn = connected(request(Mode::Normal));
-    let effects = on_timer(&mut conn);
-    assert_eq!(kinds(&effects), ["retire", "timeout", "close"]);
-    assert!(on_data(&mut conn, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").is_empty());
-    assert!(on_closed(&mut conn).is_empty());
+    let handle = conn.request();
+    let effects = on_timer(&conn);
+    assert!(matches!(
+        effects[..],
+        [
+            Effect::Push(PendingHttpEvent::Timeout { .. }),
+            Effect::SocketTimeout
+        ]
+    ));
+    assert_eq!(conn.request(), handle);
+    let effects = on_data(&mut conn, b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+    assert!(!effects.is_empty());
+    assert_eq!(conn.request(), None);
 }
 #[test]
 fn connect_error_preserves_node_peer_and_transport_fields() {

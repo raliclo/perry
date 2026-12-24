@@ -293,7 +293,7 @@ fn dispose_parser(socket: &RootedSocket) {
 /// Begin on the actual Socket assigned by request/Agent ownership. A socket
 /// of the program keeps its existing read and TLS state, and is the only one
 /// its request runs on. A fresh Socket dials once.
-pub(super) fn start_on_socket(owner: f64, outbound: Outbound) -> Result<(), String> {
+pub(super) fn start_on_socket(owner: f64, mut outbound: Outbound) -> Result<(), String> {
     let socket = RootedSocket::new(owner);
     if net::socket_link(socket.value()).is_err() {
         return Err("createConnection must return a net.Socket".into());
@@ -303,6 +303,10 @@ pub(super) fn start_on_socket(owner: f64, outbound: Outbound) -> Result<(), Stri
     }
     let program = outbound.program;
     let request = outbound.request_handle;
+    // The program may have set it since the request was made up.
+    if let Some(req) = perry_ffi::get_handle::<ClientRequestHandle>(request) {
+        outbound.timeout_ms = req.timeout_ms.filter(|ms| *ms > 0);
+    }
     set_waiting(socket.value(), f64::from_bits(JsValue::UNDEFINED.bits()));
     let dialed = net::record_get(net::state(socket.value()), PARSER_EDGE).to_bits()
         != JsValue::UNDEFINED.bits();
@@ -397,7 +401,7 @@ pub(super) fn start_on_socket(owner: f64, outbound: Outbound) -> Result<(), Stri
     }
     if let Some(ms) = timeout {
         if with_conn(&socket, |conn| conn.request() == Some(request)).unwrap_or(false) {
-            net::deadline_arm(socket.value(), ms);
+            net::set_timeout(socket.value(), ms);
         }
     }
     Ok(())
@@ -430,6 +434,16 @@ pub(super) fn continue_body(_owner: f64, request: Handle, body: Vec<u8>) {
     .unwrap_or_default();
     run(&socket, effects);
 }
+/// `req.setTimeout(ms)` of a request that has its connection, `None` to clear.
+pub(super) fn set_timeout(request: Handle, ms: Option<u64>) {
+    let Some(socket) = crate::current_request_socket(request) else {
+        return;
+    };
+    if with_conn(&socket, |conn| conn.set_timeout(request, ms)).unwrap_or(false) {
+        net::set_timeout(socket.value(), ms.unwrap_or(0));
+    }
+}
+
 pub(super) fn cancel(_owner: f64, request: Handle) {
     let Some(socket) = crate::current_request_socket(request) else {
         return;
@@ -456,7 +470,7 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
         // batch, then end it before close, TLS hooks or upgrade.
         let failure = if matches!(
             effects.front(),
-            Some(Effect::Write(_) | Effect::Deadline(_))
+            Some(Effect::Write(_) | Effect::Deadline(None))
         ) {
             unsafe {
                 socket
@@ -471,11 +485,9 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
                                         return Some(error);
                                     }
                                 }
-                                Some(Effect::Deadline(_)) => {
-                                    let Some(Effect::Deadline(ms)) = effects.pop_front() else {
-                                        unreachable!()
-                                    };
-                                    io.deadline(ms);
+                                Some(Effect::Deadline(None)) => {
+                                    effects.pop_front();
+                                    io.deadline(None);
                                 }
                                 _ => break,
                             }
@@ -580,7 +592,7 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
             // The program sees the end of the response first.
             Effect::Close if answered(socket) => {}
             Effect::Close => net::destroy(socket.value()),
-            Effect::Deadline(Some(ms)) => net::deadline_arm(socket.value(), ms),
+            Effect::Deadline(Some(ms)) => net::set_timeout(socket.value(), ms),
             Effect::Deadline(None) => net::deadline_cancel(socket.value()),
             // `keepSocketAlive` is what lets the process end meanwhile.
             Effect::Park => {
@@ -591,7 +603,7 @@ fn run(socket: &RootedSocket, effects: Vec<Effect>) {
                     net::deadline_park(socket.value());
                 }
             }
-            Effect::IdleTimeout => _ = net::emit(socket.value(), "timeout", &[]),
+            Effect::SocketTimeout => _ = net::emit(socket.value(), "timeout", &[]),
             Effect::Upgrade {
                 request,
                 status,
@@ -894,8 +906,11 @@ extern "C" fn sink(completion: *const tl::NetCompletion) {
             run(&socket, effects);
         }
         tl::NET_TIMER => {
-            let effects = with_conn(&socket, protocol::on_timer).unwrap_or_default();
-            run(&socket, effects);
+            if !net::handshake_timed_out(socket.value()) {
+                let effects =
+                    with_conn(&socket, |conn| protocol::on_timer(conn)).unwrap_or_default();
+                run(&socket, effects);
+            }
         }
         // The program's socket reports its own failure: `close_parser` hands
         // the same error to the request.

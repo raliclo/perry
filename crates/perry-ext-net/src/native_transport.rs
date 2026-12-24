@@ -572,6 +572,15 @@ pub fn deadline_arm(owner: f64, ms: u64) {
         }
     }
 }
+/// `socket.setTimeout(ms)`: activity starts it again, and 0 ends it.
+pub fn set_timeout(owner: f64, ms: u64) {
+    socket::set_timeout(owner, ms as f64, p::undefined());
+}
+/// Whether the socket's timer ended the time for a TLS handshake, which
+/// destroys the socket, and not its `setTimeout`.
+pub fn handshake_timed_out(owner: f64) -> bool {
+    crate::payload_tls::timed_out(owner)
+}
 pub fn deadline_park(owner: f64) {
     let scope = TransientRootScope::enter();
     let owner = scope.root_nanbox(owner);
