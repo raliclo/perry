@@ -146,16 +146,14 @@ mod tests {
         stream
     }
 
-    thread_local! {
-        static REQUESTED: std::cell::Cell<i64> = const { std::cell::Cell::new(0) };
-    }
-
+    /// Leaves the stream's id in its capture.
     unsafe extern "C" fn request_on_close(
-        _: *const perry_ffi::RawClosureHeader,
+        closure: *const perry_ffi::RawClosureHeader,
         this: perry_ffi::JsThis,
     ) -> f64 {
         let session = (this.as_f64().to_bits() & 0xFFFF_FFFF_FFFF) as i64;
-        REQUESTED.set(request(session));
+        let stream = request(session) as f64;
+        unsafe { perry_ffi::set_closure_capture_f64(closure.cast_mut(), 0, stream) };
         f64::from_bits(super::TAG_UNDEFINED)
     }
 
@@ -166,15 +164,19 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         crate::test_runtime::install();
-        let listener = perry_ffi::alloc_closure(
+        let scope = perry_ffi::TransientRootScope::enter();
+        let listener = scope.root_addr(perry_ffi::alloc_closure(
             perry_ffi::js_function_info!(request_on_close, 0; with_flags(perry_ffi::FN_BUILTIN)),
-            0,
-        ) as i64;
+            1,
+        ) as i64);
         let mut record = test_client_session(0);
-        record.listeners.insert("close".into(), vec![listener]);
+        record
+            .listeners
+            .insert("close".into(), vec![listener.get()]);
         let session = register_handle(record);
         emit_session_close(session);
-        let in_listener = REQUESTED.take();
+        let closure = listener.get() as *const perry_ffi::RawClosureHeader;
+        let in_listener = unsafe { perry_ffi::closure_capture_f64(closure, 0) } as i64;
         let after = request(session);
         let gone = register_handle(test_client_session(0));
         drop_handle(gone);
