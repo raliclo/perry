@@ -1650,7 +1650,8 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
     let (chunk, encoding, callback) = normalize_end_args(chunk, encoding, cb);
     let callback = callback.map(|cb| scope.root_nanbox_f64(cb));
     let callback = || callback.as_ref().map(|cb| cb.get_nanbox_f64());
-    if has_end_chunk(chunk) {
+    let has_chunk = has_end_chunk(chunk);
+    if has_chunk {
         let undefined = f64::from_bits(TAG_UNDEFINED);
         let _ = write_program_chunk(stream, chunk, encoding, undefined);
     }
@@ -1664,15 +1665,14 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
         }
         return;
     }
-    // node's `needFinish`: a stream destroyed before it finished, as by a
-    // write that failed, runs no `_final` or flush and emits no 'finish'.
-    if stream_destroyed(stream)
-        && !has_truthy_hidden(stream, hidden_finish_emitted_key())
-        && !has_truthy_hidden(stream, hidden_finish_scheduled_key())
-    {
-        mark_writable_ended(stream);
+    if stream_destroyed(stream) && !has_truthy_hidden(stream, hidden_finish_emitted_key()) {
+        // A destroyed stream runs neither `flush` nor `_final`. node ends it
+        // all the same, unless it has an error or refused the last chunk.
+        if !has_chunk && errored_value(stream).is_none() {
+            mark_writable_ended(stream);
+        }
         if let Some(callback) = callback() {
-            queue_destroyed_error_callback(callback, "end");
+            queue_destroyed_error_callback(callback, if has_chunk { "write" } else { "end" });
         }
         return;
     }

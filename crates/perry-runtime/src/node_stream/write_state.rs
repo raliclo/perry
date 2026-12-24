@@ -614,7 +614,6 @@ extern "C" fn ns_write_failed_tick(
     let scope = crate::gc::RuntimeHandleScope::new();
     let [stream, callback, err] =
         [0, 1, 2].map(|i| scope.root_nanbox_f64(js_closure_get_capture_f64(closure, i)));
-    set_flag(stream.get_nanbox_f64(), Slot::WritableErrorScheduled, false);
     write_failed(
         stream.get_nanbox_f64(),
         callback.get_nanbox_f64(),
@@ -629,10 +628,14 @@ fn write_failed(stream: f64, callback: f64, err: f64) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let err = scope.root_nanbox_f64(err);
+    // A write that one of these callbacks makes is buffered, and fails with
+    // the stream.
+    set_flag(stream.get_nanbox_f64(), Slot::WritableErrorScheduled, true);
     if is_callable_value(callback) {
         call_write_callback(callback, err.get_nanbox_f64());
     }
     error_buffer(stream.get_nanbox_f64());
+    set_flag(stream.get_nanbox_f64(), Slot::WritableErrorScheduled, false);
     destroy_stream(stream.get_nanbox_f64(), err.get_nanbox_f64());
 }
 

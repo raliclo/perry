@@ -1,0 +1,1 @@
+fix(stream): a write or `end()` made in the callback of a failed write fails with the same error. It was carried out and reported as done. `end()` on a destroyed stream no longer runs `final` or `flush`, and its callback gets `ERR_STREAM_DESTROYED`.
