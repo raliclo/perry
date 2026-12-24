@@ -8,6 +8,12 @@ const paths: Record<string, (res: any) => void> = {
     res.write("o");
     res.end("k");
   },
+  severalWrites(res) {
+    res.write("a");
+    res.write("b");
+    res.write("c");
+    res.end();
+  },
 };
 
 const server = http.createServer((req, res: any) => {
