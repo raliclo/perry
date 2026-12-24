@@ -1,1 +1,1 @@
-A `for...of` over an array whose body awaits or yields and holds a loop or a `try` is compiled once, not twice per level: a `for await` inside three nested loops compiles in under a second instead of half a minute.
+A `for...of` over an array whose body awaits or yields and holds a loop or a `try` is compiled once, not twice per level: a `for await` inside three nested loops compiles in 1 second instead of 7. Such a loop over an array can take up to 13 % more instructions per element.
