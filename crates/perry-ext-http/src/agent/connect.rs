@@ -262,8 +262,11 @@ pub(crate) unsafe fn check_agent(agent: f64) {
 
 unsafe fn check_method(agent: f64, none: bool) {
     if !none && !is_function(unsafe { get(agent, b"addRequest") }) {
+        let received = crate::client_incoming_emitter::describe_received(agent);
         perry_ffi::throw_with_code(
-            "The \"options.agent\" property must be one of Agent-like Object, undefined, or false.",
+            &format!(
+                "The \"options.agent\" property must be one of Agent-like Object, undefined, or false. Received {received}"
+            ),
             "ERR_INVALID_ARG_TYPE",
             ErrorKind::TypeError,
         );

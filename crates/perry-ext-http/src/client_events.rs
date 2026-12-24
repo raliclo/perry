@@ -316,6 +316,13 @@ pub(crate) unsafe fn handle_response_destroyed_event(request_handle: Handle) {
         let incoming =
             with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| req.incoming_handle)
                 .unwrap_or(0);
+        let given = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
+            std::mem::take(&mut req.program_error_bits)
+        })
+        .unwrap_or(0);
+        if given != 0 {
+            fire_request_error_listeners(request_handle, f64::from_bits(given));
+        }
         fire_incoming_event(incoming, "aborted", None);
         fire_request_close_once(request_handle);
         let error =

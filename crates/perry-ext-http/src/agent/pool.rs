@@ -17,6 +17,7 @@ pub(super) type Rooted = perry_ffi::TransientRootedNanbox;
 unsafe extern "C" {
     fn js_object_delete_dynamic_value(object: f64, key: f64) -> i32;
     fn js_object_keys_value(value: f64) -> *mut perry_ffi::ArrayHeader;
+    fn js_number_coerce(value: f64) -> f64;
     fn js_dyn_index_get(value: f64, index: f64) -> f64;
     fn js_array_is_array(value: f64) -> f64;
     fn js_value_length_f64(value: f64) -> f64;
@@ -74,7 +75,8 @@ pub(super) fn queue_unread(agent: &Rooted, key: &str, request: f64) -> bool {
     let open = values(sockets, key).map_or(0, |sockets| sockets.len()) as f64;
     if values(free, key).is_some_and(|free| !free.is_empty())
         || open == 0.0
-        || open < agent.max_sockets && agent.total_sockets < agent.max_total_sockets
+        || open < limit(agent.max_sockets)
+            && limit(agent.total_sockets) < limit(agent.max_total_sockets)
     {
         return false;
     }
@@ -334,9 +336,18 @@ pub(super) fn destroy_all(agent: &Rooted, list: List) {
     }
 }
 
-/// `agent[name]` as a number, `NaN` for any other value.
+/// The number a primitive setting compares as; `NaN` for any other value.
+fn limit(value: f64) -> f64 {
+    let known = JsValue::from_bits(value.to_bits());
+    if known.is_null() || known.is_bool() || known.is_any_string() {
+        return unsafe { js_number_coerce(value) };
+    }
+    number(value)
+}
+
+/// `agent[name]` as the number it compares as ([`limit`]).
 pub(super) fn setting(agent: &Rooted, name: &'static [u8]) -> f64 {
-    number(unsafe { connect::get(agent.get(), name) })
+    limit(unsafe { connect::get(agent.get(), name) })
 }
 
 pub(super) fn count(agent: &Rooted, change: f64) {

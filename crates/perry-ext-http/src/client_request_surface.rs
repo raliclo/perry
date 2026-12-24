@@ -9,6 +9,7 @@ pub(super) struct ClientRequestSurfaceState {
 }
 
 unsafe extern "C" {
+    fn js_is_truthy(value: f64) -> i32;
     fn js_class_method_bind(
         instance: f64,
         method_name_ptr: *const u8,
@@ -488,7 +489,7 @@ pub(crate) fn close_is_owed(handle: Handle) -> bool {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn js_http_client_request_destroy(handle: Handle, _error: f64) -> Handle {
+pub extern "C" fn js_http_client_request_destroy(handle: Handle, error: f64) -> Handle {
     if !is_client_request_handle(handle) {
         return handle;
     }
@@ -503,11 +504,16 @@ pub extern "C" fn js_http_client_request_destroy(handle: Handle, _error: f64) ->
     // `'error'`, then `'close'`. Once a response is streaming, Node aborts
     // the response instead (`PendingHttpEvent::ResponseDestroyed`). A request
     // that never went out, or whose response completed, just gets the
-    // (once-only) `'close'`.
+    // (once-only) `'close'`. An error the program gives replaces the coded
+    // one, and is emitted whatever the request had reached.
+    let given = unsafe { js_is_truthy(error) } != 0;
     let mut socket_due = false;
     let (in_flight, incoming) = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
         let was_completed = req.completed;
         req.completed = true;
+        if given && !was_completed {
+            req.program_error_bits = error.to_bits();
+        }
         socket_due = !was_completed && req.socket_due;
         let open = !was_completed && req.ended;
         (
@@ -533,7 +539,7 @@ pub extern "C" fn js_http_client_request_destroy(handle: Handle, _error: f64) ->
         });
         return handle;
     }
-    if in_flight {
+    if in_flight && !given {
         hang_up(handle);
     }
     // Node destroys the socket: the peer sees the close, and nothing more of
@@ -839,7 +845,10 @@ fn dispatch_method(handle: Handle, method: &str, args: &[f64]) -> Option<f64> {
             array.get()
         }
         "abort" => js_http_client_request_abort(handle),
-        "destroy" => handle_value(js_http_client_request_destroy(handle, undefined_value())),
+        "destroy" => {
+            let error = args.first().copied().unwrap_or_else(undefined_value);
+            handle_value(js_http_client_request_destroy(handle, error))
+        }
         // #4909 — the dynamic path (an untyped `out` parameter). The
         // statically-typed route registers through `js_http_on`.
         "on" | "addListener" | "prependListener" => {

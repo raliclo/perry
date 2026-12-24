@@ -487,6 +487,12 @@ fn object_has_property_generic(obj: f64, key: f64) -> f64 {
     if obj_val.is_handle() {
         let addr = obj_val.as_handle();
         if key_val.is_any_string() {
+            // An own property that holds `undefined` is present.
+            if unsafe { super::super::metadata_key_to_string(key) }.is_some_and(|name| {
+                super::super::handle_expando::handle_expando_has(addr as i64, &name)
+            }) {
+                return nanbox_true;
+            }
             if let Some(dispatch) = super::super::class_registry::handle_property_dispatch() {
                 unsafe {
                     let key_ptr = crate::value::js_get_string_pointer_unified(key)
