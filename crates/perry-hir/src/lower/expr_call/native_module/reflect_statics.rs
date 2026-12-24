@@ -108,28 +108,24 @@ pub(super) fn try_reflect_statics(
                     // `ReflectConstruct` (runtime `js_reflect_construct`,
                     // which runs `js_new_function_construct_with_new_target`
                     // and the non-constructor `newTarget` TypeError check).
-                    if call.args.len() == 2 {
-                        if let ast::Expr::Ident(cls_ident) = call.args[0].expr.as_ref() {
-                            let cls_name = cls_ident.sym.to_string();
-                            if ctx.lookup_class(&cls_name).is_some() {
-                                if let ast::Expr::Array(arr_lit) = call.args[1].expr.as_ref() {
-                                    let new_args: Vec<Expr> = arr_lit
-                                        .elems
-                                        .iter()
-                                        .filter_map(|e| e.as_ref())
-                                        .map(|e| lower_expr(ctx, &e.expr))
-                                        .collect::<Result<Vec<_>>>()?;
-                                    return Ok(Ok(Expr::New {
-                                        byte_end: 0,
-                                        class_name: cls_name,
-                                        args: new_args,
-                                        type_args: vec![],
-                                        byte_offset: call.span.lo.0,
-                                        cap_args_appended: 0,
-                                    }));
-                                }
-                            }
-                        }
+                    //
+                    // `lower_new` resolves the name as `new ClassName` does:
+                    // another scope's class, or a local, can have the same one.
+                    if let [target, list] = call.args.as_slice()
+                        && let ast::Expr::Ident(class) = target.expr.as_ref()
+                        && ctx.lookup_class(class.sym.as_ref()).is_some()
+                        && let ast::Expr::Array(list) = list.expr.as_ref()
+                        && let Some(new_args) =
+                            list.elems.iter().cloned().collect::<Option<Vec<_>>>()
+                    {
+                        let new_expr = ast::NewExpr {
+                            span: call.span,
+                            ctxt: call.ctxt,
+                            callee: target.expr.clone(),
+                            args: Some(new_args),
+                            type_args: None,
+                        };
+                        return crate::lower::expr_new::lower_new(ctx, &new_expr).map(Ok);
                     }
                     let mut it = args.into_iter();
                     let target = it.next().unwrap_or(Expr::Undefined);

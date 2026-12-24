@@ -1,0 +1,1 @@
+`Reflect.construct(C, [...])` constructs the class that `C` names at the call. With two classes of one name in different scopes, or a parameter of that name, it always constructed the first class; a spread in the argument list is expanded now, and a hole is `undefined`.
