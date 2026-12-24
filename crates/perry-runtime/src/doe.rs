@@ -26,6 +26,8 @@ factors! {
     INSTANCEOF = 3, "instanceof";
     STREAM_WIRE = 4, "streamwire";
     READ_STREAM = 5, "readstream";
+    // 6 and 7 belong to other branches of the experiment.
+    STR_LOOP = 8, "strloop";
 }
 
 /// Set once the switches are read; never a factor.

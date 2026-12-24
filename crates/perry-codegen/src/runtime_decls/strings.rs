@@ -1615,6 +1615,7 @@ pub fn declare_phase_b_strings(module: &mut LlModule) {
     // without materializing SSO strings.
     module.declare_function("js_string_addref_if_heap_string", VOID, &[DOUBLE]);
     module.declare_function("js_doe_unused_append_value", VOID, &[DOUBLE]);
+    module.declare_function("perry_doe_bits", I32, &[]);
     module.declare_function("js_bigint_from_string", I64, &[PTR, I32]);
     module.declare_function("js_bigint_from_f64", I64, &[DOUBLE]);
     module.declare_function("js_bigint_from_i64", I64, &[I64]);

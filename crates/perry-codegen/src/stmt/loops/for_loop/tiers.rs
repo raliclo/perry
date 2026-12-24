@@ -198,6 +198,22 @@ fn lower_for_after_element_region(
         return Ok(());
     }
 
+    if super::int_lane_loop::lower(ctx, condition, update, body, &mut |ctx| {
+        lower_for_number_tiers(ctx, init, condition, update, body)
+    })? {
+        return Ok(());
+    }
+    lower_for_number_tiers(ctx, init, condition, update, body)
+}
+
+/// `lower_for` from the Number-local tier on.
+fn lower_for_number_tiers(
+    ctx: &mut FnCtx<'_>,
+    init: Option<&Stmt>,
+    condition: Option<&perry_hir::Expr>,
+    update: Option<&perry_hir::Expr>,
+    body: &[Stmt],
+) -> Result<()> {
     // The existing Number-local tier also admits typed byte indices. It
     // proves the loop-carried Number; checked receiver reads still use B4.
     if super::number_local_loop::lower(ctx, init, condition, update, body)? {
