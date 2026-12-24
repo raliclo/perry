@@ -482,6 +482,7 @@ mod dispatch_m_p;
 mod dispatch_q_u;
 mod dispatch_util;
 mod dispatch_v_z;
+mod missing_provider;
 pub(crate) mod worker_environment;
 
 pub(crate) use dispatch_a_c::{
@@ -505,6 +506,7 @@ pub(crate) use dispatch_q_u::{
 };
 pub(crate) use dispatch_util::nm_dispatch_util;
 pub(crate) use dispatch_v_z::{nm_dispatch_v8, nm_dispatch_vm, nm_dispatch_wasi, nm_dispatch_zlib};
+pub(crate) use missing_provider::missing_provider;
 
 #[cfg(test)]
 mod cjs_default_dispatch_tests {
