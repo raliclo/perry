@@ -36,7 +36,7 @@ fn error_then_close(
         let scope = crate::gc::RuntimeHandleScope::new();
         let cp = scope.root_nanbox_f64(cp_this(this, closure));
         #[cfg(unix)]
-        reactor::cp_destroy_stdin(cp.get_nanbox_f64());
+        reactor::cp_destroy_pipe(cp.get_nanbox_f64(), b"stdin");
         let unhandled = emit_spawn_error(cp.get_nanbox_f64()).filter(|_| !heard);
         // An unhandled error ends the process in Node before `close` fires.
         #[cfg(unix)]
