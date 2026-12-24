@@ -606,6 +606,11 @@ extern "C" fn ns_undestroy0(_c: *const ClosureHeader, this: crate::closure::JsTh
     }
     set_hidden_value(stream, hidden_error_key(), f64::from_bits(TAG_UNDEFINED));
     set_hidden_value(stream, Slot::DestroyError, f64::from_bits(TAG_UNDEFINED));
+    set_hidden_value(
+        stream,
+        hidden_read_invoked_key(),
+        f64::from_bits(TAG_UNDEFINED),
+    );
     refresh_readable_aborted_flag(stream);
     f64::from_bits(TAG_UNDEFINED)
 }
