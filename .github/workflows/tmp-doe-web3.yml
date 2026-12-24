@@ -1,0 +1,96 @@
+name: do the new factors compile (temporary)
+
+# Temporary, fork-only: compiles the experiment branch on arm64, runs the new
+# unit tests, and the three new program cases with the switches off and on.
+on:
+  push:
+    branches: ['doe/web3-1226']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  cases:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry-rust-cache
+        with:
+          key: keyedcall-release
+          save: "false"
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: The three cases, switches off, each alone, all on
+        shell: bash
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          export PERRY_BIN="$PWD/target/release/perry" PERRY_RUNTIME_DIR="$PWD/target/release"; mkdir -p results; bad=0
+          one() { # name, switches, cases
+            PERRY_DOE="$2" python3 scripts/parity.py run "${@:3}" --mode fast --jobs 2 --report "$PWD/results/$1.json" > "results/$1.log" 2>&1
+            python3 -I - "$1" "results/$1.json" $(($# - 2)) <<'PY' || { bad=1; cat "results/$1.log"; }
+          import json, sys
+          r = {x['id']: x['status'] for x in json.load(open(sys.argv[2]))['results']}
+          print(sys.argv[1], r); sys.exit(len(r) != int(sys.argv[3]) or set(r.values()) != {'pass'})
+          PY
+          }
+          F=tests/parity/node-suite/fetch/handles/reads-of-any-receiver.ts
+          I=tests/parity/node-suite/stream/async-iter/emitter-and-iterator-state.ts
+          S=tests/parity/node-suite/string/integer-loops.ts
+          one off '' $F $I $S; one fetchowner fetchowner $F; one streamstate streamstate $I; one strloop strloop $S
+          one all httpbase,streamwire,readstream,fetchowner,streamstate,strloop $F $I $S
+          [ $bad = 0 ] || echo '::error::a case does not pass, see the lines above'; exit $bad
+  unit:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry-rust-cache
+        with:
+          key: perfcalls-unit
+          save: "false"
+      - name: New unit tests
+        shell: bash
+        run: |
+          set +e; bad=0
+          t() { # package, least number of tests, filters
+            cargo test --locked --profile perry-dev -p "$1" --lib --no-fail-fast -- "${@:3}" > "$1.log" 2>&1; rc=$?
+            grep -E '^error|^  *-->|panicked|FAILED|^test result' "$1.log" | head -40
+            n=$(grep -oE '^test result: ok\. [0-9]+' "$1.log" | grep -oE '[0-9]+$'); echo "$1 rc=$rc passed=${n:-0}"
+            [ $rc = 0 ] && [ "${n:-0}" -ge "$2" ] || { echo "::error::$1 tests"; grep -A12 -E '^error' "$1.log" | head -80; bad=1; }
+          }
+          t perry-codegen 10 int_lane_loop
+          t perry-runtime 20 doe:: node_stream
+          exit $bad

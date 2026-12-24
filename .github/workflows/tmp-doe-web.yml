@@ -224,6 +224,7 @@ jobs:
           - { arm: 'off', doe: '' }
           - { arm: wire, doe: 'httpbase,streamwire' }
           - { arm: read, doe: 'readstream' }
+          - { arm: three, doe: 'fetchowner,streamstate,strloop' }
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -254,7 +255,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/perry" results; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
           npm ci --ignore-scripts --no-audit --no-fund || exit 1
           export PERRY_BIN="$RUNNER_TEMP/perry/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
-          python3 scripts/parity.py run node-suite/events node-suite/stream node-suite/fs node-suite/http --mode fast --jobs 2 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
+          python3 scripts/parity.py run node-suite/events node-suite/stream node-suite/fs node-suite/http node-suite/fetch node-suite/string --mode fast --jobs 2 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
           [ -s results/parity.json ]
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
@@ -272,7 +273,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: for a in off wire read; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
+        run: for a in off wire read three; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
       - name: Compare by name
         shell: bash
         run: |
@@ -281,9 +282,9 @@ jobs:
           load = lambda a: {x['id']: x['status'] for x in json.load(open(f'all/{a}/parity.json'))['results']}
           off, bad = load('off'), 0
           if len(off) < 1000: print('::error::too few cases ran'); bad = 1
-          for case in ('list-changes-during-emit', 'list-forms'):
-              if off.get(f'node-suite/events/listeners/{case}') is None: print(f'::error::{case} did not run'); bad = 1
-          for arm in ('wire', 'read'):
+          for case in ('events/listeners/list-changes-during-emit', 'events/listeners/list-forms', 'fetch/handles/reads-of-any-receiver', 'stream/async-iter/emitter-and-iterator-state', 'string/integer-loops'):
+              if off.get(f'node-suite/{case}') is None: print(f'::error::{case} did not run'); bad = 1
+          for arm in ('wire', 'read', 'three'):
               on = load(arm); print(arm, len(on), 'cases, off', len(off))
               for i in sorted(off.keys() | on.keys()):
                   if off.get(i) != on.get(i):

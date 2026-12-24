@@ -28,7 +28,6 @@ factors! {
     READ_STREAM = 5, "readstream";
     FETCH_OWNER = 6, "fetchowner";
     STREAM_STATE = 7, "streamstate";
-    // 6 and 7 belong to other branches of the experiment.
     STR_LOOP = 8, "strloop";
 }
 

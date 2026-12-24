@@ -12,8 +12,8 @@ measured; a load that differs is left out and turns the job red.
 """
 import argparse, http.client, itertools, json, os, platform, random, re, signal, subprocess, sys, time, zlib
 
-# The factors that can touch the program; each kind is a full factorial of them.
-FACTORS = ["httpbase", "streamwire", "readstream"]
+# Everything off and everything on, or with --full every combination.
+FACTORS = ["httpbase", "streamwire", "readstream", "fetchowner", "streamstate", "strloop"]
 KINDS = {  # per load: path, warm-up, counted and timed units
     "http": {"headers": ("/a/#", 100, 1000, 4000)},
     "pipe": {"file": ("/x/#", 100, 1000, 3000)},
@@ -23,9 +23,10 @@ KINDS = {  # per load: path, warm-up, counted and timed units
 ap = argparse.ArgumentParser()
 ap.add_argument("kind", choices=KINDS); ap.add_argument("program"); ap.add_argument("out"); ap.add_argument("--facts", default="off")
 ap.add_argument("--rounds", type=int, default=10); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--node", required=True); ap.add_argument("--port", type=int, default=4700)
+ap.add_argument("--full", action="store_true")
 a = ap.parse_args()
 LOADS = KINDS[a.kind]
-treatments = [",".join(f for f, on in zip(FACTORS, bits) if on) for bits in itertools.product((0, 1), repeat=len(FACTORS))]
+treatments = [",".join(f for f, on in zip(FACTORS, bits) if on) for bits in (itertools.product((0, 1), repeat=len(FACTORS)) if a.full else [(0,) * len(FACTORS), (1,) * len(FACTORS)])]
 rng = random.Random(f"{a.seed} {a.kind} {a.facts}")
 FIRST = next(iter(LOADS))
 MAC = platform.system() == "Darwin"
