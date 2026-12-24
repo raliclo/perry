@@ -17,7 +17,7 @@ const second = (...values: number[]) => {
       this.values = values;
     }
   }
-  return [Reflect.construct(P, [1, 2]), Reflect.construct(P, [0, ...values]), Reflect.construct(P, [, 3] as any)];
+  return [Reflect.construct(P, [1, 2]), Reflect.construct(P, [0, ...values]), Reflect.construct(P, [, 3])];
 };
 const captured = (from: string) => {
   class P {
