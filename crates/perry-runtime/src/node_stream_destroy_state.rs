@@ -21,7 +21,10 @@ pub(super) extern "C" fn ns_destroy_error_microtask(
     let stream = scope.root_nanbox_u64(js_closure_get_capture_ptr(closure, 0) as u64);
     let err = js_closure_get_capture_f64(closure, 1);
     let bits = err.to_bits();
-    if bits != TAG_UNDEFINED && bits != TAG_NULL {
+    if bits != TAG_UNDEFINED
+        && bits != TAG_NULL
+        && super::write_state::first_error_event(stream.get_nanbox_f64())
+    {
         let err = scope.root_nanbox_f64(err);
         set_hidden_value(
             stream.get_nanbox_f64(),
@@ -95,6 +98,8 @@ pub(super) fn destroy_stream(stream: f64, err: f64) {
         }
         return;
     }
+    // Also on a stream that closed itself: it was not destroyed in node yet.
+    set_hidden_value(stream, Slot::DestroyCalled, f64::from_bits(TAG_TRUE));
     if has_truthy_hidden(stream, Slot::Destroyed) {
         return;
     }

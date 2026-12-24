@@ -279,6 +279,18 @@ pub extern "C" fn js_node_stream_finished(args: *const crate::array::ArrayHeader
     let readable_key = crate::runtime_state_key!(b"readable");
     let watch_finish = get_hidden_value(options.get_nanbox_f64(), readable_key)
         .is_some_and(|v| v.to_bits() == TAG_FALSE);
+    let signal =
+        options_signal(options.get_nanbox_f64()).map(|signal| scope.root_nanbox_f64(signal));
+    if signal.is_some() {
+        // node's `once(callback)`: the stream's events and the signal share it.
+        let called = scope.root_nanbox_f64(f64::from_bits(TAG_FALSE));
+        let once = rooted_closure(
+            &scope,
+            crate::fn_info!(ns_finished_once, 1; with_declared(1)),
+            &[&callback, &called],
+        );
+        callback.set_nanbox_f64(once.get_nanbox_f64());
+    }
     if watch_close || watch_finish {
         add_finished_once_listeners(
             stream.get_nanbox_f64(),
@@ -296,10 +308,10 @@ pub extern "C" fn js_node_stream_finished(args: *const crate::array::ArrayHeader
             callback.get_nanbox_f64(),
         );
     }
-    if let Some(signal) = options_signal(options.get_nanbox_f64()) {
+    if let Some(signal) = signal {
         add_finished_signal_abort_listener(
             stream.get_nanbox_f64(),
-            signal,
+            signal.get_nanbox_f64(),
             callback.get_nanbox_f64(),
         );
     }

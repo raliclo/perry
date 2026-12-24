@@ -601,7 +601,13 @@ extern "C" fn ns_base_destroy2(
 /// `_undestroy()`: node's `destroyImpl.undestroy` — the stream is live again.
 extern "C" fn ns_undestroy0(_c: *const ClosureHeader, this: crate::closure::JsThis) -> f64 {
     let stream = this.as_f64();
-    for slot in [Slot::Destroyed, Slot::Closed, STREAM_CLOSE_EMITTED_KEY] {
+    for slot in [
+        Slot::Destroyed,
+        Slot::DestroyCalled,
+        Slot::ErrorEventEmitted,
+        Slot::Closed,
+        STREAM_CLOSE_EMITTED_KEY,
+    ] {
         set_hidden_value(stream, slot, f64::from_bits(TAG_FALSE));
     }
     set_hidden_value(stream, hidden_error_key(), f64::from_bits(TAG_UNDEFINED));

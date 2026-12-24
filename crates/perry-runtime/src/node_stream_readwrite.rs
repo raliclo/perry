@@ -1125,10 +1125,11 @@ pub(super) fn readable_hidden_error(value: f64) -> Option<f64> {
 }
 
 /// node's `errored`: set by `destroy(err)` itself, before 'error' is emitted.
+/// It keeps that error when `_destroy` hands its callback another one.
 /// Code that would stop listening for the event asks
 /// [`readable_hidden_error`] instead, or nobody would hear it.
 pub(super) fn errored_value(stream: f64) -> Option<f64> {
-    readable_hidden_error(stream).or_else(|| get_hidden_value(stream, Slot::DestroyError))
+    get_hidden_value(stream, Slot::DestroyError).or_else(|| readable_hidden_error(stream))
 }
 
 pub(super) fn stream_hidden_ended(value: f64) -> bool {

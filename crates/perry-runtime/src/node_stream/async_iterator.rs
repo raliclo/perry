@@ -673,8 +673,16 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     // Already-terminal-before-attach: no future event will reach our listeners,
     // so seed the terminal state directly. A destroyed stream hands out no more
     // chunks, and a listener that threw may have kept 'close' from being emitted.
+    // Once 'close' is past, the error of `destroy(err)` counts even if
+    // `_destroy` dropped it and no 'error' came.
     if stream_destroyed(stream) || !readable_chunks_nonempty(stream) {
-        if let Some(err) = readable_hidden_error(stream) {
+        let past = has_truthy_hidden(stream, super::state_view::STREAM_CLOSE_EMITTED_KEY);
+        let err = if past {
+            errored_value(stream)
+        } else {
+            readable_hidden_error(stream)
+        };
+        if let Some(err) = err {
             iterator_set_error(iterator, err);
             return;
         }
@@ -686,21 +694,35 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
         && !has_truthy_hidden(stream, super::state_view::STREAM_CLOSE_EMITTED_KEY)
     {
         // 'error' and 'close' are still to come, and the listeners are there.
-        // Only a stream with `emitClose: false` may emit neither.
+        // A stream with `emitClose: false` may emit neither (`_destroy` can drop
+        // the error), so its iterator fails now.
         if !stream_emit_close_enabled(stream) {
-            if errored_value(stream).is_none() {
-                let scope = crate::gc::RuntimeHandleScope::new();
-                let iterator = scope.root_nanbox_f64(iterator);
-                let reason = pipeline_premature_close_error();
-                iterator_set_error(iterator.get_nanbox_f64(), reason);
-            } else if has_truthy_hidden(stream, Slot::Closed) {
-                // `_destroy` is done and may have dropped the error: settle as
-                // on 'close', after the 'error' that is queued if it did not.
-                let on_close = crate::runtime_state_key!(READABLE_ITERATOR_CLOSE_CB_KEY);
-                if let Some(listener) = get_hidden_value(iterator, on_close) {
-                    crate::builtins::js_queue_microtask(raw_ptr_from_value(listener) as i64);
+            let scope = crate::gc::RuntimeHandleScope::new();
+            let iterator = scope.root_nanbox_f64(iterator);
+            let stream = scope.root_nanbox_f64(stream);
+            if let Some(err) = errored_value(stream.get_nanbox_f64()) {
+                iterator_set_error(iterator.get_nanbox_f64(), err);
+                // The iterator's own listeners go with the rejection. An 'error'
+                // that does come must still find one; node keeps its listener
+                // only on a stream that destroys itself.
+                if !stream_auto_destroy_enabled(stream.get_nanbox_f64()) {
+                    return;
                 }
+                let ignore = js_closure_alloc(
+                    crate::fn_info!(ns_ignore_late_error, 1; with_declared(1)),
+                    0,
+                );
+                let ignore = scope.root_nanbox_f64(box_pointer(ignore as *const u8));
+                let error = string_value(b"error");
+                add_stream_listener_for_event(
+                    stream.get_nanbox_f64(),
+                    error,
+                    ignore.get_nanbox_f64(),
+                );
+                return;
             }
+            let reason = pipeline_premature_close_error();
+            iterator_set_error(iterator.get_nanbox_f64(), reason);
         }
         return;
     }
@@ -725,6 +747,14 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     // Start flow: delivers any already-buffered chunks via `data` (on the
     // resume/drain microtask) and schedules `end` if the source is finite.
     resume_iterator_source(stream.get_nanbox_f64());
+}
+
+extern "C" fn ns_ignore_late_error(
+    _closure: *const ClosureHeader,
+    _this: crate::closure::JsThis,
+    _err: f64,
+) -> f64 {
+    f64::from_bits(TAG_UNDEFINED)
 }
 
 fn remove_iterator_listener(

@@ -406,6 +406,24 @@ extern "C" fn ns_readable_resume_tick(
     f64::from_bits(TAG_UNDEFINED)
 }
 
+/// The callback of a `finished()` with a signal, which runs once.
+extern "C" fn ns_finished_once(
+    closure: *const ClosureHeader,
+    this: crate::closure::JsThis,
+    err: f64,
+) -> f64 {
+    if closure.is_null() || js_closure_get_capture_f64(closure, 1).to_bits() == TAG_TRUE {
+        return f64::from_bits(TAG_UNDEFINED);
+    }
+    js_closure_set_capture_f64(closure as *mut ClosureHeader, 1, f64::from_bits(TAG_TRUE));
+    let callback = js_closure_get_capture_f64(closure, 0);
+    if err.to_bits() == TAG_UNDEFINED {
+        call_listener_args(this.as_f64(), callback, &[])
+    } else {
+        call_listener_args(this.as_f64(), callback, &[err])
+    }
+}
+
 extern "C" fn ns_finished_error_false_close(
     closure: *const ClosureHeader,
     _this: crate::closure::JsThis,

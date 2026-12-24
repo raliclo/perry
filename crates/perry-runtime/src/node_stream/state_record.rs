@@ -65,9 +65,13 @@ stream_slots! {
     TransformFlag,
     ReadableSourceIterator,
     ReadableError,
-    /// The error `destroy(err)` was given, until 'error' is emitted: `errored`
-    /// reads it, and whoever waits for the event does not see it yet.
+    /// The error `destroy(err)` was given. `errored` reads it; whoever waits for
+    /// 'error' reads `ReadableError`, set when that event is emitted.
     DestroyError,
+    /// `destroy()` ran; not set when the stream closed itself after `end()`.
+    DestroyCalled,
+    /// node's `errorEmitted`: the stream itself emitted 'error', which it does once.
+    ErrorEventEmitted,
     ReadableSignal,
     ReadableRead,
     ReadableReadInvoked,

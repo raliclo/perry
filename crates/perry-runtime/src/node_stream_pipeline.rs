@@ -330,11 +330,17 @@ fn pipeline_destination_closed(stage: f64) -> bool {
     stream_destroyed(stage) && (errored_value(stage).is_some() || !ended_unread(stage))
 }
 
+/// The error 'error' was emitted with (`_destroy` may have replaced the one
+/// `destroy()` was given), else the one still to be emitted.
+fn pipeline_stage_error(stream: f64) -> Option<f64> {
+    readable_hidden_error(stream).or_else(|| errored_value(stream))
+}
+
 /// Why chunks written to a destroyed `stream` are lost; its `write()` reports
 /// that to the write's callback only. A finished stream lost nothing yet
 /// unless another chunk is to come.
 fn lost_destination_error(stream: f64, has_chunk: bool) -> Option<f64> {
-    if let Some(err) = errored_value(stream) {
+    if let Some(err) = pipeline_stage_error(stream) {
         return Some(err);
     }
     if !stream_destroyed(stream) {
@@ -800,7 +806,7 @@ pub(super) fn write_pipeline_chunks_to_stream(
             f64::from_bits(TAG_UNDEFINED),
         );
     }
-    if let Some(err) = errored_value(stream.get_nanbox_f64()) {
+    if let Some(err) = pipeline_stage_error(stream.get_nanbox_f64()) {
         Err(err)
     } else {
         Ok(())

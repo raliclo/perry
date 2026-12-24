@@ -229,10 +229,11 @@ fn reject_write_after_end(stream: f64, callback: f64) {
 
 /// A Duplex or Transform that ended while nobody reads it. Perry closes it at
 /// `end()`; in node its readable side has not ended, so it is not destroyed
-/// and an error still reaches `'error'`.
+/// and an error still reaches `'error'`, until `destroy()` runs.
 pub(super) fn ended_unread(stream: f64) -> bool {
     js_node_stream_has_readable_side(stream)
         && has_truthy_hidden(stream, hidden_finish_emitted_key())
+        && !has_truthy_hidden(stream, Slot::DestroyCalled)
         && readable_flowing_value(stream).to_bits() == TAG_NULL
         && stream_listener_count_for_event(stream, literal_string_value(b"readable")) == 0
 }
@@ -336,14 +337,25 @@ fn write_error_closure(info: *const crate::closure::JsFunctionInfo, target: f64,
     closure as i64
 }
 
+/// Marks node's `errorEmitted`; false when the stream emitted its error before.
+pub(super) fn first_error_event(stream: f64) -> bool {
+    let first = !has_truthy_hidden(stream, Slot::ErrorEventEmitted);
+    set_flag(stream, Slot::ErrorEventEmitted, true);
+    first
+}
+
 /// node's `emitErrorNT` for a stream that is not destroyed by the error.
 extern "C" fn ns_emit_error_tick(
     closure: *const ClosureHeader,
     _this: crate::closure::JsThis,
 ) -> f64 {
-    let stream = js_closure_get_capture_f64(closure, 0);
-    let err = js_closure_get_capture_f64(closure, 1);
-    let _ = emit_stream_event(stream, literal_string_value(b"error"), &[err]);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let [stream, err] =
+        [0, 1].map(|i| scope.root_nanbox_f64(js_closure_get_capture_f64(closure, i)));
+    if first_error_event(stream.get_nanbox_f64()) {
+        let error = literal_string_value(b"error");
+        let _ = emit_stream_event(stream.get_nanbox_f64(), error, &[err.get_nanbox_f64()]);
+    }
     f64::from_bits(TAG_UNDEFINED)
 }
 
@@ -499,8 +511,17 @@ pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err:
     );
     let e = err.get_nanbox_f64();
     if e.to_bits() != TAG_UNDEFINED && e.to_bits() != TAG_NULL {
+        let destroyed = stream_destroyed(s.get_nanbox_f64());
+        if destroyed && errored_value(s.get_nanbox_f64()).is_none() {
+            set_hidden_value(s.get_nanbox_f64(), Slot::DestroyError, e);
+        }
         if is_callable_value(callback.get_nanbox_f64()) {
-            call_write_callback(callback.get_nanbox_f64(), e);
+            call_write_callback(callback.get_nanbox_f64(), err.get_nanbox_f64());
+        }
+        if destroyed {
+            // `destroy()` left the writes behind this one to its completion.
+            error_buffer(s.get_nanbox_f64());
+            return;
         }
         destroy_stream(s.get_nanbox_f64(), err.get_nanbox_f64());
         return;
