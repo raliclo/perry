@@ -3,7 +3,7 @@ import { exec, execFile } from "node:child_process";
 import cp from "node:child_process";
 process.on("uncaughtException", (e: any) => console.log("uncaught", e.message, e.code));
 const show = (name: string, child: any) => new Promise<void>((done) => {
-  console.log(name, typeof child, child?.constructor?.name, typeof child?.pid, child?.exitCode, child?.stdin?.writable, child?.stdout?.readable);
+  console.log(name, typeof child, typeof child?.pid, child?.exitCode, child?.stdin?.writable, child?.stdout?.readable);
   if (typeof child !== "object") return done();
   let out = "", err = "";
   child.stdout?.on("data", (d: any) => { out += typeof d + ":" + d; });
