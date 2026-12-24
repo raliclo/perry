@@ -120,13 +120,15 @@ impl Visit for Runnable {
 
     // `exports.make = make` runs nothing. Compiled CommonJS starts with such
     // stores, and each would cost the classes of the module their static form.
+    // A store in any other object can meet a setter that calls the function.
     fn visit_assign_expr(&mut self, assign: &ast::AssignExpr) {
         assign.left.visit_with(self);
-        let stored = matches!(
+        let exported = matches!(
             &assign.left,
-            ast::AssignTarget::Simple(ast::SimpleAssignTarget::Member(_))
+            ast::AssignTarget::Simple(ast::SimpleAssignTarget::Member(member))
+                if stores_an_export(member)
         );
-        if !(stored && assign.right.is_ident()) {
+        if !(exported && assign.right.is_ident()) {
             assign.right.visit_with(self);
         }
     }
@@ -138,6 +140,16 @@ impl Visit for Runnable {
         method.key.visit_with(self);
     }
     fn visit_private_method(&mut self, _: &ast::PrivateMethod) {}
+}
+
+/// `exports.name`, `module.exports` or `module.exports.name`.
+fn stores_an_export(member: &ast::MemberExpr) -> bool {
+    let is_module_exports = |member: &ast::MemberExpr| {
+        member.obj.is_ident_ref_to("module") && member.prop.is_ident_with("exports")
+    };
+    is_module_exports(member)
+        || member.obj.is_ident_ref_to("exports")
+        || matches!(&*member.obj, ast::Expr::Member(object) if is_module_exports(object))
 }
 
 /// The declared identifiers, by offset, of `stmts`' own classes that a
