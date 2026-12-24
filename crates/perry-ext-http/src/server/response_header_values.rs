@@ -12,14 +12,38 @@ use perry_ffi::{
 };
 use std::collections::HashMap;
 
+unsafe extern "C" {
+    fn perry_doe_bits() -> u32;
+}
+/// Experiment factor `httpbase`: one string per header name, and one snapshot
+/// for the wire and `_header`.
+pub(crate) fn lean_headers() -> bool {
+    // SAFETY: reads the process-wide switches.
+    unsafe { perry_doe_bits() & (1 << 2) != 0 }
+}
+
+/// Up to this many lean names are searched in place; more get the index.
+const SCANNED_NAMES: usize = 16;
+
 #[derive(Clone)]
 struct HeaderName {
+    /// Empty for a lean name, whose lowercase form is derived.
     lower: String,
     original: String,
+}
+impl HeaderName {
+    fn lower(&self) -> std::borrow::Cow<'_, str> {
+        if self.lower.is_empty() {
+            self.original.to_ascii_lowercase().into()
+        } else {
+            self.lower.as_str().into()
+        }
+    }
 }
 #[derive(Default)]
 pub(crate) struct HeaderFields {
     entries: Vec<HeaderName>,
+    /// Empty while the names are few and lean: then `entries` is searched.
     positions: HashMap<String, u32>,
     /// The heap bytes of the name strings (`entries`' two names and the
     /// `positions` key of each), kept as they change so the response's
@@ -31,6 +55,38 @@ impl HeaderFields {
         self.entries.capacity() * std::mem::size_of::<HeaderName>()
             + self.positions.capacity() * std::mem::size_of::<(String, u32)>()
             + self.name_bytes
+    }
+    /// The slot of a lowercase name.
+    fn position(&self, lower: &str) -> Option<u32> {
+        if self.positions.is_empty() {
+            self.entries
+                .iter()
+                .position(|e| e.original.eq_ignore_ascii_case(lower))
+                .map(|i| i as u32)
+        } else {
+            self.positions.get(lower).copied()
+        }
+    }
+    fn push_lean(&mut self, original: &str, slot: u32) {
+        if self.entries.capacity() == 0 {
+            self.entries.reserve(8);
+        }
+        let original = original.to_string();
+        self.name_bytes += original.capacity();
+        self.entries.push(HeaderName {
+            lower: String::new(),
+            original,
+        });
+        if !self.positions.is_empty() {
+            self.index(slot);
+        } else if self.entries.len() > SCANNED_NAMES {
+            (0..self.entries.len() as u32).for_each(|slot| self.index(slot));
+        }
+    }
+    fn index(&mut self, slot: u32) {
+        let key = self.entries[slot as usize].lower().into_owned();
+        self.name_bytes += key.capacity();
+        self.positions.insert(key, slot);
     }
     fn push(&mut self, lower: String, original: String, slot: u32) {
         let key = lower.clone();
@@ -49,12 +105,15 @@ impl HeaderFields {
     }
     fn remove(&mut self, index: u32) {
         let removed = self.entries.remove(index as usize);
-        if let Some((key, _)) = self.positions.remove_entry(&removed.lower) {
+        if let Some((key, _)) = self.positions.remove_entry(removed.lower().as_ref()) {
             self.name_bytes -= key.capacity();
         }
         self.name_bytes -= removed.lower.capacity() + removed.original.capacity();
+        if self.positions.is_empty() {
+            return;
+        }
         for (i, name) in self.entries.iter().enumerate().skip(index as usize) {
-            *self.positions.get_mut(&name.lower).unwrap() = i as u32;
+            *self.positions.get_mut(name.lower().as_ref()).unwrap() = i as u32;
         }
     }
 }
@@ -210,11 +269,7 @@ pub(crate) fn set(handle: i64, name: &str, value: f64) {
         &lower_owned
     };
     let (state, old) = data(owner.get());
-    let open_slot = state.map(|s| {
-        s.header_fields
-            .as_ref()
-            .and_then(|f| f.positions.get(lower).copied())
-    });
+    let open_slot = state.map(|s| s.header_fields.as_ref().and_then(|f| f.position(lower)));
     let start = offset(owner.get());
     let values = scope.root_nanbox(if old.to_bits() == TAG_UNDEFINED {
         if is_legacy_response_handle(owner.get()) {
@@ -248,10 +303,14 @@ pub(crate) fn set(handle: i64, name: &str, value: f64) {
             let slot = array_len(values.get()) - start;
             push_record(owner, values, value);
             if let Some(state) = response_state_mut(owner.get()) {
-                state
+                let fields = state
                     .header_fields
-                    .get_or_insert_with(HeaderFields::default)
-                    .push(lower.to_string(), name.to_string(), slot);
+                    .get_or_insert_with(HeaderFields::default);
+                if lean_headers() {
+                    fields.push_lean(name, slot);
+                } else {
+                    fields.push(lower.to_string(), name.to_string(), slot);
+                }
             }
         }
         heap::restate(owner.get());
@@ -288,10 +347,7 @@ pub(crate) fn set(handle: i64, name: &str, value: f64) {
 pub(crate) fn lookup(handle: i64, name: &str) -> f64 {
     let (state, values) = data(handle);
     let slot = match state {
-        Some(s) => s
-            .header_fields
-            .as_ref()
-            .and_then(|f| f.positions.get(name).copied()),
+        Some(s) => s.header_fields.as_ref().and_then(|f| f.position(name)),
         None => closed_position(closed_names(handle), name),
     };
     slot.map_or(undef(), |i| array_get(values, offset(handle) + i))
@@ -300,7 +356,7 @@ pub(crate) fn has(handle: i64, name: &str) -> bool {
     if let Some(s) = response_state(handle) {
         s.header_fields
             .as_ref()
-            .is_some_and(|f| f.positions.contains_key(name))
+            .is_some_and(|f| f.position(name).is_some())
     } else {
         closed_position(closed_names(handle), name).is_some()
     }
@@ -322,11 +378,7 @@ pub(crate) fn remove(handle: i64, name: &str) {
     let scope = TransientRootScope::enter();
     let owner = scope.root_addr(handle);
     let (state, values) = data(owner.get());
-    let open = state.map(|s| {
-        s.header_fields
-            .as_ref()
-            .and_then(|f| f.positions.get(name).copied())
-    });
+    let open = state.map(|s| s.header_fields.as_ref().and_then(|f| f.position(name)));
     let values = scope.root_nanbox(values);
     if let Some(slot) = open {
         if let Some(i) = slot {
@@ -360,9 +412,8 @@ pub(crate) fn append(handle: i64, name: &str, value: f64) {
         let spelling = response_state(owner.get())
             .and_then(|s| {
                 s.header_fields.as_ref().and_then(|f| {
-                    f.positions
-                        .get(&lower)
-                        .map(|i| f.entries[*i as usize].original.clone())
+                    f.position(&lower)
+                        .map(|i| f.entries[i as usize].original.clone())
                 })
             })
             .unwrap_or_else(|| name.to_string());
@@ -392,9 +443,8 @@ pub(crate) fn append(handle: i64, name: &str, value: f64) {
         let spelling = response_state(owner.get())
             .and_then(|s| {
                 s.header_fields.as_ref().and_then(|f| {
-                    f.positions
-                        .get(&lower)
-                        .map(|i| f.entries[*i as usize].original.clone())
+                    f.position(&lower)
+                        .map(|i| f.entries[i as usize].original.clone())
                 })
             })
             .unwrap_or_else(|| name.to_string());
@@ -420,7 +470,7 @@ fn lower_names(handle: i64) -> Vec<String> {
         return s
             .header_fields
             .as_ref()
-            .map(|f| f.entries.iter().map(|e| e.lower.clone()).collect())
+            .map(|f| f.entries.iter().map(|e| e.lower().into_owned()).collect())
             .unwrap_or_default();
     }
     let keys = closed_names(handle);
@@ -504,11 +554,89 @@ pub(crate) fn take_wire_headers(handle: i64) -> Vec<(String, String)> {
     }
 }
 
+/// The text of a value that needs no program code and no collected memory.
+fn plain_text(value: f64) -> Option<String> {
+    let v = JsValue::from_bits(value.to_bits());
+    if v.is_string() || v.is_short_string() {
+        return v.to_owned_string();
+    }
+    let n = v.is_number().then(|| v.to_number())?;
+    (n.fract() == 0.0 && n.abs() < 9e15).then(|| (n as i64).to_string())
+}
+
+/// [`snapshot`] of a response whose headers are all plain: read in place, as
+/// nothing here allocates collected memory or calls the program. `None` for
+/// any other, before anything was observed.
+fn plain_snapshot(handle: i64) -> Option<Vec<(String, String)>> {
+    let state = response_state(handle)?;
+    let fields = state.header_fields.as_ref()?;
+    if !state.native_headers.is_empty() || fields.entries.is_empty() {
+        return None;
+    }
+    let (values, start) = (records(handle), offset(handle));
+    let mut result = Vec::with_capacity(fields.entries.len() + 3);
+    for (i, name) in fields.entries.iter().enumerate() {
+        // An array-index name sorts before the others.
+        if name
+            .original
+            .bytes()
+            .next()
+            .is_none_or(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let value = plain_text(array_get(values, start + i as u32))?;
+        result.push((name.original.clone(), value));
+    }
+    if state.send_date && fields.position("date").is_none() {
+        let now = httpdate::fmt_http_date(std::time::SystemTime::now());
+        result.push(("Date".to_string(), now));
+    }
+    Some(result)
+}
+
+/// The `_header` text of a head whose wire fields are `headers`, before a
+/// synthesized `Content-Length` (`length`) is appended to them. `None` when
+/// it has to be rendered from the response again.
+pub(crate) fn header_text(
+    state: &ResponseState,
+    headers: &mut Vec<(String, String)>,
+    length: Option<&str>,
+) -> Option<Vec<u8>> {
+    // `native_headers` holds at most the synthesized length itself.
+    if !lean_headers()
+        || state.header_committed
+        || state.committed_headers.is_some()
+        || state.native_headers.len() != usize::from(length.is_some())
+    {
+        return None;
+    }
+    let Some(length) = length else {
+        return super::super::response_end::render_fields(state, headers);
+    };
+    // In `_header` the length stands before the synthesized date.
+    let dated = state.send_date
+        && state
+            .header_fields
+            .as_ref()
+            .is_none_or(|f| f.position("date").is_none());
+    let at = headers.len() - usize::from(dated);
+    headers.insert(at, ("Content-Length".into(), length.into()));
+    let text = super::super::response_end::render_fields(state, headers);
+    headers.remove(at);
+    text
+}
+
 /// Render originals only when committing a head. No stringify/parse roundtrip:
 /// array identity and changes made before writeHead are therefore observable.
 pub(crate) fn snapshot(handle: i64) -> Vec<(String, String)> {
     if let Some(headers) = response_state(handle).and_then(|s| s.committed_headers.as_ref()) {
         return headers.clone();
+    }
+    if lean_headers() {
+        if let Some(headers) = plain_snapshot(handle) {
+            return headers;
+        }
     }
     let scope = TransientRootScope::enter();
     let owner = scope.root_addr(handle);
@@ -516,7 +644,14 @@ pub(crate) fn snapshot(handle: i64) -> Vec<(String, String)> {
         .map(|s| s.snapshot_headers())
         .unwrap_or_default();
     let entries = response_state(owner.get())
-        .and_then(|s| s.header_fields.as_ref().map(|f| f.entries.clone()))
+        .and_then(|s| s.header_fields.as_ref())
+        .map(|f| {
+            let name = |e: &HeaderName| HeaderName {
+                lower: e.lower().into_owned(),
+                original: e.original.clone(),
+            };
+            f.entries.iter().map(name).collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     if entries.is_empty() {
         return native;
@@ -709,5 +844,51 @@ mod header_value_bytes_tests {
         assert!(!ok(b"\xc3"));
         assert!(!ok(b"\xc3a"));
         assert!(!ok(b"\x80"));
+    }
+}
+
+#[cfg(test)]
+mod header_fields_tests {
+    use super::HeaderFields;
+
+    fn check(f: &HeaderFields, names: &[String]) {
+        assert_eq!(f.entries.len(), names.len());
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(f.entries[i].original, *name);
+            assert_eq!(f.entries[i].lower(), name.to_ascii_lowercase());
+            assert_eq!(f.position(&name.to_ascii_lowercase()), Some(i as u32));
+        }
+        assert_eq!(f.position("x-absent"), None);
+        let bytes = |e: &super::HeaderName| e.lower.capacity() + e.original.capacity();
+        let keys: usize = f.positions.keys().map(String::capacity).sum();
+        let held = f.entries.iter().map(bytes).sum::<usize>() + keys;
+        assert_eq!(f.name_bytes, held);
+    }
+
+    #[test]
+    fn lean_names_answer_as_indexed_names() {
+        for count in [1, 15, 16, 17, 40] {
+            let (mut lean, mut full) = (HeaderFields::default(), HeaderFields::default());
+            let mut names: Vec<String> = (0..count).map(|i| format!("X-Name-{i}")).collect();
+            for (i, name) in names.iter().enumerate() {
+                lean.push_lean(name, i as u32);
+                full.push(name.to_ascii_lowercase(), name.clone(), i as u32);
+            }
+            check(&lean, &names);
+            check(&full, &names);
+            names[0] = "x-NAME-0".to_string();
+            lean.set_original(0, &names[0]);
+            full.set_original(0, &names[0]);
+            check(&lean, &names);
+            check(&full, &names);
+            while !names.is_empty() {
+                let i = names.len() / 2;
+                names.remove(i);
+                lean.remove(i as u32);
+                full.remove(i as u32);
+                check(&lean, &names);
+                check(&full, &names);
+            }
+        }
     }
 }
