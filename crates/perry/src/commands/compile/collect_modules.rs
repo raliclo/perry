@@ -819,6 +819,13 @@ fn collect_module_one(
         .as_ref()
         .unwrap_or(solid_module.as_ref().unwrap_or(ast_module));
     let reach = perry_hir::realm_reach::scan(dynamic_ast, perry_codegen::realm_manifest::REALM);
+    if reach.names.contains("node:events")
+        || reach
+            .top
+            .contains(&perry_hir::realm_reach::RealmTop::DynamicModule)
+    {
+        ctx.possible_events_loads.insert(canonical.clone());
+    }
     for module in &reach.loaded {
         ctx.uses_dns |= is_dns(module);
         if perry_hir::requires_stdlib(module) {
