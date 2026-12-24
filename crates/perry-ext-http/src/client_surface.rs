@@ -5,19 +5,21 @@ use super::*;
 /// `IncomingMessage.setEncoding(encoding)` for client responses. The same
 /// static `IncomingMessage` class tag is used for server requests, so a client
 /// registry miss is forwarded to the server-side handle implementation.
+/// Returns the message.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_http_incoming_message_set_encoding(
     handle: Handle,
     encoding_ptr: *const StringHeader,
-) -> Handle {
+) -> f64 {
     unsafe {
-        if let Some(v) = crate::server::request_payload::call(
+        if let Some(message) = crate::server::request_payload::call(
             handle,
             b"setEncoding",
             &[crate::server::request_payload::string_arg(encoding_ptr)],
         ) {
-            return (v.to_bits() & crate::server::request_payload::PTR_MASK) as i64;
+            return message;
         }
+        let this = crate::server::handle_to_pointer_f64(handle);
         let encoding = read_str(encoding_ptr).unwrap_or_else(|| "utf8".to_string());
         let mut matched = false;
         with_handle_mut::<IncomingMessageHandle, _, _>(handle, |res| {
@@ -26,7 +28,7 @@ pub unsafe extern "C" fn js_http_incoming_message_set_encoding(
             matched = true;
         });
         if matched {
-            return handle;
+            return this;
         }
 
         unsafe extern "C" {
@@ -36,7 +38,7 @@ pub unsafe extern "C" fn js_http_incoming_message_set_encoding(
         if js_ext_http_incoming_message_is_handle(handle) != 0 {
             js_node_http_im_set_encoding(handle, encoding_ptr);
         }
-        handle
+        this
     }
 }
 

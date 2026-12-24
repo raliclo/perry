@@ -702,17 +702,15 @@ pub extern "C" fn js_node_http_im_pause(handle: i64) {
     }
 }
 
-/// Chainable `req.pause()` — Node's `Readable.pause()` returns `this`, so
-/// `res.pause().on(...)` keeps flowing. Returns the receiver handle (boxed
-/// as a pointer via the `NR_PTR` row) instead of `undefined`/a raw number.
-/// Mirrors `js_node_http_res_set_header_self` (#5011/#2129 self-return).
+/// `message.pause()` of a request or a client response. Returns the message,
+/// boxed as what it is: a heap object or a registry id.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_node_http_im_pause_self(handle: i64) -> i64 {
-    if let Some(v) = crate::server::request_payload::call(handle, b"pause", &[]) {
-        return (v.to_bits() & crate::server::request_payload::PTR_MASK) as i64;
+pub extern "C" fn js_node_http_im_pause_self(handle: i64) -> f64 {
+    if let Some(message) = crate::server::request_payload::call(handle, b"pause", &[]) {
+        return message;
     }
     js_node_http_im_pause(handle);
-    handle
+    handle_to_pointer_f64(handle)
 }
 
 /// `req.resume()` — let the body flow from the next turn on.
@@ -735,18 +733,15 @@ pub extern "C" fn js_node_http_im_resume(handle: i64) {
     }
 }
 
-/// Chainable `req.resume()` — Node's `Readable.resume()` returns `this`, so
-/// the canonical `res.resume().on('end', …)` body-drain chain keeps flowing.
-/// Returns the receiver handle (boxed as a pointer via the `NR_PTR` row)
-/// instead of `undefined`/a raw number. Mirrors
-/// `js_node_http_res_set_header_self` (#5011/#2129 self-return).
+/// `message.resume()` of a request or a client response. Returns the message,
+/// as [`js_node_http_im_pause_self`] does.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_node_http_im_resume_self(handle: i64) -> i64 {
-    if let Some(v) = crate::server::request_payload::call(handle, b"resume", &[]) {
-        return (v.to_bits() & crate::server::request_payload::PTR_MASK) as i64;
+pub extern "C" fn js_node_http_im_resume_self(handle: i64) -> f64 {
+    if let Some(message) = crate::server::request_payload::call(handle, b"resume", &[]) {
+        return message;
     }
     js_node_http_im_resume(handle);
-    handle
+    handle_to_pointer_f64(handle)
 }
 
 /// `message.destroy([error])`: destroy a request handle, or the transport
@@ -1139,15 +1134,15 @@ pub unsafe extern "C" fn js_node_http_im_set_encoding(
 }
 
 /// `req.setTimeout(msecs[, callback])` of an HTTP/1 request. An HTTP/2 one sets
-/// its response's timer (`server_stream::set_timeout`).
+/// its response's timer (`server_stream::set_timeout`). Returns the message.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_node_http_im_set_timeout(handle: i64, msecs: f64, callback: i64) -> i64 {
-    if let Some(v) = crate::server::request_payload::call(
+pub extern "C" fn js_node_http_im_set_timeout(handle: i64, msecs: f64, callback: i64) -> f64 {
+    if let Some(message) = crate::server::request_payload::call(
         handle,
         b"setTimeout",
         &[msecs, crate::server::request_payload::closure_arg(callback)],
     ) {
-        return (v.to_bits() & crate::server::request_payload::PTR_MASK) as i64;
+        return message;
     }
     if let Some(response) = timer_response(handle) {
         let callback = match callback {
@@ -1156,7 +1151,7 @@ pub extern "C" fn js_node_http_im_set_timeout(handle: i64, msecs: f64, callback:
         };
         crate::server::http2_server::server_stream::set_timeout(response, &[msecs, callback]);
     }
-    handle
+    handle_to_pointer_f64(handle)
 }
 
 /// The response whose timer `setTimeout()` of an HTTP/2 request sets.

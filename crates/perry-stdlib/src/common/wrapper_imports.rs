@@ -94,7 +94,7 @@ wrapper_symbols! {
     fn js_ext_net_socket_write(handle: i64, buf_ptr: i64) -> f64;
     fn js_http_incoming_message_pipe(handle: i64, dest: f64) -> f64;
     fn js_http_incoming_message_req(handle: i64) -> f64;
-    fn js_http_incoming_message_set_encoding(handle: i64, encoding_ptr: *const perry_runtime::StringHeader) -> i64;
+    fn js_http_incoming_message_set_encoding(handle: i64, encoding_ptr: *const perry_runtime::StringHeader) -> f64;
     fn js_http_incoming_message_socket(handle: i64) -> f64;
     fn js_http_is_incoming_message(handle: i64) -> i32;
     fn js_http_on(handle: i64, event_ptr: *const perry_runtime::StringHeader, callback: i64) -> i64;

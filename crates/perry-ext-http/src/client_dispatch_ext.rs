@@ -649,6 +649,24 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_call_returns_the_id_not_a_heap_pointer() {
+        crate::test_runtime::initialize();
+        use crate::server as im;
+        let handle = incoming_message();
+        let this = perry_ffi::JsValue::from_handle(handle as u64).bits();
+        assert_eq!(im::js_node_http_im_pause_self(handle).to_bits(), this);
+        assert_eq!(im::js_node_http_im_resume_self(handle).to_bits(), this);
+        assert_eq!(
+            im::js_node_http_im_set_timeout(handle, 0.0, 0).to_bits(),
+            this
+        );
+        let encoding = unsafe {
+            crate::client_surface::js_http_incoming_message_set_encoding(handle, std::ptr::null())
+        };
+        assert_eq!(encoding.to_bits(), this);
+    }
+
+    #[test]
     fn unpipe_tells_each_dropped_destination() {
         crate::test_runtime::initialize();
         let handle = incoming_message();

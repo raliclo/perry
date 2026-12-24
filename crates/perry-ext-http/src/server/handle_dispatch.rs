@@ -116,7 +116,7 @@ unsafe extern "C" {
     fn js_node_http_im_once(handle: i64, event_name_ptr: *const StringHeader, callback: i64)
         -> f64;
     fn js_node_http_im_set_encoding(handle: i64, encoding_ptr: *const StringHeader) -> i64;
-    fn js_node_http_im_set_timeout(handle: i64, msecs: f64, callback: i64) -> i64;
+    fn js_node_http_im_set_timeout(handle: i64, msecs: f64, callback: i64) -> f64;
     fn js_node_http_im_read(handle: i64, size: f64) -> f64;
 
     fn js_node_http_res_set_status(handle: i64, code: f64);

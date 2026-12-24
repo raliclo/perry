@@ -1963,7 +1963,7 @@ js_http_has_pending	i32s
 js_http_headers_timeout_range	void	f64
 js_http_incoming_message_pipe	f64	i64,f64
 js_http_incoming_message_req	f64	i64
-js_http_incoming_message_set_encoding	i64	i64,ptr
+js_http_incoming_message_set_encoding	f64	i64,ptr
 js_http_incoming_message_socket	f64	i64
 js_http_invalid_arg_type	void	f64,ptr,usize,ptr,usize
 js_http_is_default_message_class	bool	f64,bool
@@ -2565,7 +2565,7 @@ js_node_http_im_method	ptr	i64
 js_node_http_im_on	f64	i64,ptr,i64
 js_node_http_im_once	f64	i64,ptr,i64
 js_node_http_im_pause	void	i64
-js_node_http_im_pause_self	i64	i64
+js_node_http_im_pause_self	f64	i64
 js_node_http_im_raw_headers_json	ptr	i64
 js_node_http_im_raw_trailers_json	ptr	i64
 js_node_http_im_read	f64	i64,f64
@@ -2573,9 +2573,9 @@ js_node_http_im_readable	i32s	i64
 js_node_http_im_remote_address	ptr	i64
 js_node_http_im_remote_port	f64	i64
 js_node_http_im_resume	void	i64
-js_node_http_im_resume_self	i64	i64
+js_node_http_im_resume_self	f64	i64
 js_node_http_im_set_encoding	i64	i64,ptr
-js_node_http_im_set_timeout	i64	i64,f64,i64
+js_node_http_im_set_timeout	f64	i64,f64,i64
 js_node_http_im_signal	f64	i64
 js_node_http_im_trailers_distinct_json	ptr	i64
 js_node_http_im_trailers_json	ptr	i64

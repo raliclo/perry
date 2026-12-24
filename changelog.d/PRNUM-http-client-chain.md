@@ -1,0 +1,1 @@
+fix(http): `response.resume().on("end", …)` on a client response works. `pause()`, `resume()`, `setEncoding()` and `setTimeout()` of an `http.get()`/`http.request()` response returned a value that was not the response, and the next call in the chain ended the program with SIGSEGV.

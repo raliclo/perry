@@ -197,7 +197,7 @@ LEDGER = Path("scripts/native_result_ledger.tsv")
 # built by `js_web_socket_new`, so its constructor (js_ws_connect) and `on`
 # (js_ws_on) rows left native_table/ws_events.rs. 158 -> 156 rows,
 # 146 -> 144 providers, as the script reports on the resolved tree.
-EXPECTED_ROWS = 140
+EXPECTED_ROWS = 136
 # -6 rows / -5 providers (cc514a0bbc "Construct HTTP servers on their JavaScript
 # receiver"): the node http server rows left native_table/http_server.rs.
 # 156 -> 150 rows, 144 -> 139 providers.
@@ -210,7 +210,10 @@ EXPECTED_ROWS = 140
 # server. Earlier merges had left both counts too high. 148 -> 140 rows,
 # 137 -> 131 providers; each figure is what the script reports on the
 # resolved tree, not arithmetic.
-EXPECTED_PROVIDERS = 131
+# -4 rows / -4 providers: pause, resume, setEncoding and setTimeout of an
+# IncomingMessage return the receiver already boxed, a request's address or a
+# client response's id, so they are NR_F64.
+EXPECTED_PROVIDERS = 127
 KINDS = {
     "NR_GCPTR",
     "NR_NULLABLE_GCPTR",
