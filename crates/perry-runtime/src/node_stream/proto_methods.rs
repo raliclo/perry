@@ -947,11 +947,18 @@ impl Prop {
         let slot = |slot: Slot| read_slot(stream, slot).unwrap_or(undefined);
         let data = |data: StateData| read_state_data(stream, data).unwrap_or(undefined);
         let flag = |b: bool| f64::from_bits(if b { TAG_TRUE } else { TAG_FALSE });
+        // `destroy()` sets it for both sides.
+        let shared = |shared: Slot| {
+            let value = slot(shared);
+            if crate::value::js_is_truthy(value) != 0 && readable_side_renewed(stream) {
+                flag(false)
+            } else {
+                value
+            }
+        };
         match self {
-            Prop::Destroyed if readable_side_renewed(stream) => flag(false),
-            Prop::Closed if readable_side_renewed(stream) => flag(false),
-            Prop::Destroyed => slot(Slot::Destroyed),
-            Prop::Closed => slot(Slot::Closed),
+            Prop::Destroyed => shared(Slot::Destroyed),
+            Prop::Closed => shared(Slot::Closed),
             Prop::Errored => errored_value(stream).unwrap_or(f64::from_bits(TAG_NULL)),
             Prop::ReadableAborted => slot(Slot::ReadableAborted),
             Prop::ReadableLength => data(StateData::ReadableBuffered),

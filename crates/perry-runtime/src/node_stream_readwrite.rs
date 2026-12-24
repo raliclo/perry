@@ -275,6 +275,12 @@ pub(super) fn stream_destroyed(stream: f64) -> bool {
         && !super::state_record::readable_side_renewed(stream)
 }
 
+/// [`stream_destroyed`] for a caller that has read `Slot::Destroyed`.
+fn readable_side_destroyed(stream: f64, destroyed: f64) -> bool {
+    crate::value::js_is_truthy(destroyed) != 0
+        && !super::state_record::readable_side_renewed(stream)
+}
+
 /// `destroy()` ran: the writable side takes nothing more, also when the
 /// readable side was given the state of another stream since.
 pub(super) fn writable_destroyed(stream: f64) -> bool {
@@ -425,11 +431,16 @@ pub(super) fn emit_readable_data_unchecked(stream: f64, chunk: f64) {
 }
 
 pub(super) fn flush_pending_readable_chunks(stream: f64) {
-    let [flow, ended, pending] = read_slots(
+    let [flow, destroyed, ended, pending] = read_slots(
         stream,
-        [Slot::ReadableFlowing, Slot::Ended, Slot::ReadablePending],
+        [
+            Slot::ReadableFlowing,
+            Slot::Destroyed,
+            Slot::Ended,
+            Slot::ReadablePending,
+        ],
     );
-    if flow.to_bits() != TAG_TRUE || stream_destroyed(stream) {
+    if flow.to_bits() != TAG_TRUE || readable_side_destroyed(stream, destroyed) {
         return;
     }
     // Both queuing the end and calling listeners can collect (#11828).
@@ -568,7 +579,8 @@ pub(super) fn pause_readable_stream_after_unpipe(stream: f64) -> f64 {
 }
 
 pub(super) fn resume_readable_stream(stream: f64) -> f64 {
-    if get_hidden_value(stream, Slot::ReadableFlag).is_none() || stream_destroyed(stream) {
+    let [readable, destroyed] = read_slots(stream, [Slot::ReadableFlag, Slot::Destroyed]);
+    if readable.to_bits() == TAG_UNDEFINED || readable_side_destroyed(stream, destroyed) {
         return stream;
     }
     let scope = crate::gc::RuntimeHandleScope::new();
@@ -780,18 +792,19 @@ pub(super) fn schedule_readable_from_drain(stream: f64) {
     if readable_hidden_chunks(stream.get_nanbox_f64()).is_none() {
         return;
     }
-    let [scheduled, waiting, flow] = read_slots(
+    let [scheduled, waiting, flow, destroyed] = read_slots(
         stream.get_nanbox_f64(),
         [
             hidden_drain_scheduled_key(),
             super::readable_from_promises::hidden_readable_from_promise_pending_key(),
             Slot::ReadableFlowing,
+            Slot::Destroyed,
         ],
     );
     if crate::value::js_is_truthy(scheduled) != 0
         || crate::value::js_is_truthy(waiting) != 0
         || flow.to_bits() == TAG_FALSE
-        || stream_destroyed(stream.get_nanbox_f64())
+        || readable_side_destroyed(stream.get_nanbox_f64(), destroyed)
     {
         return;
     }
