@@ -390,6 +390,8 @@ pub(crate) fn fire_request_close_once(request_handle: Handle) {
     })
     .unwrap_or(false);
     if fire {
+        // The callbacks of chunks that never went out get their error.
+        client_upload::announce_written(request_handle);
         unsafe {
             fire_request_event_listeners(request_handle, "close");
         }
@@ -759,7 +761,11 @@ pub(crate) unsafe fn handle_response_end_event(request_handle: Handle) {
         }
         client_abort::cleanup_request_signal(request_handle);
         // #10467 — `res.complete` flips before any `'end'` listener observes it.
-        client_incoming_read::complete(incoming, request_handle);
+        if client_upload::outlives_response(request_handle) {
+            client_incoming_read::on_body_complete(incoming);
+        } else {
+            client_incoming_read::complete(incoming, request_handle);
+        }
     }
 }
 
@@ -926,7 +932,8 @@ pub(crate) unsafe fn handle_transport_error_event(
 /// #4905 / #4909 — drain handler for `PendingHttpEvent::Timeout`.
 ///
 /// `'timeout'` fires at most once per request and never after the
-/// response/error completed it. For an in-flight exchange our transport
+/// response/error completed it. While the body is open it is only that event,
+/// as in Node. For an in-flight exchange our transport
 /// deadline has already aborted the request, so when nobody listens the
 /// legacy error surface (+ `'close'`) keeps existing waiters finishing;
 /// a request that was never dispatched just gets the event (Node doesn't
@@ -936,22 +943,31 @@ pub(crate) unsafe fn handle_transport_error_event(
 /// # Safety
 ///
 /// Same listener-liveness contract as [`fire_request_event_listeners`].
-pub(crate) unsafe fn handle_timeout_event(request_handle: Handle) {
+pub(crate) unsafe fn handle_timeout_event(
+    request_handle: Handle,
+    source: client_upload::TimeoutSource,
+) {
     unsafe {
-        let (fire, ended) = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
-            if req.completed || req.timeout_fired {
-                (false, req.ended)
-            } else {
-                req.timeout_fired = true;
-                (true, req.ended)
+        use client_upload::TimeoutSource;
+        let (first, ended) = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
+            if req.completed {
+                return (false, false);
             }
+            let first = !std::mem::replace(&mut req.timeout_fired, true);
+            let ended = match source {
+                TimeoutSource::Closed => true,
+                TimeoutSource::OpenBody => false,
+                TimeoutSource::Timer => first && req.ended,
+            };
+            (first, ended)
         })
         .unwrap_or((false, false));
-        if !fire {
+        if !first && !ended {
             return;
         }
 
         let timeout_listeners = get_handle_mut::<ClientRequestHandle>(request_handle)
+            .filter(|_| first)
             .map(|request| take_request_event_listeners(request, "timeout"))
             .unwrap_or_default();
         if timeout_listeners.is_empty() {
@@ -959,7 +975,7 @@ pub(crate) unsafe fn handle_timeout_event(request_handle: Handle) {
                 // In-flight exchange aborted by the transport deadline with no
                 // `'timeout'` listener — keep the legacy error surface.
                 fire_request_error_listeners(request_handle, error_event_arg("request timed out"));
-                end_request(request_handle);
+                end_timed_out(request_handle);
             }
             return;
         }
@@ -975,9 +991,16 @@ pub(crate) unsafe fn handle_timeout_event(request_handle: Handle) {
         // didn't destroy the request (destroy emits its own error + close),
         // fire `'close'` so waiters still finish — nothing else will arrive.
         if ended && !client_request_surface::request_destroyed(request_handle) {
-            end_request(request_handle);
+            end_timed_out(request_handle);
         }
     }
+}
+
+/// The other of the two timers may have queued its event already: it finds the
+/// request completed. A listener's `destroy()` had to find it open.
+unsafe fn end_timed_out(request_handle: Handle) {
+    with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| req.completed = true);
+    unsafe { end_request(request_handle) };
 }
 
 /// #4909 — drain handler for `PendingHttpEvent::Flushed`: the body was
@@ -1016,17 +1039,25 @@ pub(crate) fn request_gone(request_handle: Handle) -> bool {
 /// Run the queued `write(chunk, cb)` callbacks in order. A request that can no
 /// longer send dropped their chunks: they get `ERR_STREAM_DESTROYED`.
 unsafe fn run_write_callbacks(request_handle: Handle) {
+    let gone = request_gone(request_handle);
+    unsafe { run_write_callbacks_after(request_handle, gone, || {}) };
+}
+
+/// [`run_write_callbacks`] once `before` ran. What `before` writes comes later,
+/// and its `destroy()` does not fail chunks that were sent.
+unsafe fn run_write_callbacks_after(request_handle: Handle, gone: bool, before: impl FnOnce()) {
     unsafe {
         let write_cbs = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
             std::mem::take(&mut req.pending_write_callbacks)
         })
         .unwrap_or_default();
+        let scope = perry_ffi::TransientRootScope::enter();
+        let write_cbs = scope.root_addrs(&write_cbs);
+        before();
         if write_cbs.is_empty() {
             return;
         }
-        let scope = perry_ffi::TransientRootScope::enter();
-        let write_cbs = scope.root_addrs(&write_cbs);
-        let error = request_gone(request_handle).then(|| {
+        let error = gone.then(|| {
             scope.root_nanbox(f64::from_bits(
                 perry_ffi::error_value_with_code(
                     "Cannot call write after a stream was destroyed",
@@ -1046,8 +1077,8 @@ unsafe fn run_write_callbacks(request_handle: Handle) {
     }
 }
 
-/// Drain handler for `PendingHttpEvent::Written`: the callbacks of the chunks
-/// `write()` took over, then `'drain'` if a `write()` returned `false`. A
+/// Drain handler for `PendingHttpEvent::Written`: `'drain'` if a `write()`
+/// returned `false`, then the callbacks of the chunks `write()` took over. A
 /// request that has ended or can no longer send emits no `'drain'`, as in Node.
 ///
 /// # Safety
@@ -1058,17 +1089,22 @@ pub(crate) unsafe fn handle_written_event(request_handle: Handle) {
         with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
             req.written_queued = false;
         });
-        run_write_callbacks(request_handle);
         let gone = request_gone(request_handle);
-        let drained = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
-            let drained = !gone && !req.ended && std::mem::take(&mut req.need_drain);
-            if drained {
-                req.undrained = 0;
-            }
-            drained
-        });
-        if drained == Some(true) {
-            fire_request_event_listeners(request_handle, "drain");
+        // The socket's next completed write announces them again.
+        if !gone && client_upload::pending(request_handle) {
+            return;
         }
+        run_write_callbacks_after(request_handle, gone, || {
+            let drained = with_handle_mut::<ClientRequestHandle, _, _>(request_handle, |req| {
+                let drained = !gone && !req.ended && std::mem::take(&mut req.need_drain);
+                if drained {
+                    req.undrained = 0;
+                }
+                drained
+            });
+            if drained == Some(true) {
+                fire_request_event_listeners(request_handle, "drain");
+            }
+        });
     }
 }

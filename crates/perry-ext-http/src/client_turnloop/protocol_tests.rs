@@ -11,6 +11,7 @@ fn request(mode: Mode) -> Outbound {
         target: None,
         headers: HashMap::new(),
         body: Vec::new(),
+        body_state: Body::Whole,
         timeout_ms: None,
         mode,
         reuse: false,
@@ -51,6 +52,8 @@ fn kinds(effects: &[Effect]) -> Vec<&'static str> {
             Effect::Push(PendingHttpEvent::Response { .. }) => Some("response"),
             Effect::Push(PendingHttpEvent::Continue { .. }) => Some("continue"),
             Effect::Push(PendingHttpEvent::Timeout { .. }) => Some("timeout"),
+            Effect::Push(PendingHttpEvent::UploadSettled { .. }) => Some("settled"),
+            Effect::Park => Some("park"),
             Effect::RetireRequest(_) => Some("retire"),
             Effect::Close => Some("close"),
             _ => None,
@@ -221,4 +224,86 @@ fn a_close_before_the_head_is_a_socket_hang_up() {
     let fx = on_eof(&mut conn);
     assert!(fx.iter().any(|e| matches!(e, Effect::Push(PendingHttpEvent::CodedError { message, code, .. }) if message == "socket hang up" && code == "ECONNRESET")));
     assert!(on_closed(&mut conn).is_empty());
+}
+
+/// A request whose body starts with `body` and goes on.
+fn open_request(body: &[u8]) -> Outbound {
+    let mut out = request(Mode::Normal);
+    out.body = body.to_vec();
+    out.body_state = Body::Open;
+    out.reuse = true;
+    out
+}
+const ANSWER: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+
+#[test]
+fn an_open_body_follows_its_chunked_head_part_by_part() {
+    let mut conn = Conn::new(open_request(b"ab"), false);
+    // Written before the connection is up: it goes out with the head.
+    assert!(upload(&mut conn, 123, b"c".to_vec(), false).is_empty());
+    assert_eq!(conn.upload_sent(123), Some(false));
+    let sent = writes(&on_connect(&mut conn));
+    let text = String::from_utf8(sent).unwrap();
+    assert!(text.contains("Transfer-Encoding: chunked\r\n"), "{text}");
+    assert!(!text.contains("Content-Length"), "{text}");
+    assert!(text.ends_with("\r\n\r\n3\r\nabc\r\n"), "{text}");
+    assert_eq!(conn.upload_sent(123), Some(true));
+    let part = upload(&mut conn, 123, b"de".to_vec(), false);
+    assert_eq!(writes(&part), b"2\r\nde\r\n");
+    assert!(upload(&mut conn, 9, b"another request".to_vec(), false).is_empty());
+    let last = upload(&mut conn, 123, b"f".to_vec(), true);
+    assert_eq!(writes(&last), b"1\r\nf\r\n0\r\n\r\n");
+    assert!(upload(&mut conn, 123, b"after the end".to_vec(), false).is_empty());
+    assert_eq!(
+        kinds(&on_data(&mut conn, ANSWER)),
+        ["head", "retire", "end", "park"]
+    );
+}
+
+#[test]
+fn the_time_of_an_open_body_starts_again_with_each_part_and_closes_only_after_its_end() {
+    let armed = |fx: &[Effect]| {
+        fx.iter()
+            .any(|effect| matches!(effect, Effect::Deadline(Some(300))))
+    };
+    let mut out = open_request(b"ab");
+    out.timeout_ms = Some(300);
+    let mut conn = Conn::new(out, false);
+    on_connect(&mut conn);
+    assert!(armed(&upload(&mut conn, 123, b"c".to_vec(), false)));
+    assert!(armed(&upload(&mut conn, 123, Vec::new(), true)));
+    assert_eq!(kinds(&on_timer(&mut conn)), ["retire", "timeout", "close"]);
+
+    let mut out = open_request(b"ab");
+    out.timeout_ms = Some(300);
+    let mut conn = Conn::new(out, false);
+    on_connect(&mut conn);
+    assert_eq!(kinds(&on_timer(&mut conn)), ["timeout"]);
+    assert!(!armed(&upload(&mut conn, 123, Vec::new(), true)));
+    assert_eq!(
+        kinds(&on_data(&mut conn, ANSWER)),
+        ["head", "retire", "end", "park"]
+    );
+}
+
+#[test]
+fn a_response_before_the_end_of_the_body_keeps_the_connection_for_the_rest() {
+    let mut conn = Conn::new(open_request(b"ab"), false);
+    on_connect(&mut conn);
+    assert_eq!(kinds(&on_data(&mut conn, ANSWER)), ["head", "end"]);
+    assert!(!conn.reusable());
+    assert_eq!(
+        writes(&upload(&mut conn, 123, b"c".to_vec(), false)),
+        b"1\r\nc\r\n"
+    );
+    let last = upload(&mut conn, 123, Vec::new(), true);
+    assert_eq!(writes(&last), b"0\r\n\r\n");
+    assert_eq!(kinds(&last), ["retire", "settled", "park"]);
+    assert!(conn.reusable());
+
+    // The peer closes instead: the upload is over without an error.
+    let mut conn = Conn::new(open_request(b"ab"), false);
+    on_connect(&mut conn);
+    on_data(&mut conn, ANSWER);
+    assert_eq!(kinds(&on_eof(&mut conn)), ["retire", "close", "settled"]);
 }

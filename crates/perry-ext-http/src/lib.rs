@@ -67,6 +67,7 @@ mod continue_client;
 // Transport counters are reachable so `tests/turnloop_client_exchange.rs` can
 // assert the subject was live. No C-ABI symbol is added.
 pub mod client_turnloop;
+mod client_upload;
 
 // Client-request event drain helpers (#4905) — extracted from this file
 // to stay under the 2000-line lint cap.
@@ -219,7 +220,10 @@ pub(crate) enum PendingHttpEvent {
     /// `options.timeout` fired. Drains to the request's `'timeout'`
     /// listeners when any exist; falls back to the Error surface
     /// otherwise.
-    Timeout { request_handle: Handle },
+    Timeout {
+        request_handle: Handle,
+        source: client_upload::TimeoutSource,
+    },
     /// The legacy `ClientRequest.abort()` edge. Node schedules `'abort'`
     /// after the caller returns instead of invoking listeners from inside
     /// `abort()`; `'close'` follows it in the same queued drain.
@@ -235,6 +239,10 @@ pub(crate) enum PendingHttpEvent {
     /// `write()` took chunks over from a producer that waits: their
     /// callbacks, then `'drain'` if a `write()` returned `false`.
     Written { request_handle: Handle },
+    /// `destroy()` closed the request: its `'error'` and `'close'` are due.
+    Destroyed { request_handle: Handle },
+    /// The upload that outlived its response is over.
+    UploadSettled { request_handle: Handle },
     /// #5080 — the server answered an `Expect: 100-continue` request with
     /// an interim `100 Continue`. Drains to the request's `'continue'`
     /// listeners; the canonical handler then sends the withheld body.
@@ -434,6 +442,10 @@ pub struct ClientRequestHandle {
     need_drain: bool,
     /// A `PendingHttpEvent::Written` is on its way.
     written_queued: bool,
+    /// How far the body got (`client_upload`).
+    upload: client_upload::Upload,
+    /// When the socket or the program last moved a body sent in parts.
+    upload_moved: Option<std::time::Instant>,
     /// #4909 — the `end(..., cb)` callback; fires after the queued write
     /// callbacks and the `'finish'` listeners.
     end_callback: i64,
@@ -488,8 +500,8 @@ pub struct ClientRequestHandle {
     /// `checkServerIdentity`. Default = no customization (pooled client).
     tls: tls_client::TlsOptions,
     /// The value with which the program failed the request, for the `'error'`
-    /// listeners: from `checkServerIdentity` or from the Agent's method
-    /// (NaN-boxed; 0 = none).
+    /// listeners: from `checkServerIdentity`, from the Agent's method or given
+    /// to `destroy()` (NaN-boxed; 0 = none).
     program_error_bits: u64,
     /// The IncomingMessage handle created when a streamed `ResponseHead`
     /// arrived; later `ResponseChunk` / `ResponseEnd` events route to it.
@@ -706,6 +718,8 @@ fn make_request_handle(
         undrained: 0,
         need_drain: false,
         written_queued: false,
+        upload: Default::default(),
+        upload_moved: None,
         end_callback: 0,
         completed: false,
         timeout_fired: false,
@@ -786,11 +800,13 @@ fn pending_request_handle(event: &PendingHttpEvent) -> Handle {
         | PendingHttpEvent::CodedError { request_handle, .. }
         | PendingHttpEvent::ProgramError { request_handle }
         | PendingHttpEvent::TransportError { request_handle, .. }
-        | PendingHttpEvent::Timeout { request_handle }
+        | PendingHttpEvent::Timeout { request_handle, .. }
         | PendingHttpEvent::Abort { request_handle }
         | PendingHttpEvent::ResponseDestroyed { request_handle }
         | PendingHttpEvent::Flushed { request_handle }
         | PendingHttpEvent::Written { request_handle }
+        | PendingHttpEvent::Destroyed { request_handle }
+        | PendingHttpEvent::UploadSettled { request_handle }
         | PendingHttpEvent::Continue { request_handle }
         | PendingHttpEvent::DeferredArmContinue { request_handle } => *request_handle,
     }
@@ -808,6 +824,7 @@ fn terminal_http_event(event: &PendingHttpEvent) -> bool {
             | PendingHttpEvent::ProgramError { .. }
             | PendingHttpEvent::TransportError { .. }
             | PendingHttpEvent::Abort { .. }
+            | PendingHttpEvent::Destroyed { .. }
             | PendingHttpEvent::ResponseDestroyed { .. }
     )
 }
@@ -1171,6 +1188,10 @@ pub(crate) unsafe fn client_request_end_impl(handle: Handle, body_f64: f64) -> H
             return handle;
         }
 
+        if client_upload::end(handle) {
+            return handle;
+        }
+
         let snapshot = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
             if req.ended {
                 // Already dispatched by `flushHeaders()` — the exchange is in
@@ -1188,17 +1209,7 @@ pub(crate) unsafe fn client_request_end_impl(handle: Handle, body_f64: f64) -> H
                 req.connection,
                 agent::Connection::Waiting | agent::Connection::Started
             );
-            Ok(starts.then(|| {
-                (
-                    req.method.clone(),
-                    req.url.clone(),
-                    req.headers.clone(),
-                    req.body.clone(),
-                    req.timeout_ms,
-                    req.agent_handle,
-                    req.tls.clone(),
-                )
-            }))
+            Ok(starts.then(|| request_snapshot(req)))
         });
 
         let snapshot = match snapshot {
@@ -1228,12 +1239,10 @@ pub(crate) unsafe fn client_request_end_impl(handle: Handle, body_f64: f64) -> H
 }
 
 /// `req.flushHeaders()` — Node opens the connection and puts the request
-/// head on the wire immediately. Our transport sends a complete request in
-/// one shot, so for a request with no buffered body (and a method that
-/// doesn't usually carry one) this dispatches the exchange now; a later
-/// `end()` only drains the callback ordering. Requests that already
-/// buffered body bytes (or use body-carrying methods) keep the
-/// dispatch-at-`end()` behavior, since the head can't go out alone.
+/// head on the wire immediately. A request that can send its body in parts
+/// starts now and stays open. One of a method without a body is dispatched
+/// whole; a later `end()` only drains the callback ordering. The others keep
+/// the dispatch at `end()`.
 pub(crate) unsafe fn client_request_flush_headers(handle: Handle) {
     unsafe {
         if client_request_surface::request_destroyed(handle) {
@@ -1247,8 +1256,10 @@ pub(crate) unsafe fn client_request_flush_headers(handle: Handle) {
         {
             return;
         }
+        client_upload::advance(handle);
+        client_upload::start(handle);
         let snapshot = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
-            if req.ended || !req.body.is_empty() {
+            if req.ended || !req.body.is_empty() || req.upload != Default::default() {
                 return None;
             }
             let method = req.method.to_ascii_uppercase();
@@ -1283,6 +1294,18 @@ type RequestSnapshot = (
     Handle,
     tls_client::TlsOptions,
 );
+
+fn request_snapshot(req: &ClientRequestHandle) -> RequestSnapshot {
+    (
+        req.method.clone(),
+        req.url.clone(),
+        req.headers.clone(),
+        req.body.clone(),
+        req.timeout_ms,
+        req.agent_handle,
+        req.tls.clone(),
+    )
+}
 
 /// Start the exchange of a request that ended while the program still owed
 /// its socket.
@@ -1602,6 +1625,7 @@ pub unsafe extern "C" fn js_http_set_header(
     value_bits: i64,
 ) -> Handle {
     unsafe {
+        client_request_surface::refuse_after_head(handle, "set");
         let name = match read_str(name_ptr) {
             Some(n) => n,
             None => return handle,

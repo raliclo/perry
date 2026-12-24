@@ -260,6 +260,33 @@ pub(crate) unsafe fn complete(incoming: Handle, request: Handle) {
     unsafe {
         with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| im.read.finish_due = true);
         on_body_complete(incoming);
+        finish_if_read(incoming, request);
+    }
+}
+
+/// The upload that outlived its whole response is over.
+pub(crate) unsafe fn settle(request: Handle) {
+    let Some(incoming) =
+        get_handle::<ClientRequestHandle>(request).map(|request| request.incoming_handle)
+    else {
+        return;
+    };
+    let read = with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
+        im.read.finish_due = !im.read.ended;
+        im.read.ended
+    })
+    .unwrap_or(true);
+    unsafe {
+        if read {
+            crate::finish_exchange(request);
+        } else {
+            finish_if_read(incoming, request);
+        }
+    }
+}
+
+unsafe fn finish_if_read(incoming: Handle, request: Handle) {
+    unsafe {
         let unread = get_handle::<IncomingMessageHandle>(incoming)
             .is_some_and(|im| !im.read.unheard && !im.read.destroyed);
         // A response destroyed unread ends the request after its own events.
@@ -376,7 +403,7 @@ unsafe fn advance(incoming: Handle) {
 
 /// The whole body has been received (streaming end edge, or the buffered
 /// single-event response after the user callbacks ran).
-unsafe fn on_body_complete(incoming: Handle) {
+pub(crate) unsafe fn on_body_complete(incoming: Handle) {
     unsafe {
         let (readable, end_now) = with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
             im.read.eof_seen = true;

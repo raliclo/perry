@@ -677,7 +677,8 @@ pub(crate) unsafe fn settle(request: Handle, socket: f64, error: f64) {
         return;
     }
     unsafe {
-        if ended {
+        if crate::client_upload::start(request) {
+        } else if ended {
             crate::dispatch_waiting(request);
         } else {
             continue_client::defer_arm(request);

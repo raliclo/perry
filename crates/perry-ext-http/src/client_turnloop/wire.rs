@@ -96,7 +96,7 @@ pub(super) fn serialize_head(
     url: &url::Url,
     headers: &HashMap<String, String>,
     extra: &[(String, String)],
-    body_len: usize,
+    body_len: Option<usize>,
     mode: Mode,
 ) -> Serialized {
     let mut out = String::with_capacity(256);
@@ -144,14 +144,13 @@ pub(super) fn serialize_head(
         Framing::Raw
     } else if caller_chunked {
         Framing::Chunked
-    } else if mode == Mode::Continue {
-        // The body is withheld until the interim `100 Continue`, so its length
-        // is not known when the head goes out.
+    } else if mode == Mode::Continue || body_len.is_none() {
+        // The rest of the body follows the head, so its length is not known.
         out.push_str("Transfer-Encoding: chunked\r\n");
         Framing::Chunked
     } else {
-        if body_len > 0 {
-            out.push_str(&format!("Content-Length: {body_len}\r\n"));
+        if let Some(length) = body_len.filter(|length| *length > 0) {
+            out.push_str(&format!("Content-Length: {length}\r\n"));
         }
         Framing::Raw
     };
@@ -178,6 +177,11 @@ pub(super) fn serialize_head(
 
 /// Frame a complete body for the wire.
 pub(super) fn frame_body(body: &[u8], framing: Framing) -> Vec<u8> {
+    frame_part(body, framing, true)
+}
+
+/// Frame one part of a body, `last` for the final one.
+pub(super) fn frame_part(body: &[u8], framing: Framing, last: bool) -> Vec<u8> {
     match framing {
         Framing::Raw => body.to_vec(),
         Framing::Chunked => {
@@ -187,7 +191,9 @@ pub(super) fn frame_body(body: &[u8], framing: Framing) -> Vec<u8> {
                 framed.extend_from_slice(body);
                 framed.extend_from_slice(b"\r\n");
             }
-            framed.extend_from_slice(b"0\r\n\r\n");
+            if last {
+                framed.extend_from_slice(b"0\r\n\r\n");
+            }
             framed
         }
     }
@@ -286,7 +292,7 @@ mod tests {
             &u,
             &headers(&[("Content-Type", "text/plain")]),
             &[],
-            5,
+            Some(5),
             Mode::Normal,
         );
         let t = text(&s);
@@ -307,7 +313,7 @@ mod tests {
             &u,
             &headers(&[("Host", "vhost.invalid"), ("X-Mixed-Case", "v")]),
             &[],
-            0,
+            Some(0),
             Mode::Normal,
         );
         let t = text(&s);
@@ -326,7 +332,7 @@ mod tests {
             &u,
             &headers(&[("Transfer-Encoding", "chunked")]),
             &[],
-            3,
+            Some(3),
             Mode::Normal,
         );
         assert_eq!(s.framing, Framing::Chunked);
@@ -336,6 +342,8 @@ mod tests {
             b"3\r\nabc\r\n0\r\n\r\n"
         );
         assert_eq!(frame_body(b"", Framing::Chunked), b"0\r\n\r\n");
+        assert_eq!(frame_part(b"abc", Framing::Chunked, false), b"3\r\nabc\r\n");
+        assert_eq!(frame_part(b"", Framing::Chunked, false), b"");
     }
 
     #[test]
@@ -347,7 +355,7 @@ mod tests {
             &u,
             &headers(&[("TE", "trailers"), ("Connection", "keep-alive")]),
             &[],
-            0,
+            Some(0),
             Mode::Trailers,
         );
         let t = text(&trailers);
@@ -361,7 +369,7 @@ mod tests {
             &u,
             &headers(&[("Expect", "100-continue")]),
             &[],
-            0,
+            Some(0),
             Mode::Continue,
         );
         let t = text(&cont);
@@ -375,7 +383,7 @@ mod tests {
             &u,
             &headers(&[("Connection", "Upgrade"), ("Upgrade", "websocket")]),
             &[],
-            0,
+            Some(0),
             Mode::Upgrade,
         );
         let t = text(&upgrade);

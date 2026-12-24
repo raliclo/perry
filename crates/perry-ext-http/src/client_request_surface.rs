@@ -262,6 +262,21 @@ fn header_names(handle: Handle, raw: bool) -> Vec<String> {
     names
 }
 
+/// Node's error for `setHeader()` and `removeHeader()` once `write()`, `end()`
+/// or `flushHeaders()` fixed the head.
+pub(crate) fn refuse_after_head(handle: Handle, action: &str) {
+    let fixed = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
+        req.ended || req.upload != Default::default() || !req.body.is_empty()
+    });
+    if fixed == Some(true) {
+        perry_ffi::throw_with_code(
+            &format!("Cannot {action} headers after they are sent to the client"),
+            "ERR_HTTP_HEADERS_SENT",
+            perry_ffi::ErrorKind::Error,
+        );
+    }
+}
+
 pub(crate) fn set_header(handle: Handle, name: &str, value: f64) {
     let scope = perry_ffi::TransientRootScope::enter();
     let value = scope.root_nanbox(value);
@@ -429,6 +444,7 @@ pub unsafe extern "C" fn js_http_client_request_remove_header(
     name_ptr: *const StringHeader,
 ) -> f64 {
     unsafe {
+        refuse_after_head(handle, "remove");
         if let Some(name) = read_str(name_ptr) {
             remove_header_by_name(handle, &name);
         }
@@ -580,6 +596,17 @@ pub extern "C" fn js_http_client_request_destroy(handle: Handle, error: f64) -> 
     // Node destroys the socket: the peer sees the close, and nothing more of
     // the exchange is delivered.
     crate::client_turnloop::cancel(handle);
+    if in_flight {
+        let closing = unsafe { finish_agent_request(handle, false) };
+        if closing {
+            with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| req.close_due = true);
+        } else {
+            push_event(PendingHttpEvent::Destroyed {
+                request_handle: handle,
+            });
+        }
+        return handle;
+    }
     unsafe {
         end_request(handle);
     }
@@ -771,6 +798,7 @@ fn dispatch_method(handle: Handle, method: &str, args: &[f64]) -> Option<f64> {
             )
         },
         "setHeader" => {
+            refuse_after_head(handle, "set");
             let name = string_arg(args, 0).unwrap_or_default();
             let value = args.get(1).copied().unwrap_or_else(undefined_value);
             set_header(handle, &name, value);
@@ -786,6 +814,7 @@ fn dispatch_method(handle: Handle, method: &str, args: &[f64]) -> Option<f64> {
                 .is_some(),
         ),
         "removeHeader" => {
+            refuse_after_head(handle, "remove");
             if let Some(name) = string_arg(args, 0) {
                 remove_header_by_name(handle, &name);
             }

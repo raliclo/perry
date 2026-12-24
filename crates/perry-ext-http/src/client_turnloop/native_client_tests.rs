@@ -91,6 +91,8 @@ fn request(owner: f64, mode: Mode, port: u16, secure: bool, callback: i64) -> Ou
         undrained: 0,
         need_drain: false,
         written_queued: false,
+        upload: Default::default(),
+        upload_moved: None,
         end_callback: 0,
         completed: false,
         timeout_fired: false,
@@ -141,6 +143,7 @@ fn request(owner: f64, mode: Mode, port: u16, secure: bool, callback: i64) -> Ou
             HashMap::new()
         },
         body: Vec::new(),
+        body_state: Default::default(),
         timeout_ms: None,
         mode,
         reuse: false,

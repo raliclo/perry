@@ -606,6 +606,18 @@ pub fn queued_bytes(owner: f64) -> usize {
             .map_or(0, |core| tl::link_queued_bytes(&mut *core, link))
     }
 }
+/// [`queued_bytes`], with what this socket's TLS layer still holds back, before
+/// the handshake too.
+pub fn unwritten_bytes(owner: f64) -> usize {
+    let scope = TransientRootScope::enter();
+    let owner = scope.root_nanbox(owner);
+    let link = socket::link(owner.get());
+    let held = unsafe { p::socket_ptr(link) }.map_or(0, |payload| {
+        let held = unsafe { &(*payload).ext.held_tls_writes };
+        held.iter().map(|write| write.0.len()).sum()
+    });
+    queued_bytes(owner.get()) + crate::payload_tls::queued(link) + held
+}
 /// Callback-free physical transport facts; wrappers keep their own JS state.
 pub(crate) unsafe fn transport_window(
     owner: f64,

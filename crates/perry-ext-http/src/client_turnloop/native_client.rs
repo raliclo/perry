@@ -430,6 +430,21 @@ pub(super) fn continue_body(_owner: f64, request: Handle, body: Vec<u8>) {
     .unwrap_or_default();
     run(&socket, effects);
 }
+/// Give the next part of the body to the connection that carries `request`. A
+/// dial over several addresses changes the transport, never the Socket.
+pub(super) fn upload(owner: f64, request: Handle, bytes: Vec<u8>, last: bool) {
+    let socket = RootedSocket::new(owner);
+    let effects =
+        with_conn(&socket, |conn| protocol::upload(conn, request, bytes, last)).unwrap_or_default();
+    run(&socket, effects);
+}
+pub(super) fn pending(owner: f64, request: Handle) -> bool {
+    let socket = RootedSocket::new(owner);
+    match with_conn(&socket, |conn| conn.upload_sent(request)).flatten() {
+        Some(sent) => !sent || net::unwritten_bytes(socket.value()) > 0,
+        None => false,
+    }
+}
 pub(super) fn cancel(_owner: f64, request: Handle) {
     let Some(socket) = crate::current_request_socket(request) else {
         return;
@@ -878,6 +893,21 @@ extern "C" fn sink(completion: *const tl::NetCompletion) {
             }
             let effects = with_conn(&socket, protocol::on_connect).unwrap_or_default();
             run(&socket, effects);
+        }
+        tl::NET_WROTE => {
+            unsafe {
+                net::dispatch_common(event);
+            }
+            let request = with_conn(&socket, |conn| conn.request()).flatten();
+            if let Some(request) = request {
+                if let Some(ms) = with_conn(&socket, |conn| conn.quiet_ms()).flatten() {
+                    net::deadline_arm(socket.value(), ms);
+                }
+                crate::client_upload::moved(request);
+                if net::unwritten_bytes(socket.value()) == 0 {
+                    crate::client_upload::announce_written(request);
+                }
+            }
         }
         tl::NET_EOF => {
             let early = net::tls_installed(socket.value())

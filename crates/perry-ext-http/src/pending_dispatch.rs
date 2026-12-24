@@ -155,8 +155,11 @@ pub unsafe extern "C" fn js_http_process_pending() -> i32 {
                     errno,
                     peer.as_ref().map(|(host, port)| (host.as_str(), *port)),
                 ),
-                PendingHttpEvent::Timeout { request_handle } => {
-                    client_events::handle_timeout_event(request_handle);
+                PendingHttpEvent::Timeout {
+                    request_handle,
+                    source,
+                } => {
+                    client_events::handle_timeout_event(request_handle, source);
                 }
                 PendingHttpEvent::Abort { request_handle } => {
                     client_events::fire_request_event_listeners(request_handle, "abort");
@@ -170,6 +173,12 @@ pub unsafe extern "C" fn js_http_process_pending() -> i32 {
                 }
                 PendingHttpEvent::Written { request_handle } => {
                     client_events::handle_written_event(request_handle);
+                }
+                PendingHttpEvent::Destroyed { request_handle } => {
+                    close_request(request_handle);
+                }
+                PendingHttpEvent::UploadSettled { request_handle } => {
+                    client_incoming_read::settle(request_handle);
                 }
                 PendingHttpEvent::Continue { request_handle } => {
                     client_events::fire_request_event_listeners(request_handle, "continue");

@@ -53,6 +53,8 @@ pub(crate) fn request(closed: bool) -> Handle {
         undrained: 0,
         need_drain: false,
         written_queued: false,
+        upload: Default::default(),
+        upload_moved: None,
         end_callback: 0,
         completed: closed,
         timeout_fired: false,

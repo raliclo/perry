@@ -81,7 +81,7 @@ fn an_explicit_host_header_is_left_to_reqwest() {
         &url,
         &headers(&[("Host", "vhost.invalid")]),
         &[],
-        0,
+        Some(0),
         Mode::Normal,
     );
     let text = String::from_utf8(serialized.head).unwrap();
@@ -109,7 +109,16 @@ fn the_codec_refuses_exactly_what_this_lane_declines_on() {
     assert!(turnloop_http::client::Request::new("http://user:pw@example.invalid/", "GET").is_err());
     let url = url::Url::parse("http://example.invalid/").unwrap();
     let text = String::from_utf8(
-        wire::serialize_head("TRACE", "/", &url, &HashMap::new(), &[], 0, Mode::Normal).head,
+        wire::serialize_head(
+            "TRACE",
+            "/",
+            &url,
+            &HashMap::new(),
+            &[],
+            Some(0),
+            Mode::Normal,
+        )
+        .head,
     )
     .unwrap();
     assert!(text.starts_with("TRACE / HTTP/1.1\r\n"), "{text}");
@@ -125,7 +134,7 @@ fn a_bodyless_get_serializes_a_complete_head_and_finishes_its_upload() {
         &url,
         &HashMap::new(),
         &[],
-        0,
+        Some(0),
         Mode::Normal,
     );
     let wire_text = String::from_utf8(serialized.head).expect("ascii head");

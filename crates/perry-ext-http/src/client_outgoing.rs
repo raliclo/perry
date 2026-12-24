@@ -81,9 +81,10 @@ pub(crate) unsafe fn chunk_to_bytes(value: f64) -> Option<Vec<u8>> {
 /// routed from the static native dispatch table. Returns a NaN-boxed boolean:
 /// `false` once the high-water mark is reached, else `true`.
 ///
-/// The body is sent at `end()` and held here until then, so a written chunk is
-/// taken over at once. A producer that waits for its callback or for `'drain'`
-/// before it writes on gets both from the next `PendingHttpEvent::Written`.
+/// The chunk goes to the connection, or is held until `end()` for a request
+/// that cannot start before (`client_upload`). A producer that waits for its
+/// callback or for `'drain'` before it writes on gets both from a
+/// `PendingHttpEvent::Written`, once the socket took what was written.
 ///
 /// # Safety
 ///
@@ -100,12 +101,17 @@ pub unsafe extern "C" fn js_http_client_request_write_full(
         let bytes = chunk_to_bytes(chunk);
         let mut below_hwm = true;
         let mut announce = false;
+        let taken = !client_upload::pending(handle);
         with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
             if !req.ended {
+                if taken && !req.need_drain && req.upload == client_upload::Upload::Started {
+                    req.undrained = 0;
+                }
                 if let Some(b) = &bytes {
                     req.body.extend_from_slice(b);
                     req.undrained += b.len();
                 }
+                req.upload_moved = Some(std::time::Instant::now());
                 if callback != 0 {
                     req.pending_write_callbacks.push(callback);
                 }
@@ -119,6 +125,9 @@ pub unsafe extern "C" fn js_http_client_request_write_full(
             push_event(PendingHttpEvent::Written {
                 request_handle: handle,
             });
+        }
+        if bytes.is_some() {
+            client_upload::advance(handle);
         }
         f64::from_bits(if below_hwm { TAG_TRUE } else { TAG_FALSE })
     }
@@ -207,7 +216,8 @@ pub unsafe extern "C" fn js_http_set_timeout_full(
 /// `ms` milliseconds. The drain dedupes (`timeout_fired`) and suppresses
 /// stale timers (`completed`), so over-arming is harmless — rescheduled
 /// `setTimeout` calls and the per-dispatch transport deadline can all
-/// race the same request safely. The timer is a deadline on the agent's
+/// race the same request safely. While a body goes out in parts, each part
+/// starts the time again. The timer is a deadline on the agent's
 /// turnloop loop (`client_turnloop::arm_request_timeout`).
 pub(crate) fn arm_client_timeout(request_handle: Handle, ms: u64) {
     crate::client_turnloop::arm_request_timeout(request_handle, ms);

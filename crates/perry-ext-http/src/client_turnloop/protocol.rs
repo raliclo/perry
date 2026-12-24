@@ -4,6 +4,7 @@
 //! after this borrow ends, using its existing generational handle capability.
 
 use super::{tls, wire, Mode, Outbound, PoolKey};
+use crate::client_upload::{Body, TimeoutSource};
 use crate::PendingHttpEvent;
 use bytes::Bytes;
 use perry_ffi::Handle;
@@ -78,6 +79,10 @@ pub(super) struct Exchange {
     buffered: Vec<u8>,
     trailers: Vec<(String, String)>,
     cont: Continue,
+    /// The response is complete; the exchange waits for the end of its body.
+    responded: bool,
+    /// The time ran out while the body was open; it runs out once.
+    timed_out: bool,
 }
 
 pub(super) struct Conn {
@@ -160,6 +165,8 @@ impl Conn {
             } else {
                 Continue::Done
             },
+            responded: false,
+            timed_out: false,
             out: Box::new(out),
         });
         self
@@ -179,6 +186,21 @@ impl Conn {
     }
     pub(super) fn closing(&self) -> bool {
         self.phase == Phase::Closing
+    }
+    /// Whether the head of `request` was sent; `None` without that request.
+    pub(super) fn upload_sent(&self, request: Handle) -> Option<bool> {
+        self.exchange
+            .as_ref()
+            .filter(|ex| ex.out.request_handle == request)
+            .map(|ex| ex.sent)
+    }
+    /// The time a body sent in parts may rest, which starts again with each
+    /// part and with its end.
+    pub(super) fn quiet_ms(&self) -> Option<u64> {
+        let ex = self.exchange.as_ref()?;
+        (ex.sent && !ex.timed_out && ex.out.body_state != Body::Whole)
+            .then_some(ex.out.timeout_ms)
+            .flatten()
     }
     pub(super) fn reusable(&self) -> bool {
         self.phase == Phase::Idle && self.exchange.is_none()
@@ -289,17 +311,48 @@ fn send_request(conn: &mut Conn, fx: &mut Vec<Effect>) {
         &out.url,
         &out.headers,
         &extra,
-        out.body.len(),
+        (out.body_state == Body::Whole).then_some(out.body.len()),
         out.mode,
     );
     let mut bytes = serialized.head;
     if out.mode != Mode::Continue {
-        bytes.extend_from_slice(&wire::frame_body(&out.body, serialized.framing));
+        let last = out.body_state != Body::Open;
+        bytes.extend_from_slice(&wire::frame_part(&out.body, serialized.framing, last));
     }
     ex.framing = serialized.framing;
     ex.closes = serialized.closes;
     ex.sent = true;
+    if ex.out.body_state != Body::Whole {
+        ex.out.body = Vec::new();
+    }
     send(conn, bytes, fx);
+}
+
+/// The next part of the body of `request`, `last` with its end.
+pub(super) fn upload(conn: &mut Conn, request: Handle, bytes: Vec<u8>, last: bool) -> Vec<Effect> {
+    let mut fx = Vec::new();
+    let open =
+        |ex: &&mut Exchange| ex.out.request_handle == request && ex.out.body_state == Body::Open;
+    let Some(ex) = conn.exchange.as_mut().filter(open) else {
+        return fx;
+    };
+    if last {
+        ex.out.body_state = Body::Ended;
+    }
+    if !ex.sent {
+        ex.out.body.extend_from_slice(&bytes);
+        return fx;
+    }
+    let framed = wire::frame_part(&bytes, ex.framing, last);
+    if !framed.is_empty() {
+        fx.push(Effect::Write(framed));
+    }
+    if last && ex.responded {
+        finish(conn, false, &mut fx);
+    } else if let Some(ms) = conn.quiet_ms() {
+        fx.push(Effect::Deadline(Some(ms)));
+    }
+    fx
 }
 
 fn send(_: &mut Conn, bytes: Vec<u8>, fx: &mut Vec<Effect>) {
@@ -396,6 +449,13 @@ fn process(conn: &mut Conn, fx: &mut Vec<Effect>) {
             // ended. Neither can be framed; the connection is done.
             if !conn.inbuf.is_empty() {
                 close(conn, fx);
+            }
+            return;
+        }
+        if conn.exchange.as_ref().is_some_and(|ex| ex.responded) {
+            // The peer sent more than its response, or nothing.
+            if !conn.inbuf.is_empty() {
+                premature(conn, fx);
             }
             return;
         }
@@ -602,9 +662,41 @@ fn take_exchange(conn: &mut Conn, fx: &mut Vec<Effect>) -> Option<Exchange> {
 }
 
 fn finish(conn: &mut Conn, never_reuse: bool, fx: &mut Vec<Effect>) {
+    if let Some(ex) = conn.exchange.as_mut() {
+        if ex.out.body_state == Body::Open && !never_reuse {
+            ex.responded = true;
+            deliver_end(ex, fx);
+            return;
+        }
+    }
     let Some(ex) = take_exchange(conn, fx) else {
         return;
     };
+    if ex.responded {
+        fx.push(Effect::Push(PendingHttpEvent::UploadSettled {
+            request_handle: ex.out.request_handle,
+        }));
+    } else {
+        deliver_end(&ex, fx);
+    }
+    let reuse = ex.out.reuse
+        && !never_reuse
+        && ex.out.mode == Mode::Normal
+        && !ex.closes
+        && conn.decoder.reusable()
+        && conn.inbuf.is_empty();
+    drop(ex);
+    if reuse {
+        conn.phase = Phase::Idle;
+        conn.served = conn.served.saturating_add(1);
+        fx.push(Effect::Park);
+    } else {
+        close(conn, fx);
+    }
+}
+
+/// Tell the program that its response is complete.
+fn deliver_end(ex: &Exchange, fx: &mut Vec<Effect>) {
     let request_handle = ex.out.request_handle;
     if ex.head_delivered {
         fx.push(Effect::Push(PendingHttpEvent::ResponseEnd {
@@ -621,20 +713,6 @@ fn finish(conn: &mut Conn, never_reuse: bool, fx: &mut Vec<Effect>) {
             body: ex.buffered.clone(),
             http_version: (1, head.map_or(1, |h| h.version)),
         }));
-    }
-    let reuse = ex.out.reuse
-        && !never_reuse
-        && ex.out.mode == Mode::Normal
-        && !ex.closes
-        && conn.decoder.reusable()
-        && conn.inbuf.is_empty();
-    drop(ex);
-    if reuse {
-        conn.phase = Phase::Idle;
-        conn.served = conn.served.saturating_add(1);
-        fx.push(Effect::Park);
-    } else {
-        close(conn, fx);
     }
 }
 
@@ -678,6 +756,12 @@ fn premature(conn: &mut Conn, fx: &mut Vec<Effect>) {
 
 fn report_premature(ex: Exchange, fx: &mut Vec<Effect>) {
     let request_handle = ex.out.request_handle;
+    if ex.responded {
+        fx.push(Effect::Push(PendingHttpEvent::UploadSettled {
+            request_handle,
+        }));
+        return;
+    }
     if ex.head_delivered {
         // Node: the response is `'aborted'`; the drain builds that error from
         // the `IncomingMessage` it already has.
@@ -796,9 +880,20 @@ pub(super) fn on_timer(conn: &mut Conn) -> Vec<Effect> {
     let mut fx = Vec::new();
     if conn.phase == Phase::Idle {
         fx.push(Effect::IdleTimeout);
+        return fx;
+    }
+    // Node only tells the program, which may still write.
+    let open = |ex: &&mut Exchange| ex.out.body_state == Body::Open;
+    if let Some(ex) = conn.exchange.as_mut().filter(open) {
+        ex.timed_out = true;
+        fx.push(Effect::Push(PendingHttpEvent::Timeout {
+            request_handle: ex.out.request_handle,
+            source: TimeoutSource::OpenBody,
+        }));
     } else if let Some(ex) = take_exchange(conn, &mut fx) {
         fx.push(Effect::Push(PendingHttpEvent::Timeout {
             request_handle: ex.out.request_handle,
+            source: TimeoutSource::Closed,
         }));
         close(conn, &mut fx);
     }

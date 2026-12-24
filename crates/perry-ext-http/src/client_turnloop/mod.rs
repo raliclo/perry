@@ -11,6 +11,7 @@ pub(crate) mod tls;
 mod wire;
 
 use crate::agent::{env_proxy, Connection};
+use crate::client_upload::Body;
 use crate::tls_client::TlsOptions;
 use crate::{push_event, ClientRequestHandle, PendingHttpEvent};
 use perry_ffi::turnloop_net as tl;
@@ -116,6 +117,7 @@ pub(crate) struct Outbound {
     pub(crate) target: Option<String>,
     pub(crate) headers: HashMap<String, String>,
     pub(crate) body: Vec<u8>,
+    pub(crate) body_state: Body,
     pub(crate) timeout_ms: Option<u64>,
     pub(crate) mode: Mode,
     /// The connection may serve another request after this one.
@@ -352,6 +354,7 @@ fn prepare(mut request: Request<'_>) -> Result<Outbound, String> {
         target,
         headers: request.headers,
         body: request.body,
+        body_state: crate::client_upload::body_of(request.request_handle),
         // Node treats a zero timeout as "no timeout"; reqwest's zero-length
         // deadline timed the request out immediately.
         timeout_ms: request.timeout_ms.filter(|ms| *ms > 0),
@@ -506,6 +509,22 @@ pub(crate) fn has_own_identity_check(request: Handle) -> bool {
     native_client::has_own_identity_check(request)
 }
 
+/// Hand the next part of an open body to the connection of `request`.
+pub(crate) fn upload(request: Handle, bytes: Vec<u8>, last: bool) {
+    let lease = crate::client_payloads::request_lease(request);
+    let _ = on_loop(move || {
+        let _lease = lease;
+        if let Some(owner) = socket_owner(request) {
+            native_client::upload(owner, request, bytes, last);
+        }
+    });
+}
+
+/// Whether bytes of the open body of `request` still wait for its socket.
+pub(crate) fn upload_pending(request: Handle) -> bool {
+    available() && socket_owner(request).is_some_and(|owner| native_client::pending(owner, request))
+}
+
 pub(crate) fn cancel(request: Handle) {
     crate::agent::connect::discard(request);
     // A posted job may run after the request was collected: the lease keeps
@@ -548,9 +567,14 @@ unsafe extern "C" fn deferred_timeout(
     unsafe {
         let request = crate::client_payloads::capture_handle_at(closure, 0);
         if perry_ffi::get_handle::<ClientRequestHandle>(request).is_some_and(|req| !req.completed) {
+            if let Some(left) = crate::client_upload::time_left(request) {
+                arm_request_timeout(request, left);
+                return f64::from_bits(JsValue::UNDEFINED.bits());
+            }
             DEFERRED_FIRED.fetch_add(1, Ordering::Relaxed);
             push_event(PendingHttpEvent::Timeout {
                 request_handle: request,
+                source: crate::client_upload::TimeoutSource::Timer,
             });
         }
         f64::from_bits(JsValue::UNDEFINED.bits())
