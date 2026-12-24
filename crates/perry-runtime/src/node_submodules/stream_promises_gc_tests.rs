@@ -40,6 +40,12 @@ fn moving_gc() -> MovingGc {
     };
     crate::gc::register_runtime_handle_root_scanner_for_tests();
     crate::gc::gc_register_mutable_root_scanner(crate::object::shapes::scan_shape_table_rekey_mut);
+    // The function stages' streams read the minted EventEmitter export, whose
+    // cache `gc_init` roots in a program.
+    crate::gc::gc_register_mutable_root_scanner(crate::object::scan_shape_cache_roots_mut);
+    crate::gc::gc_register_mutable_root_scanner(
+        crate::object::scan_native_callable_export_roots_mut,
+    );
 
     WRITES.with(|count| count.set(0));
     ENDS.with(|count| count.set(0));
@@ -337,13 +343,14 @@ extern "C" fn collecting_init_hook(
 }
 
 /// A pipeline function stage: records which stage ran and the closure address
-/// it was called through. The last stage returns 42.
+/// it was called through. The last stage returns 42, the others an empty array:
+/// what a function stage returns is the next stage's source.
 fn record_stage(id: u8, closure: *const ClosureHeader) -> f64 {
     STAGES.with(|stages| stages.borrow_mut().push((id, closure as u64)));
     if id == 2 {
         42.0
     } else {
-        undefined_value()
+        value_from_ptr(crate::array::js_array_alloc(0).cast())
     }
 }
 
