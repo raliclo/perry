@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""analyze.py DIR: DIR holds one folder per runner with hw-info.json and the
+result files of run.py. Effects are in percent, from logarithms; minus is less
+work. Every runner is a block. Exits 1 when a runner has no HW_INFO."""
+import glob, itertools, json, math, os, statistics as st, sys
+
+T = {2: 12.71, 3: 4.30, 4: 3.18, 5: 2.78, 6: 2.57, 7: 2.45, 8: 2.36, 9: 2.31}  # two-sided 95 %, by number of blocks
+blocks = []
+for d in sorted(p for p in glob.glob(sys.argv[1] + "/*") if os.path.isdir(p)):
+    results = [json.load(open(f)) for f in sorted(glob.glob(d + "/result-*.json"))]
+    hw = d + "/hw-info.json"
+    if not os.path.exists(hw): sys.exit(f"::error::{d} has no HW_INFO: no result of it may be used")
+    if not results: print(f"::warning::{d} measured nothing"); continue
+    blocks.append((os.path.basename(d), json.load(open(hw)), results))
+if not blocks: sys.exit("::error::no runner measured anything")
+print("## Runners\n\n| runner | CPU | arch | cores | L3 MB | image |\n|---|---|---|---|---|---|")
+for name, hw, _ in blocks: print(f"| {name} | {hw['cpu_model']} | {hw['arch']} | {hw['cores']} | {(hw['l3_bytes'] or 0) >> 20} | {hw['image']} {hw['image_version']} |")
+pct = lambda x: 100 * (math.exp(x) - 1)
+
+
+def effects(result, value):
+    """Main effects of the log of value(row): the mean with the factor on minus
+    the mean with it off. Interactions: how much one factor changes the effect
+    of the other, halved, the usual convention."""
+    on = [set(filter(None, r["treatment"].split(","))) for r in result["rows"]]
+    y = [math.log(value(r)) for r in result["rows"]]
+    out = {}
+    for k in (1, 2):
+        for c in itertools.combinations(result["factors"], k):
+            sign = [math.prod(1 if f in s else -1 for f in c) for s in on]
+            out[" x ".join(c)] = sum(s * v for s, v in zip(sign, y)) / (len(y) / 2)
+    # Beside the other factors, append changes the size of the work itself.
+    if "append" in result["factors"]:
+        for f in result["factors"][1:]:
+            have = {frozenset(s): v for s, v in zip(on, y)}
+            pairs = [v - have[s - {f}] for s, v in have.items() if f in s and "append" in s]
+            out[f"{f}, append on"] = sum(pairs) / len(pairs)
+    return out
+
+
+keys = sorted({(r["kind"], r["facts"], l) for _, _, rs in blocks for r in rs for l in r["loads"]})
+verdict = {}
+for kind, facts, load in keys:
+    mine = [(n, hw, r) for n, hw, rs in blocks for r in rs if (r["kind"], r["facts"]) == (kind, facts)]
+    print(f"\n## {kind} / {load}, whole-program facts {facts}\n")
+    empty = lambda r: next(x for x in r["rows"] if not x["treatment"])
+    counted = [(n, hw, r, effects(r, lambda x: x["instructions"][load])) for n, hw, r in mine if empty(r)["instructions"][load]]
+    timed = [(n, hw, r, effects(r, lambda x: st.median(c[load] for c in x["cpu"]))) for n, hw, r in mine]
+    for n, hw, r, _ in timed:
+        base, node = st.median(c[load] for c in empty(r)["cpu"]), st.median(c[load] for c in r["node_cpu"])
+        count, twice = empty(r)["instructions"][load], r["again"][load]
+        print(f"- {n}: {count or 0:,.0f} instructions a unit (counted twice: {pct(math.log(twice / count)) if count else 0:+.2f} %), CPU {base * 1e6:,.0f} us, Node {node * 1e6:,.0f} us")
+    names = list(timed[0][3])
+    print("\n| effect | " + " | ".join(f"{n} instr. %" for n, *_ in counted) + " | same sign | CPU time % (95 % interval over runners) |\n|" + "---|" * (len(counted) + 3))
+    for e in names:
+        c, t = [x[3][e] for x in counted], [x[3][e] for x in timed]
+        noise = max((abs(math.log(r["again"][load] / empty(r)["instructions"][load])) for _, _, r, _ in counted), default=0)
+        same = bool(c) and (all(v < 0 for v in c) or all(v > 0 for v in c)) and min(map(abs, c)) > noise
+        half = T.get(len(t), 1.96) * st.stdev(t) / math.sqrt(len(t)) if len(t) > 1 else float("inf")
+        m = st.mean(t); span = f"{pct(m):+.1f} ({pct(m - half):+.1f} to {pct(m + half):+.1f})" if len(t) > 1 else f"{pct(m):+.1f} (one runner)"
+        print(f"| {e} | " + " | ".join(f"{pct(v):+.2f}" for v in c) + f" | {'yes' if same else 'no'} | {span} |")
+        if " x " not in e: verdict.setdefault(e, []).append((same and max(c) < math.log(0.99), m - half > 0, f"{kind}/{load}/{facts}"))
+    print("\nBy CPU model, instructions % and CPU time %:\n")
+    for model in sorted({(hw["cpu_model"], hw["arch"]) for _, hw, _, _ in timed}):
+        at = lambda xs, e: [x[3][e] for x in xs if (x[1]["cpu_model"], x[1]["arch"]) == model]
+        print(f"- {model[0]} ({model[1]}): " + "; ".join(f"{e} {pct(st.mean(at(counted, e))) if at(counted, e) else float('nan'):+.2f} / {pct(st.mean(at(timed, e))):+.1f}" for e in names if " x " not in e))
+print("\n## Winners\n\nA factor wins where every runner counts at least 1 % fewer instructions, and the interval of its CPU time is not wholly above zero. Read the interactions before you combine two.\n")
+for e, rows in verdict.items():
+    won = [w for ok, slower, w in rows if ok and not slower]
+    print(f"- {e}: " + (", ".join(won) if won else "nowhere"))
