@@ -90,12 +90,15 @@ pub(super) fn writable_sync(stream: f64) -> bool {
 /// `_write` checks its arguments before the state of the stream.
 pub(super) fn write_program_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -> f64 {
     // What a loop writes: valid in every mode, and nothing here allocates. A
-    // KeyObject can be a string, so it is asked for by name.
-    if enc.to_bits() == TAG_UNDEFINED
-        && (JSValue::from_bits(chunk.to_bits()).is_any_string()
-            || crate::object::js_util_types_is_array_buffer_view(chunk).to_bits() == TAG_TRUE)
-        && !crate::validators::is_key(chunk)
-    {
+    // KeyObject can be a string; one that is bytes is no view.
+    let valid = || {
+        if JSValue::from_bits(chunk.to_bits()).is_any_string() {
+            !crate::validators::is_key(chunk)
+        } else {
+            crate::object::js_util_types_is_array_buffer_view(chunk).to_bits() == TAG_TRUE
+        }
+    };
+    if enc.to_bits() == TAG_UNDEFINED && valid() {
         return write_checked_chunk(stream, chunk, enc, cb);
     }
     let scope = crate::gc::RuntimeHandleScope::new();
@@ -153,9 +156,14 @@ pub(super) fn write_writable_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -
 }
 
 fn write_checked_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -> f64 {
-    if writable_side_ended(stream)
-        || has_truthy_hidden(stream, hidden_transform_end_pending_key())
-        || has_truthy_hidden(stream, hidden_transform_finishing_key())
+    let ending = [
+        Slot::WritableEnded,
+        hidden_transform_end_pending_key(),
+        hidden_transform_finishing_key(),
+    ];
+    if read_slots(stream, ending)
+        .into_iter()
+        .any(|value| crate::value::js_is_truthy(value) != 0)
     {
         reject_write_after_end(stream, if is_callable_value(enc) { enc } else { cb });
         return f64::from_bits(TAG_FALSE);
@@ -189,7 +197,14 @@ fn write_checked_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -> f64 {
     // synchronously has already given its length back, and one that failed
     // synchronously left the stream errored or destroyed.
     let ret = writable_backpressure_return(s.get_nanbox_f64());
-    if stream_destroyed(s.get_nanbox_f64()) || errored_value(s.get_nanbox_f64()).is_some() {
+    let [destroyed, emitted, given] = read_slots(
+        s.get_nanbox_f64(),
+        [Slot::Destroyed, hidden_error_key(), Slot::DestroyError],
+    );
+    if crate::value::js_is_truthy(destroyed) != 0
+        || emitted.to_bits() != TAG_UNDEFINED
+        || given.to_bits() != TAG_UNDEFINED
+    {
         return f64::from_bits(TAG_FALSE);
     }
     ret

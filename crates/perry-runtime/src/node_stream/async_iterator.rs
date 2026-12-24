@@ -315,13 +315,11 @@ fn iterator_set_stream_ended(iterator: f64) {
 
 /// `destroy()` came before 'end'. node's iterator takes no chunk from such a
 /// stream, not even a buffered one: it waits for 'error' or 'close'.
-fn iterator_source_was_cut(iterator: f64) -> bool {
-    !iterator_stream_ended(iterator)
-        && get_hidden_value(
-            iterator,
-            crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-        )
-        .is_some_and(stream_destroyed)
+///
+/// Asked for every chunk, so the caller passes the stream, and the iterator's
+/// own state is looked up only for a destroyed one.
+fn iterator_source_was_cut(iterator: f64, stream: f64) -> bool {
+    stream_destroyed(stream) && !iterator_stream_ended(iterator)
 }
 
 fn iterator_stored_error(iterator: f64) -> Option<f64> {
@@ -438,7 +436,8 @@ extern "C" fn ns_readable_iter_on_data(
         return f64::from_bits(TAG_UNDEFINED);
     }
     let iterator = iterator_from_listener(closure);
-    if iterator_is_done(iterator) || iterator_source_was_cut(iterator) {
+    let stream = js_closure_get_capture_f64(closure, 1);
+    if iterator_is_done(iterator) || iterator_source_was_cut(iterator, stream) {
         return f64::from_bits(TAG_UNDEFINED);
     }
     if let Some(pending) = iterator_shift_pending(iterator) {
@@ -562,8 +561,9 @@ fn attach_iterator_listener(
     info: *const crate::closure::JsFunctionInfo,
     store_key: &'static [u8],
 ) {
-    let cb = js_closure_alloc(info, 1);
+    let cb = js_closure_alloc(info, 2);
     js_closure_set_capture_f64(cb, 0, iterator);
+    js_closure_set_capture_f64(cb, 1, stream);
     let cb_value = box_pointer(cb as *const u8);
     set_hidden_value(iterator, hidden_key(store_key), cb_value);
     if uses_method_listeners(stream) {
@@ -904,7 +904,7 @@ extern "C" fn ns_readable_iterator_next(
     iterator_ensure_attached(iterator.get_nanbox_f64(), stream.get_nanbox_f64());
 
     // A chunk is already buffered → resolve immediately.
-    let cut = iterator_source_was_cut(iterator.get_nanbox_f64());
+    let cut = iterator_source_was_cut(iterator.get_nanbox_f64(), stream.get_nanbox_f64());
     if !cut {
         if let Some(chunk) = iterator_dequeue(iterator.get_nanbox_f64()) {
             note_yield(iterator.get_nanbox_f64());
