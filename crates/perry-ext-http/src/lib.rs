@@ -226,7 +226,8 @@ pub(crate) enum PendingHttpEvent {
     /// `req.destroy()` while its response was still streaming: the response
     /// is aborted (Node's `'aborted'`, the request's `'close'`, then the
     /// response's ECONNRESET `'error'` and `'close'`).
-    ResponseDestroyed { request_handle: Handle },
+    /// `abort` is set for `req.abort()`, whose `'abort'` comes first.
+    ResponseDestroyed { request_handle: Handle, abort: bool },
     /// #4909 — the request body was handed to the transport at `end()`.
     /// Drains the queued `write(chunk, cb)` callbacks, then `'finish'`,
     /// then the `end(..., cb)` callback — Node's flush ordering.
@@ -789,7 +790,7 @@ fn pending_request_handle(event: &PendingHttpEvent) -> Handle {
         | PendingHttpEvent::TransportError { request_handle, .. }
         | PendingHttpEvent::Timeout { request_handle }
         | PendingHttpEvent::Abort { request_handle }
-        | PendingHttpEvent::ResponseDestroyed { request_handle }
+        | PendingHttpEvent::ResponseDestroyed { request_handle, .. }
         | PendingHttpEvent::Flushed { request_handle }
         | PendingHttpEvent::Written { request_handle }
         | PendingHttpEvent::Continue { request_handle }

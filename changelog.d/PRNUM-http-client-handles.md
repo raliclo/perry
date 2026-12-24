@@ -1,1 +1,1 @@
-`for await` reads an http or https client response, and `response[Symbol.asyncIterator]()` exists; it threw "value is not iterable". `events.once()` accepts a client request and response; it threw ERR_INVALID_ARG_TYPE.
+`for await` reads an http or https client response, and `response[Symbol.asyncIterator]()` exists; it threw "value is not iterable". `events.once()` accepts a client request and response; it threw ERR_INVALID_ARG_TYPE. Leaving that loop early, and `request.abort()` while the response arrives, ends the request with Node's events and closes the connection.

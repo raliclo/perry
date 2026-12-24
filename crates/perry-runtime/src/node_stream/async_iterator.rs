@@ -752,6 +752,15 @@ fn mark_client_response_aborted(stream: f64) {
     let error = box_pointer(crate::error::js_error_new_with_message(message) as *const u8);
     let handle = (stream.get_nanbox_u64() & crate::value::POINTER_MASK) as i64;
     unsafe { set(handle, b"errored".as_ptr(), 7, error) };
+    // Node ends the request with it, which closes the connection.
+    let request = scope.root_nanbox_f64(read(crate::runtime_state_key!(b"req")));
+    unsafe {
+        crate::runtime_state_key!(b"abort").call_value(
+            request.get_nanbox_f64(),
+            std::ptr::null(),
+            0,
+        );
+    }
 }
 
 fn remove_iterator_listener(

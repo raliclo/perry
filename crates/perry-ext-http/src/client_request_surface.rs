@@ -448,6 +448,10 @@ pub extern "C" fn js_http_client_request_abort(handle: Handle) -> f64 {
             state.destroyed = true;
             was
         });
+        // The rest is `destroy()`: a response that is still arriving is aborted.
+        if !already && abort_open_response(handle, true) {
+            return undefined_value();
+        }
         if !already {
             // Node: `abort()` tears the exchange down — a later `end()`
             // must not dispatch, no `'error'` fires, and the (legacy)
@@ -490,6 +494,40 @@ pub(crate) fn close_is_owed(handle: Handle) -> bool {
         .unwrap_or(false)
 }
 
+/// Take down an exchange whose response is still arriving. Its queued edges end
+/// the request too, after `'abort'` for an `abort()`. False without one.
+fn abort_open_response(handle: Handle, abort: bool) -> bool {
+    let incoming = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
+        let open = !req.completed && req.ended && !req.socket_due;
+        if open {
+            req.incoming_handle
+        } else {
+            0
+        }
+    })
+    .unwrap_or(0);
+    let open = incoming != 0
+        && with_handle_mut::<IncomingMessageHandle, _, _>(incoming, |im| {
+            !im.complete && !im.read.destroyed
+        })
+        .unwrap_or(false);
+    if !open {
+        return false;
+    }
+    with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| req.completed = true);
+    client_incoming_read::mark_destroyed(incoming);
+    crate::client_turnloop::cancel(handle);
+    // SAFETY: called from a JS callback's native frame.
+    unsafe {
+        finish_agent_request(handle, false);
+    }
+    push_event(PendingHttpEvent::ResponseDestroyed {
+        request_handle: handle,
+        abort,
+    });
+    true
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn js_http_client_request_destroy(handle: Handle, _error: f64) -> Handle {
     if !is_client_request_handle(handle) {
@@ -508,32 +546,16 @@ pub extern "C" fn js_http_client_request_destroy(handle: Handle, _error: f64) ->
     // that never went out, or whose response completed, just gets the
     // (once-only) `'close'`.
     let mut socket_due = false;
-    let (in_flight, incoming) = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
-        let was_completed = req.completed;
-        req.completed = true;
-        socket_due = !was_completed && req.socket_due;
-        let open = !was_completed && req.ended;
-        (
-            open && req.incoming_handle == 0,
-            if open { req.incoming_handle } else { 0 },
-        )
-    })
-    .unwrap_or((false, 0));
-    if socket_due {
+    if abort_open_response(handle, false) {
         return handle;
     }
-    let response_open = incoming != 0
-        && perry_ffi::with_handle::<IncomingMessageHandle, _, _>(incoming, |im| !im.complete)
-            .unwrap_or(false);
-    if response_open {
-        client_incoming_read::mark_destroyed(incoming);
-        crate::client_turnloop::cancel(handle);
-        unsafe {
-            finish_agent_request(handle, false);
-        }
-        push_event(PendingHttpEvent::ResponseDestroyed {
-            request_handle: handle,
-        });
+    let in_flight = with_handle_mut::<ClientRequestHandle, _, _>(handle, |req| {
+        let was_completed = std::mem::replace(&mut req.completed, true);
+        socket_due = !was_completed && req.socket_due;
+        !was_completed && req.ended && req.incoming_handle == 0
+    })
+    .unwrap_or(false);
+    if socket_due {
         return handle;
     }
     if in_flight {
