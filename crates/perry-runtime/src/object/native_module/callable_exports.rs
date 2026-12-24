@@ -1820,7 +1820,9 @@ pub(crate) unsafe fn nm_attach_stream(
 pub(crate) unsafe fn nm_attach_process(property_name: &str, value: f64, _addr: usize) -> f64 {
     match property_name {
         "hrtime" => attach_process_hrtime_bigint(value),
-        "memoryUsage" => with_function_member(value, "rss", crate::fn_info!(#[realm(process.memoryUsage.rss)] export crate::process::process_memory_usage_rss, 0; with_name("rss"), with_declared(0))),
+        "memoryUsage" => {
+            with_function_member(value, "rss", crate::process::memory_usage_rss_info())
+        }
         _ => value,
     }
 }
@@ -1929,8 +1931,10 @@ pub(crate) unsafe fn nm_attach_child_process(
 pub(crate) unsafe fn nm_attach_fs(property_name: &str, value: f64, _closure_addr: usize) -> f64 {
     match property_name {
         "exists" => with_promise_form(value, crate::fs::exists_promise_form),
-        "realpath" => with_function_member(value, "native", crate::fn_info!(#[realm("node:fs.realpath.native")] export crate::fs::fs_realpath_native, 3; with_declared(3))),
-        "realpathSync" => with_function_member(value, "native", crate::fn_info!(#[realm("node:fs.realpathSync.native")] export crate::fs::fs_realpath_sync_native, 2; with_declared(2))),
+        "realpath" => with_function_member(value, "native", crate::fs::realpath_native_info()),
+        "realpathSync" => {
+            with_function_member(value, "native", crate::fs::realpath_sync_native_info())
+        }
         _ => value,
     }
 }
