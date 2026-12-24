@@ -85,7 +85,10 @@ mod client_outgoing;
 // Node-compatible argument/header/URL validation for the client factories
 // (#4907) — throws `ERR_*`-coded errors on bad input.
 mod validation;
-use validation::{validate_client_options, validate_client_url_string};
+use validation::{
+    generated_host, validate_client_headers, validate_client_options, validate_client_url_string,
+    validate_header,
+};
 
 // Classifies transport-layer client failures (connect refused, DNS lookup
 // failure, …) into the Node `Error` shape (`.code`/`.syscall`/`.errno`).
@@ -955,11 +958,15 @@ unsafe fn open_request(
         let from_url = url.is_some();
         let settled = request_agent::settle(options.get(), &target, module, scheme, &mut headers);
         let agent = scope.root_nanbox(settled.agent);
+        validate_client_headers(&opts);
         // As in Node, a CONNECT's Host names the authority it asks for.
         if let Some(authority) = target.written.as_ref().filter(|_| method == "CONNECT") {
             if !headers.keys().any(|name| name.eq_ignore_ascii_case("host")) {
                 headers.insert("Host".to_string(), authority.clone());
             }
+        }
+        if let Some(host) = generated_host(&headers, &opts, &method, &target.host) {
+            validate_header("Host", host);
         }
         let url = settled.url;
         let timeout = timeout_from_options(&opts).or_else(|| agent::connect::timeout(agent.get()));
@@ -1595,6 +1602,7 @@ pub unsafe extern "C" fn js_http_set_header(
             Some(v) => v,
             None => return handle,
         };
+        validate_header(&name, &value);
         client_request_surface::set_header(handle, &name, value);
         handle
     }

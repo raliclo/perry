@@ -676,7 +676,7 @@ pub(crate) fn validate(name: &str, value: f64) {
 /// is a tab or in `' '..='\u{ff}'` except DEL. A character above U+00FF
 /// (lead byte `0xC4` and up) or a malformed sequence (which the lossy
 /// decoding renders U+FFFD) is invalid.
-fn header_value_bytes_valid(bytes: &[u8]) -> bool {
+pub(crate) fn header_value_bytes_valid(bytes: &[u8]) -> bool {
     let mut i = 0;
     while i < bytes.len() {
         let c = bytes[i];

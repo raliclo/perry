@@ -67,7 +67,7 @@ mod https_server;
 mod native_dispatch;
 mod request;
 pub(crate) mod request_payload;
-mod response;
+pub(crate) mod response;
 mod response_cork;
 mod response_end;
 mod response_fast;

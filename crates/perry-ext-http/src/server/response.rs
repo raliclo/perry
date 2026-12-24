@@ -872,6 +872,15 @@ pub unsafe extern "C" fn js_node_http_res_write_head(
         .and_then(|v| header_values::apply_write_head(response_root.get(), v.get()));
 
     let status_message_arg = status_message.clone();
+    let current = match &status_message {
+        Some(_) => None,
+        None => heap::field(response_root.get(), b"statusMessage")
+            .and_then(|m| JsValue::from_bits(m.to_bits()).to_owned_string()),
+    };
+    check_status_message(
+        response_root.get(),
+        status_message.as_deref().or(current.as_deref()),
+    );
     if let Some(sr) = response_state_mut(response_root.get()) {
         if sr.headers_sent {
             return response_root.get();
@@ -899,6 +908,22 @@ pub unsafe extern "C" fn js_node_http_res_write_head(
         }
     }
     response_root.get()
+}
+
+/// node's `writeHead` refuses a message that would change the head: `message`,
+/// or the one the native state holds. HTTP/2 sends none.
+pub(crate) fn check_status_message(handle: i64, message: Option<&str>) {
+    let Some(sr) = response_state(handle).filter(|sr| !sr.http2_compat) else {
+        return;
+    };
+    let message = message.or(sr.status_message.as_deref()).unwrap_or_default();
+    if !header_values::header_value_bytes_valid(message.as_bytes()) {
+        perry_ffi::throw_with_code(
+            "Invalid character in statusMessage",
+            "ERR_INVALID_CHAR",
+            perry_ffi::ErrorKind::TypeError,
+        );
+    }
 }
 
 /// node's `_implicitHeader` on a heap response's first write:
@@ -976,6 +1001,7 @@ pub(crate) fn implicit_header(handle: i64) {
     if unsafe { js_value_is_closure(method.to_bits() as i64) } == 0
         || unsafe { super::response_methods::is_intrinsic_write_head(method) }
     {
+        check_status_message(owner.get(), None);
         // The intrinsic `writeHead(this.statusCode)` the caller commits
         // natively: it carries no reason.
         if let Some(sr) = response_state_mut(owner.get()) {
@@ -1230,6 +1256,14 @@ pub extern "C" fn js_node_http_res_write_full(
     f64::from_bits(if below_hwm { TAG_TRUE } else { TAG_FALSE })
 }
 
+fn trailer_value_valid(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(s) => header_values::header_value_bytes_valid(s.as_bytes()),
+        serde_json::Value::Array(values) => values.iter().all(trailer_value_valid),
+        _ => true,
+    }
+}
+
 /// `res.addTrailers(headers)` — store HTTP trailers emitted after the
 /// response body, per Node's `ServerResponse.addTrailers`. Trailers carry
 /// metadata that isn't known until the body has been produced.
@@ -1252,6 +1286,22 @@ pub extern "C" fn js_node_http_res_add_trailers(handle: i64, headers_value: f64)
     let Some(obj) = parsed.as_object() else {
         return;
     };
+    for (k, v) in obj {
+        if !http_is_valid_token(k) {
+            perry_ffi::throw_with_code(
+                &format!("Trailer name must be a valid HTTP token [\"{k}\"]"),
+                "ERR_INVALID_HTTP_TOKEN",
+                perry_ffi::ErrorKind::TypeError,
+            );
+        }
+        if !trailer_value_valid(v) {
+            perry_ffi::throw_with_code(
+                &format!("Invalid character in trailer content [\"{k}\"]"),
+                "ERR_INVALID_CHAR",
+                perry_ffi::ErrorKind::TypeError,
+            );
+        }
+    }
     if let Some(sr) = response_state_mut(response_root.get()) {
         if sr.writable_ended {
             return;

@@ -204,6 +204,7 @@ unsafe fn standalone_end(handle: i64, chunk: f64, callback: i64) {
                 }
             } else {
                 super::response_payload::sync_head_fields(response_root.get());
+                super::response::check_status_message(response_root.get(), None);
                 let code = super::response::response_state(response_root.get())
                     .map_or(200, |sr| sr.status_code);
                 super::response_payload::write_head_fields(response_root.get(), code, None);

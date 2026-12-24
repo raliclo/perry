@@ -87,12 +87,12 @@ pub unsafe extern "C" fn js_http_validate_header_value(name: f64, value: f64) ->
     }
     // Node coerces the value to a string, then rejects control chars outside
     // the `\t`, `\x20-\x7e`, `\x80-\xff` ranges (lib/_http_common
-    // `headerCharRegex`). Multi-byte UTF-8 bytes are all >= 0x80, so allowed.
+    // `headerCharRegex`). A character above U+00FF starts with a byte from 0xC4.
     let value_str = http_value_to_owned_string(value);
     let has_invalid = value_str
         .as_bytes()
         .iter()
-        .any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f);
+        .any(|&b| (b < 0x20 && b != b'\t') || b == 0x7f || b >= 0xc4);
     if has_invalid {
         let name_disp = http_value_to_owned_string(name);
         let message = format!("Invalid character in header content [\"{name_disp}\"]");

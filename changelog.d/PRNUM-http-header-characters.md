@@ -1,0 +1,1 @@
+fix(http): a header value, the `host` option, a header name in an array of pairs, a status message or a trailer that contains a line break or another character HTTP does not allow is refused with `ERR_INVALID_CHAR` or `ERR_INVALID_HTTP_TOKEN`, as in Node, and never sent. (#18111)

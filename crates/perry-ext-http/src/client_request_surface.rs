@@ -376,6 +376,32 @@ fn string_arg(args: &[f64], index: usize) -> Option<String> {
         .and_then(|value| unsafe { extract_string_value(value) })
 }
 
+/// The text of a `setHeader` value; an array's is its elements', joined as the
+/// `headers` option joins them.
+fn header_text(name: &str, value: f64) -> String {
+    use crate::server::response::header_values::{array_get, array_len, is_array, string};
+    let scope = perry_ffi::TransientRootScope::enter();
+    let value = scope.root_nanbox(value);
+    if JsValue::from_bits(value.get().to_bits()).is_undefined() {
+        perry_ffi::throw_with_code(
+            &format!("Invalid value \"undefined\" for header \"{name}\""),
+            "ERR_HTTP_INVALID_HEADER_VALUE",
+            perry_ffi::ErrorKind::TypeError,
+        );
+    }
+    if !is_array(value.get()) {
+        return string(value.get());
+    }
+    let elements: Vec<String> = (0..array_len(value.get()))
+        .map(|i| string(array_get(value.get(), i)))
+        .collect();
+    elements.join(if name.eq_ignore_ascii_case("cookie") {
+        "; "
+    } else {
+        ", "
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn js_ext_http_client_request_is_handle(handle: Handle) -> i32 {
     if is_client_request_handle(handle) {
@@ -734,7 +760,11 @@ fn dispatch_method(handle: Handle, method: &str, args: &[f64]) -> Option<f64> {
         },
         "setHeader" => {
             let name = string_arg(args, 0).unwrap_or_default();
-            let value = string_arg(args, 1).unwrap_or_default();
+            // The name's fault comes first, whatever the value is.
+            crate::validation::validate_header(&name, "");
+            let value = args.get(1).copied().unwrap_or_else(undefined_value);
+            let value = header_text(&name, value);
+            crate::validation::validate_header(&name, &value);
             set_header(handle, &name, value);
             handle_value(handle)
         }
