@@ -571,13 +571,14 @@ pub(crate) fn header_text(
     let Some(length) = length else {
         return super::super::response_end::render_fields(state, headers);
     };
-    // In `_header` the length stands before the synthesized date.
+    // In `_header` the length stands before the synthesized date. A value's
+    // program code may have changed `sendDate` since the snapshot.
     let dated = state.send_date
         && state
             .header_fields
             .as_ref()
             .is_none_or(|f| f.position("date").is_none());
-    let at = headers.len() - usize::from(dated);
+    let at = headers.len().saturating_sub(usize::from(dated));
     headers.insert(at, ("Content-Length".into(), length.into()));
     let text = super::super::response_end::render_fields(state, headers);
     headers.remove(at);
