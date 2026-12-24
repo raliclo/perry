@@ -36,6 +36,7 @@ await show("exec", () => promisify(exec)("echo hi"));
 await show("exec fails", () => promisify(exec)("exit 3"));
 await show("execFile", () => promisify(execFile)("echo", ["a", "b"]));
 await show("the hook itself", () => (exec as any)[custom]("echo hook"));
+await show("by its registered name", () => (exec as any)[Symbol.for("nodejs.util.promisify.custom")]("echo name"));
 
 const order: string[] = [];
 const answered = promisify(exists)(".").then(() => order.push("answer"));

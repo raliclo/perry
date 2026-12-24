@@ -1218,6 +1218,40 @@ pub(super) fn descriptor_key_matches(
         .is_some_and(|s| m.key_may_name_str(key, &format!("{WK_PREFIX}{s}")))
 }
 
+/// `dst` gets the data members the declaration of builtin function `t` holds
+/// under a registered or unique symbol `key` may name
+/// (`exec[Symbol.for("nodejs.util.promisify.custom")]`). True where there is
+/// one: under a named key it shadows the function's chain.
+pub(super) fn function_symbol_load(m: &mut Model, t: Tok, key: Key, dst: NodeId) -> bool {
+    use perry_hir::realm_manifest::RealmOwnValue as V;
+    if !matches!(m.toks[t as usize], TokKind::BuiltinFn(_)) {
+        return false;
+    }
+    let Some(entry) = declared_entry(m, t) else {
+        return false;
+    };
+    let mut found = false;
+    for p in entry.own {
+        let unnamed = p.symbol && !(p.unique_symbol.is_none() && p.key.starts_with("@@"));
+        if !unnamed || matches!(p.value, V::Accessor { .. }) || !descriptor_key_matches(m, key, p) {
+            continue;
+        }
+        found = true;
+        let a = match p.unique_symbol {
+            Some(index) => m.runtime_symbol_atom(index),
+            None => {
+                let name = p.key.strip_prefix("@for:").unwrap_or(p.key);
+                m.atom(&format!("{}{name}", crate::model::SF_PREFIX))
+            }
+        };
+        let described = declared_data_value(m, p, None, dst);
+        if !described || opaque_written(m, t, a, NativeMiss::Load(dst)) {
+            opaque_member(m, dst);
+        }
+    }
+    found
+}
+
 /// Project the holder's own data slots, including the program's later
 /// replacements. An accessor has no [[Value]] and reading its descriptor
 /// never invokes it. An unrepresented value keeps the ordinary unknown arm.
@@ -3090,6 +3124,9 @@ fn tok_read(m: &mut Model, t: Tok, key: Key, dst: NodeId) {
             if native_own_load(m, t, t, key, dst) {
                 return;
             }
+            if function_symbol_load(m, t, key, dst) {
+                return;
+            }
             let Key::Named(a) = key else { unreachable!() };
             family_load(m, t, Family::Function, None, a, dst);
         }
@@ -3100,6 +3137,7 @@ fn tok_read(m: &mut Model, t: Tok, key: Key, dst: NodeId) {
         TokKind::BuiltinFn(_) | TokKind::Bound(_) => {
             m.add_prim(dst, prim::ALL);
             family_any(m, Some(t), Family::Function, None, key, dst);
+            function_symbol_load(m, t, key, dst);
             // A node module object its declaration gives as an own member
             // under a name the key may spell (the Module function's static
             // `_cache`: the program's require cache).

@@ -437,8 +437,8 @@ fn prototype_descriptor_distinguishes_private_registered_and_string_keys() {
     }
 }
 
-/// The descriptor of a builtin function's registered symbol key holds the
-/// value the realm declares there, and an unknown symbol may name that key.
+/// A builtin function's registered symbol key gives the value the realm
+/// declares there, by its descriptor and by a read, and an unknown symbol may name that key.
 #[test]
 fn function_descriptor_reads_its_registered_symbol_keys() {
     use crate::model::{Native, SF_PREFIX};
@@ -476,6 +476,14 @@ fn function_descriptor_reads_its_registered_symbol_keys() {
                 m.nodes[dst as usize].pts.contains_tok(form),
                 held,
                 "{function}"
+            );
+            let read = m.node_l("member read");
+            crate::builtins::tok_load(&mut m, t, key, read);
+            m.solve();
+            assert_eq!(
+                m.nodes[read as usize].pts.contains_tok(form),
+                held,
+                "read of {function}"
             );
         }
     }
