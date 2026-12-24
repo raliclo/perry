@@ -1,1 +1,2 @@
 `fetch()` no longer sends a request a second time, a POST too, when the server closes a reused connection without an answer; it rejects, as in Node. An idle connection takes another request for 4 seconds, or for 2 seconds less than the server's `Keep-Alive: timeout`, as in Node, instead of 90 seconds, and none once the server has closed it.
+A connection takes the next request one turn of the event loop after its answer, and none after a `HEAD`, which sends `Connection: close`.

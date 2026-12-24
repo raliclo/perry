@@ -254,6 +254,7 @@ fn start_locked(engine: &mut Engine, id: u64) {
                     input: Vec::new(),
                     request: Some(id),
                     idle_timer: None,
+                    settling: false,
                     reuse_until: None,
                     closing: false,
                     proxy,
@@ -345,6 +346,14 @@ fn send_head(engine: &mut Engine, conn_id: i64) {
             "user-agent",
             concat!("perry/", env!("CARGO_PKG_VERSION")).as_bytes(),
         ));
+    }
+    // undici never sends a request after a HEAD on the same connection: some
+    // servers answer it with a body.
+    if req.request.method == "HEAD" {
+        head.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("connection"));
+        head.headers
+            .push(http1::Header::new("connection", b"close"));
     }
     // undici's default `Accept-Encoding`, per hop (#10475). Without it a server
     // that negotiates compression never compresses for Perry, which is what
@@ -1315,7 +1324,10 @@ pub(super) fn idle_time(keep_alive: Option<&[u8]>) -> Option<Duration> {
 }
 
 /// Hand a finished connection back to the pool for the time `idle`, or close
-/// it. Then start whatever was queued behind it.
+/// it and start whatever was queued behind it. The pool gets it one full turn
+/// of the loop later, as in undici: a server that closes right after its answer
+/// has been heard by then, and a request that does not wait takes another
+/// connection.
 fn release(engine: &mut Engine, conn_id: i64, idle: Option<Duration>) {
     let Some(conn) = engine.conns.get(&conn_id) else {
         return;
@@ -1324,7 +1336,6 @@ fn release(engine: &mut Engine, conn_id: i64, idle: Option<Duration>) {
     let origin = conn.key.origin.clone();
     let now = Instant::now();
     trace!("release conn={conn_id} idle={idle:?}");
-    let _ = engine.pool().release(pool_id, idle.is_some(), now);
     if let Some(idle) = idle {
         // An idle pooled socket must not keep the process alive on its own, and
         // it must not stay open forever: unreference it and arm the pool's own
@@ -1332,11 +1343,27 @@ fn release(engine: &mut Engine, conn_id: i64, idle: Option<Duration>) {
         let _ = tl::set_ref(conn_id, false);
         if let Some(conn) = engine.conns.get_mut(&conn_id) {
             conn.reuse_until = now.checked_add(idle);
+            conn.settling = true;
         }
-        arm_idle_timer(engine, conn_id);
+        arm_idle_timer(engine, conn_id, Duration::ZERO);
     } else {
+        let _ = engine.pool().release(pool_id, false, now);
         close_conn(engine, conn_id);
+        admit_waiter(engine, &origin);
     }
+}
+
+/// The turn after the answer has passed and the server has not closed: the
+/// connection is idle.
+fn settled(engine: &mut Engine, conn_id: i64) {
+    let Some(conn) = engine.conns.get_mut(&conn_id) else {
+        return;
+    };
+    conn.settling = false;
+    let pool_id = conn.pool_id;
+    let origin = conn.key.origin.clone();
+    let _ = engine.pool().release(pool_id, true, Instant::now());
+    arm_idle_timer(engine, conn_id, super::POOL_IDLE);
     admit_waiter(engine, &origin);
 }
 
@@ -1374,9 +1401,9 @@ fn admit_waiter(engine: &mut Engine, origin: &str) {
     }
 }
 
-fn arm_idle_timer(engine: &mut Engine, conn_id: i64) {
+fn arm_idle_timer(engine: &mut Engine, conn_id: i64, after: Duration) {
     let timer_id = engine.alloc_id();
-    if tl::timer_arm(timer_id, SUBSYSTEM, super::POOL_IDLE.as_millis() as u64).is_ok() {
+    if tl::timer_arm(timer_id, SUBSYSTEM, after.as_millis() as u64).is_ok() {
         if let Some(conn) = engine.conns.get_mut(&conn_id) {
             conn.idle_timer = Some(timer_id);
         }
@@ -1414,6 +1441,10 @@ fn on_idle_timeout(engine: &mut Engine, timer_id: i64) {
     if let Some(conn_id) = conn_id {
         if let Some(conn) = engine.conns.get_mut(&conn_id) {
             conn.idle_timer = None;
+            if conn.settling {
+                settled(engine, conn_id);
+                return;
+            }
         }
         close_conn(engine, conn_id);
     }
