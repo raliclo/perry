@@ -174,7 +174,9 @@ fn is_signal_event(event: &str) -> bool {
 /// when it emits it, by position:
 /// - `uncaughtException`: (the reported value, the origin): os_process_emitter.rs
 ///   `emit_process_uncaught_exception` [err], promise/rejection.rs
-///   `report_unhandled` [reason, "unhandledRejection"];
+///   `report_unhandled` [reason, "unhandledRejection"], where a reason that
+///   is no error is replaced by an Error the runtime makes
+///   (`unhandled_rejection_error`);
 /// - `unhandledRejection`: (reason, promise) (`report_unhandled`);
 /// - `rejectionHandled`: (promise) (`emit_rejection_handled`);
 /// - `exit`, `beforeExit`: (the exit code, a number);

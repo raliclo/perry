@@ -443,7 +443,8 @@ fn with_listener_uncaught_trap<F: FnOnce()>(f: F) {
 /// 1. `'unhandledRejection'` listener → `(reason, promise)`, process continues.
 /// 2. else the rejection is raised as an uncaught exception, so an
 ///    `'uncaughtException'` listener still observes it — with `origin`
-///    `'unhandledRejection'` — and still suppresses the crash.
+///    `'unhandledRejection'`, and a reason that is no error wrapped in one —
+///    and still suppresses the crash.
 /// 3. else print the diagnostic and exit(1).
 fn report_unhandled(promise: *mut Promise) {
     if rejection_diag_enabled() {
@@ -454,7 +455,9 @@ fn report_unhandled(promise: *mut Promise) {
     let reason_handle =
         scope.root_nanbox_f64(unsafe { (*promise_handle.get_raw_mut_ptr::<Promise>()).reason });
 
-    let mut handled = false;
+    // A listener that throws never gets to this store: its error is reported in
+    // place of the rejection.
+    let mut handled = true;
     with_listener_uncaught_trap(|| {
         let promise_value = box_promise_ptr(promise_handle.get_raw_mut_ptr::<Promise>());
         handled = crate::os_hook_slots::emit_process_event(
@@ -474,9 +477,11 @@ fn report_unhandled(promise: *mut Promise) {
         let origin = b"unhandledRejection";
         let origin_ptr = crate::string::js_string_from_bytes(origin.as_ptr(), origin.len() as u32);
         let origin_value = crate::value::js_nanbox_string(origin_ptr as i64);
+        let origin_handle = scope.root_nanbox_f64(origin_value);
+        let error = crate::os_hook_slots::unhandled_rejection_error(reason_handle.get_nanbox_f64());
         handled = crate::os_hook_slots::emit_process_event(
             "uncaughtException",
-            &[reason_handle.get_nanbox_f64(), origin_value],
+            &[error, origin_handle.get_nanbox_f64()],
         );
     });
     if handled {
