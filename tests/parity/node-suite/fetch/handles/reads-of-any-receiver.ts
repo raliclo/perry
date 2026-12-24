@@ -30,3 +30,16 @@ for (const [kind, create] of Object.entries(make)) {
   Object.defineProperty(o, "status", { value: "own", configurable: true });
   console.log(kind, "own:", o.extra, o.status, delete o.extra, o.extra);
 }
+
+// An own accessor runs once per read, and one without a getter hides the member.
+const get = (o: any, name: string) => o[name];
+for (const [kind, create] of Object.entries(make)) {
+  const o = create();
+  let runs = 0;
+  Object.defineProperty(o, "url", { configurable: true, get() { runs++; return "accessor"; } });
+  Object.defineProperty(o, "type", { configurable: true, set() {} });
+  console.log(kind, "accessor:", get(o, "url"), get(o, "url"), runs, get(o, "type"));
+}
+// Objects of other kinds under the same reads.
+const others: any[] = [{ url: "plain", status: 1 }, [1, 2], "text", 7, new URL("http://a.test/x"), new Map([[1, 2]])];
+console.log("others:", others.map((o) => ["url", "status", "size", "href", "length"].map((n) => show(o[n])).join("/")).join(" "));

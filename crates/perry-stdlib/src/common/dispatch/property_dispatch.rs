@@ -48,7 +48,9 @@ pub unsafe extern "C" fn js_handle_property_dispatch(
     }
 
     // A Fetch id belongs to no other subsystem, so its own arm goes first.
-    if usize::try_from(handle).is_ok_and(perry_runtime::value::addr_class::is_fetch_handle_band) {
+    let fetch =
+        usize::try_from(handle).is_ok_and(perry_runtime::value::addr_class::is_fetch_handle_band);
+    if fetch {
         try_arm!(PROP_FETCH, handle, property_name);
     }
 
@@ -71,7 +73,9 @@ pub unsafe extern "C" fn js_handle_property_dispatch(
 
     try_arm!(PROP_HTTP_CLIENT, handle, property_name);
 
-    try_arm!(PROP_FETCH, handle, property_name);
+    if !fetch {
+        try_arm!(PROP_FETCH, handle, property_name);
+    }
 
     // Issue #848: StringDecoder reads — state getters `lastNeed` /
     // `lastTotal` / `lastChar`, the canonical `encoding` property,
