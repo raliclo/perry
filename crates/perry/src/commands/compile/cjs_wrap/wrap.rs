@@ -349,20 +349,24 @@ pub(in crate::commands::compile) fn wrap_commonjs_with_addon_paths(
         .expect("the factory form has no module-scope collision")
 }
 
-/// The first number N such that `source` holds no `_req_M` or `_lazyreq_M` with
-/// M >= N: an import with that name is hidden by no name of the source.
-fn first_free_import_number(source: &str) -> usize {
-    ["_req_", "_lazyreq_"]
-        .iter()
-        .flat_map(|prefix| source.split(prefix).skip(1))
-        .filter_map(|rest| {
-            let end = rest
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(rest.len());
-            rest[..end].parse::<u32>().ok()
+/// The first number N such that neither `source` nor `escaped`, its names
+/// written with an escape, holds `_req_M` or `_lazyreq_M` for one of the
+/// `count` numbers M from N on: no name of the source hides such an import.
+fn first_free_import_number(source: &str, escaped: &[String], count: usize) -> usize {
+    let taken: HashSet<&str> = std::iter::once(source)
+        .chain(escaped.iter().map(String::as_str))
+        .flat_map(|text| ["_req_", "_lazyreq_"].map(|prefix| text.split(prefix).skip(1)))
+        .flatten()
+        .map(|rest| {
+            let end = rest.find(|c: char| !c.is_ascii_digit());
+            &rest[..end.unwrap_or(rest.len())]
         })
-        .max()
-        .map_or(0, |n| n as usize + 1)
+        .collect();
+    let mut first = 0;
+    while let Some(n) = (first..first + count).rfind(|n| taken.contains(n.to_string().as_str())) {
+        first = n + 1;
+    }
+    first
 }
 
 /// [`wrap_commonjs_with_addon_paths`] in one form: flat when
@@ -688,7 +692,8 @@ fn wrap_form(
             .and_then(|i| edge_fn[i])
     };
 
-    let first_req = first_free_import_number(source);
+    let first_req =
+        first_free_import_number(source, &require_sites.escaped_names, require_specs.len());
     let mut import_local_names: Vec<String> = (first_req..)
         .take(require_specs.len())
         .map(|n| format!("_req_{n}"))
