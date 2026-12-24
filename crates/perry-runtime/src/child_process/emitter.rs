@@ -202,16 +202,16 @@ pub(crate) extern "C" fn cp_method_kill(
     _this: crate::closure::JsThis,
     signal: f64,
 ) -> f64 {
-    cp_validate_signal(signal);
+    // Reading the signal's name can collect: the ChildProcess is rooted first.
     let scope = crate::gc::RuntimeHandleScope::new();
     let this = scope.root_nanbox_f64(cp_this(_this, closure));
-    let signal = scope.root_nanbox_f64(signal);
+    let signal = cp_kill_argument(signal);
     // #1934: signal the live child if one is still running. `__cpHandle` is the
     // reactor registry key set by `spawn`. Returns true when the signal was
     // delivered (Node's `kill()` returns a boolean), and only then `killed` is
-    // set.
+    // set, by signal 0 too.
     if let Some(handle) = cp_handle_of(this.get_nanbox_f64()) {
-        if reactor::cp_live_kill(handle, signal.get_nanbox_f64()) {
+        if reactor::cp_live_kill_signal(handle, signal) {
             cp_set_field(this.get_nanbox_f64(), b"killed", TAG_TRUE_F64);
             return TAG_TRUE_F64;
         }
