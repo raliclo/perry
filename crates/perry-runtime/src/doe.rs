@@ -26,6 +26,7 @@ factors! {
     INSTANCEOF = 3, "instanceof";
     STREAM_WIRE = 4, "streamwire";
     READ_STREAM = 5, "readstream";
+    FETCH_OWNER = 6, "fetchowner";
 }
 
 /// Set once the switches are read; never a factor.
