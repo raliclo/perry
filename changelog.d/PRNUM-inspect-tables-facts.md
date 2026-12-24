@@ -1,0 +1,1 @@
+A function or getter that a program puts on `util.inspect.styles` or `util.inspect.colors` counts as code the runtime calls. The whole-program facts took its body as never run, so a variable it writes was read with a wrong type afterwards, for example an array as if it were still the old object (#18072).

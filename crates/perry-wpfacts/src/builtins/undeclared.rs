@@ -58,6 +58,23 @@ pub fn realm_reads_store(m: &Model, t: Tok, key: Key) -> bool {
             .any(|n| m.key_may_name_str(key, n))
 }
 
+/// An object the realm's `util.inspect` holds: `inspect.styles`,
+/// `inspect.colors` with its colour pairs, and `inspect.defaultOptions`. The
+/// formatter reads them under keys the program gives it (`options.stylize(text,
+/// key)`: `styles[key]`, called when it is a function, else `colors[styles[key]]`
+/// and its two codes), so what the program stores or defines there under any key
+/// is the runtime's to call. The realm names them after the module that is
+/// installed first, `node:sys`, which is the same object as `node:util`.
+pub fn inspect_table(m: &Model, t: Tok) -> bool {
+    let TokKind::Builtin(BuiltinNs::Module(name)) = m.toks[t as usize] else {
+        return false;
+    };
+    let name = name.strip_prefix("node:").unwrap_or(name);
+    name.strip_prefix("util.")
+        .or_else(|| name.strip_prefix("sys."))
+        .is_some_and(|member| member.starts_with("inspect."))
+}
+
 /// A named-key store on a non-callable built-in namespace object writes its
 /// own property, not one the realm reads (`realm_reads_store` for the
 /// callable ones): `performance`, `Math`, `JSON`, `Reflect`, a builtin
@@ -67,7 +84,8 @@ pub fn realm_reads_store(m: &Model, t: Tok, key: Key) -> bool {
 /// (R-GLOBAL-NAME, `global_store_escapes`), not `process` (the runtime reads
 /// `process.exitCode` and its streams by name), not an undescribed object
 /// (`Other`), not `Object.prototype`, not a host object (`console`, the
-/// stdio streams: node's console calls a replaced `process.stdout.write`).
+/// stdio streams: node's console calls a replaced `process.stdout.write`),
+/// not a table `util.inspect` reads (`inspect_table`).
 /// A computed key may name any member.
 pub fn plain_namespace_own_store(m: &Model, t: Tok, key: Key) -> bool {
     let TokKind::Builtin(ns) = m.toks[t as usize] else {
@@ -77,6 +95,7 @@ pub fn plain_namespace_own_store(m: &Model, t: Tok, key: Key) -> bool {
         || global_object(m, t)
         || members::ns_chain(ns) == Family::Function
         || members::is_host(ns)
+        || inspect_table(m, t)
         || matches!(
             ns,
             BuiltinNs::GlobalThis

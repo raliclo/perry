@@ -224,3 +224,74 @@ fn a_spread_runs_an_overridden_iterator() {
     );
     assert!(!proven(&pf, "size"), "{}", pf.dump_text());
 }
+
+/// #18072: `options.stylize(text, key)` calls a function the program stored on
+/// `inspect.styles`, and reads what it stored on `inspect.colors`: whatever is
+/// stored or defined there, by any way of writing, is the runtime's to call.
+#[test]
+fn what_a_program_puts_on_the_tables_of_inspect_runs() {
+    let run = r#"(t: string) => { external(s); return t; }"#;
+    for (name, install) in [
+        ("a member", format!("(inspect as any).styles.number = {run};")),
+        ("a new member", format!("(inspect as any).styles.mine = {run};")),
+        (
+            "a variable that holds the table",
+            format!("const styles: any = inspect.styles; styles.number = {run};"),
+        ),
+        (
+            "destructured, computed key",
+            format!("const {{ styles }}: any = inspect; styles[process.argv[2]] = {run};"),
+        ),
+        (
+            "Object.assign",
+            format!("Object.assign((inspect as any).styles, {{ number: {run} }});"),
+        ),
+        (
+            "a getter",
+            "Object.defineProperty((inspect as any).styles, \"number\", { get() { external(s); return \"red\"; } });"
+                .to_string(),
+        ),
+        (
+            "a getter of a colour",
+            "Object.defineProperty((inspect as any).colors, \"red\", { get() { external(s); return [1, 2]; } });"
+                .to_string(),
+        ),
+        (
+            "a colour with a getter",
+            "(inspect as any).colors.mine = { get 0() { external(s); return 1; }, 1: 2 };".to_string(),
+        ),
+        (
+            "a code with a hook",
+            "(inspect as any).colors.red[0] = { [inspect.custom]() { external(s); return \"1\"; } };"
+                .to_string(),
+        ),
+    ] {
+        let pf = facts_of(&format!(
+            r#"
+            declare function external(x?: unknown): any;
+            const s = new Svc();
+            {install}
+            const box = {{ [inspect.custom](d: any, o: any) {{ return o.stylize("1", "number"); }} }};
+            console.log(inspect(box, {{ colors: true }}));
+            console.log(g(s));
+            "#
+        ));
+        assert!(!proven(&pf, "size"), "{name}: {}", pf.dump_text());
+    }
+}
+
+/// A plain style name leaves the program's objects alone, and so does a
+/// function the program keeps on an object of its own.
+#[test]
+fn a_style_name_on_the_tables_of_inspect_costs_no_fact() {
+    let pf = facts_of(
+        r#"
+        const s = new Svc();
+        const mine: any = { number: (t: string) => t + s.size };
+        (inspect as any).styles.number = "red";
+        console.log(inspect(1, { colors: true }), mine.number("a"));
+        console.log(h(s));
+        "#,
+    );
+    assert!(proven(&pf, "ping"), "{}", pf.dump_text());
+}

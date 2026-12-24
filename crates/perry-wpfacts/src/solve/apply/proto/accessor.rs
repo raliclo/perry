@@ -203,6 +203,11 @@ impl Model {
                         let r = self.reason("accessor installed on a realm prototype");
                         self.escape(f, r);
                     }
+                    if builtins::inspect_table(self, t) {
+                        // The formatter's own reads of the table run it.
+                        let r = self.reason("accessor installed on a table of util.inspect");
+                        self.escape(f, r);
+                    }
                     if key == star && !builtins::accessor_receiver(self, t, key) {
                         // A computed-key accessor: it may answer any key, so
                         // it runs as unknown code and every key read through

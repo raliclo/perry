@@ -1164,6 +1164,9 @@ impl Model {
         if !theirs {
             if let Some(f) = self.builtin_field(t, key) {
                 self.edge(src, f);
+                if builtins::inspect_table(self, t) {
+                    self.with_b(|m| builtins::tok_store(m, t, key, src));
+                }
                 if !self.own_define_site(site) {
                     self.accessor_walk(
                         self.store_recv.unwrap_or(t),
@@ -1842,6 +1845,8 @@ impl Model {
         let own_index = elem
             && match self.toks[t as usize] {
                 _ if builtins::global_object(self, t) => false,
+                // The formatter reads a colour pair's two codes.
+                _ if builtins::inspect_table(self, t) => false,
                 TokKind::Builtin(_) | TokKind::BuiltinFn(_) => true,
                 _ => false,
             };
