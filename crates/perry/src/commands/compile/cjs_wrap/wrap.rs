@@ -1085,7 +1085,7 @@ fn wrap_form(
             required = __perry_require_path_module(path);
             const live = __perry_cjs_c[path];
             if (live !== undefined) required = live.exports;
-            else if (__perry_has_path_module(path)) required = __perry_cjs_reloader()(path);
+            if (__perry_cjs_open()) { if (live === undefined && __perry_has_path_module(path)) required = __perry_cjs_reloader()(path); }
         } finally {
             __perry_cjs_set_pending(undefined);
         }

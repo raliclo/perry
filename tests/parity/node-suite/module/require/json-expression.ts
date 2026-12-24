@@ -3,5 +3,7 @@ import whole from "./fixtures/json-expression/whole.cjs";
 import member from "./fixtures/json-expression/member.cjs";
 import pattern from "./fixtures/json-expression/pattern.cjs";
 import array from "./fixtures/json-expression/bare.cjs";
+import late from "./fixtures/json-expression/late.cjs";
 console.log(JSON.stringify(whole), JSON.stringify(array), JSON.stringify(pattern));
 console.log((member as any).version, (member as any).again() === whole);
+console.log((late as any).late(), (late as any).same());
