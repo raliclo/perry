@@ -1388,7 +1388,7 @@ pub(crate) fn finalize_buffered_end(
     let has_data = !body.is_empty();
     let mut headers = original_headers;
     let length = auto_content_length.then(|| body.len().to_string());
-    let head_text = if heap::is_response(response_root.get()) {
+    let head_text = if header_values::lean_headers() && heap::is_response(response_root.get()) {
         header_values::header_text(sr, &mut headers, length.as_deref())
     } else {
         None
