@@ -32,7 +32,7 @@ impl TlsClientConfigData {
             context: ClientContext {
                 identity: Identity {
                     cert: vec![certificate_pem],
-                    key: Vec::new(),
+                    ..Identity::default()
                 },
                 ..ClientContext::default()
             },
@@ -47,6 +47,7 @@ impl TlsClientConfigData {
         self.context.ca.as_ref().map_or(0, vectors)
             + vectors(&self.context.identity.cert)
             + vectors(&self.context.identity.key)
+            + vectors(&self.context.identity.trusted)
             + vectors(&self.alpn_protocols)
     }
 
@@ -352,12 +353,14 @@ impl TlsClientConfigData {
 }
 
 /// The verifier a rejecting client with these options runs: it trusts the
-/// `ca` option when given, else the system's roots.
+/// `ca` option when given, else the system's roots, and what its `pfx` brings.
 fn node_verifier(data: Option<&TlsClientConfigData>) -> NodeVerifier {
     let skip_hostname = data.is_some_and(|data| data.custom_identity);
     let (built_in, ca) = trust(data.and_then(|data| data.context.ca.as_deref()));
+    let of_pfx = data.map_or(&[][..], |data| data.context.identity.trusted.as_slice());
+    let ca = [ca, of_pfx].concat();
     let partial = data.and_then(|data| data.context.allow_partial_trust_chain);
-    NodeVerifier::new(built_in, ca, skip_hostname).allow_partial_chain(partial == Some(true))
+    NodeVerifier::new(built_in, &ca, skip_hostname).allow_partial_chain(partial == Some(true))
 }
 
 /// The built-in roots and the PEM texts to trust with this `ca`.

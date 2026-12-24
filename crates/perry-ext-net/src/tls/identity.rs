@@ -17,6 +17,9 @@ pub struct Identity {
     pub key: Vec<Vec<u8>>,
     /// Chains, of which the last of each type counts.
     pub cert: Vec<Vec<u8>>,
+    /// The certificates of each `pfx` beside its own. Node's client trusts them
+    /// in addition to `ca`, or to the default roots.
+    pub trusted: Vec<Vec<u8>>,
 }
 
 /// OpenSSL's current certificate, the only one that Node takes of a context
@@ -46,6 +49,7 @@ impl Identity {
         let mut identity = Self {
             key: Vec::new(),
             cert: list(b"cert"),
+            trusted: Vec::new(),
         };
         let passphrases = list(b"keyPassphrases");
         for (index, key) in list(b"key").into_iter().enumerate() {
@@ -80,8 +84,13 @@ impl Identity {
             0,
             own.ok_or_else(|| plain("Unable to load PFX certificate"))?,
         );
-        let chain = certificates.iter().flat_map(|it| pem(CERTIFICATE, it));
-        self.cert.push(chain.collect());
+        let mut chain = certificates.iter().map(|it| pem(CERTIFICATE, it));
+        let mut cert = chain.next().unwrap_or_default();
+        for other in chain {
+            cert.extend_from_slice(&other);
+            self.trusted.push(other);
+        }
+        self.cert.push(cert);
         self.key.push(key);
         Ok(())
     }
@@ -339,16 +348,39 @@ mod tests {
     }
 
     #[test]
+    fn a_pfx_is_trusted_for_all_but_its_own_certificate() {
+        let trusted = |pfx: &[u8]| {
+            let mut identity = Identity::default();
+            identity.add_pfx(pfx, "secret").unwrap();
+            assert_eq!(identity.cert.len(), 1);
+            let names = identity.trusted.iter().map(|pem| {
+                let certificate = rustls_pemfile::certs(&mut pem.as_slice()).next();
+                crate::certificate_common_name(&certificate.unwrap().unwrap()).unwrap()
+            });
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(trusted(fixture!("identity-with-ca.pfx")), ["pfx-ca"]);
+        assert!(trusted(fixture!("identity-without-ca.pfx")).is_empty());
+        assert!(trusted(fixture!("client-identity.pfx")).is_empty());
+    }
+
+    #[test]
     fn an_encrypted_key_needs_its_passphrase() {
         let locked = fixture!("client-encrypted-key.pem").to_vec();
         let identity = Identity {
             key: vec![decrypted(locked.clone(), b"secret").unwrap()],
             cert: vec![fixture!("localhost-cert.pem").to_vec()],
+            ..Identity::default()
         };
         assert_eq!(name(&identity).as_deref(), Some("localhost"));
-        for wrong in [&b"other"[..], b""] {
-            let (code, _) = decrypted(locked.clone(), wrong).unwrap_err();
-            assert_eq!(code, "ERR_OSSL_BAD_DECRYPT");
+        // The second names no PRF, which means HMAC-SHA1.
+        let sha1 = fixture!("client-encrypted-key-sha1.pem").to_vec();
+        assert_eq!(decrypted(sha1.clone(), b"secret").unwrap(), identity.key[0]);
+        for locked in [locked, sha1] {
+            for wrong in [&b"other"[..], b""] {
+                let (code, _) = decrypted(locked.clone(), wrong).unwrap_err();
+                assert_eq!(code, "ERR_OSSL_BAD_DECRYPT");
+            }
         }
         let old = b"-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\n".to_vec();
         let (code, _) = decrypted(old, b"secret").unwrap_err();

@@ -145,7 +145,7 @@ impl ServerOptions {
         unsafe {
             let context = scope.root_nanbox(js_tls_secure_context_fields(context));
             let field = |name| perry_ffi::runtime_get(context.get(), name);
-            let Identity { key, cert } =
+            let Identity { key, cert, .. } =
                 Identity::read(context.get()).unwrap_or_else(|error| throw_option_error(error));
             Self {
                 key,
