@@ -101,8 +101,8 @@ pub(crate) use value_util::{
 
 // signals.rs — signal name/number mapping + kill/timeout reads.
 pub(crate) use signals::{
-    cp_read_kill_signal, cp_read_timeout, cp_signal_from_value, cp_signal_is_valid, cp_signal_name,
-    cp_validate_signal, CP_SIGTERM,
+    cp_kill_argument, cp_read_kill_signal, cp_read_timeout, cp_signal_from_value,
+    cp_signal_is_valid, cp_signal_name, cp_throw_unknown_signal, CP_SIGTERM,
 };
 
 // emitter.rs — EventEmitter listener registry, method bodies, IPC send/disconnect.
