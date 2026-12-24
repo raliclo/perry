@@ -20,7 +20,7 @@ mod function_shape;
 mod host_method_fallback;
 pub(crate) use compiled_target::compiled_target_call;
 pub(crate) use function_shape::run_function_intrinsic;
-mod handle_methods;
+pub(in crate::object) mod handle_methods;
 mod namespace_override;
 mod object_proto;
 mod own_slot;
@@ -41,6 +41,8 @@ mod dispatch_arg_coercion_tests;
 mod invalid_utf8_method_tests;
 #[cfg(test)]
 mod missing_member_tests;
+#[cfg(test)]
+mod namespace_dispatch_names_tests;
 #[cfg(test)]
 mod probe_dispatch_tests;
 #[cfg(test)]
@@ -753,6 +755,33 @@ fn throw_member_not_a_function(key: &class_holder::MethodKey<'_>, kind: &str, na
         name.as_ptr(),
         name.len(),
     )
+}
+
+/// Is `name` no member of `object`, which a module's dispatch table answers by
+/// name: a native instance (an `assert.Assert`, a histogram, a `v8`
+/// serializer) or the object of a package that Perry implements? Asked after
+/// the dispatch gave `undefined`, which a method may do too (#17631): every
+/// name a table answers reads as a member, which
+/// `namespace_dispatch_names_tests` checks. The object of a Node module does
+/// not come here; the tower reads its members first. A module of Perry's own
+/// may dispatch a name it does not list.
+unsafe fn dispatched_object_lacks_method(object: f64, name: &str) -> bool {
+    use crate::object::native_module::read_native_module_name;
+    let header = JSValue::from_bits(object.to_bits()).as_pointer::<ObjectHeader>();
+    let Some(module) = read_native_module_name(header) else {
+        return false;
+    };
+    if ["bigint", "bun", "perry", "node-pty"]
+        .iter()
+        .any(|prefix| module.starts_with(prefix))
+    {
+        return false;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let object = scope.root_nanbox_f64(object);
+    let key = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+    let object = JSValue::from_bits(object.get_nanbox_u64()).as_pointer::<ObjectHeader>();
+    crate::object::js_object_get_field_by_name(object, key).is_undefined()
 }
 
 fn throw_object_to_string_not_function() -> ! {
@@ -1559,8 +1588,8 @@ unsafe fn native_call_method_tower_keyed(
     // A method of an instance that shares the class id of the modules' objects
     // (an `assert.Assert`, a performance entry list, a histogram, a `v8`
     // serializer) is answered by its module's dispatcher. A module's own object
-    // was answered above. The result is returned as it is, `undefined`
-    // included: asking again would run a void method twice.
+    // was answered above. An `undefined` result is returned as it is when the
+    // instance has the method: asking again would run a void method twice.
     if jsval().is_pointer()
         && !method_name.starts_with("__perry_")
         && !is_namespace_inherited_method(method_name)
@@ -1578,6 +1607,9 @@ unsafe fn native_call_method_tower_keyed(
             && crate::object::is_valid_obj_ptr(ns_ptr as *const u8)
             && (*ns_ptr).class_id == crate::object::native_module::NATIVE_MODULE_CLASS_ID
         {
+            // The name can be a heap string's bytes, and the method can collect.
+            let kept = key.keep(method_name);
+            let method_name = kept.as_str();
             // A method the program REPLACED on the instance (`h.record = f` on a
             // histogram) wins over the native one, as every read of it does.
             if let Some(module) = crate::object::native_module::read_native_module_name(ns_ptr) {
@@ -1595,12 +1627,18 @@ unsafe fn native_call_method_tower_keyed(
             // instance).
             let ns_ptr = jsval().as_pointer::<ObjectHeader>();
             let ns_args = refreshed_args();
-            return crate::object::dispatch_native_module_method(
+            let result = crate::object::dispatch_native_module_method(
                 ns_ptr as *const ObjectHeader,
                 method_name,
                 ns_args.as_ptr(),
                 ns_args.len(),
             );
+            if result.to_bits() == crate::value::TAG_UNDEFINED
+                && dispatched_object_lacks_method(object(), method_name)
+            {
+                throw_member_not_a_function(&key, "", method_name);
+            }
+            return result;
         }
     }
 
@@ -2054,7 +2092,7 @@ unsafe fn native_call_method_tower_keyed(
         &arg_handles,
         object(),
         method_name,
-        key.callee_text,
+        &key,
         args_ptr,
         args_len,
     ) {
@@ -2538,9 +2576,26 @@ unsafe fn native_call_method_tower_keyed(
     // subclass, an inherits-pattern alias): every user-defined layer (own
     // fields, vtable, prototype walk) has missed, so only an inherited
     // built-in reaches here, and it runs on the instance's native backing.
+    // The name can be a heap string's bytes, and the method can collect.
+    let kept = key.keep(method_name);
+    let method_name = kept.as_str();
     {
         let args = refreshed_args();
         if let Some(result) = proto_dispatch::call_on_native_backing(object(), method_name, &args) {
+            if result.to_bits() == crate::value::TAG_UNDEFINED
+                && key.callee_text().is_some()
+                && super::native_this_alias::alias_lacks_method(object(), method_name)
+            {
+                if let Some(result) = handle_methods::call_object_prototype_method(
+                    object(),
+                    method_name,
+                    args_ptr,
+                    args_len,
+                ) {
+                    return result;
+                }
+                throw_member_not_a_function(&key, "", method_name);
+            }
             return result;
         }
     }
