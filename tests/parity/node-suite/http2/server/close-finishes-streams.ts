@@ -39,6 +39,43 @@ async function answerUnderWay(secure: boolean) {
   console.log("server closed");
 }
 
+async function clientLeavesFirst() {
+  const server: any = http2.createServer();
+  const events: string[] = [];
+  let session: any;
+  server.on("session", (it: any) => {
+    session = it;
+    it.on("close", () => events.push("session closed"));
+  });
+  const closed = new Promise<void>((done) => {
+    server.on("stream", (stream: any) => {
+      stream.respond({ ":status": 200 });
+      stream.write("first ");
+      session.once("goaway", (code: number) => {
+        events.push("goaway " + code);
+        setTimeout(() => {
+          server.close(() => { events.push("server closed"); done(); });
+          setTimeout(() => stream.end("last"), 50);
+        }, 50);
+      });
+    });
+  });
+  const port = await listen(server);
+  const client: any = http2.connect("http://127.0.0.1:" + port);
+  client.on("error", (error: any) => console.log("client error", error.code));
+  const request = client.request({ ":path": "/" });
+  let text = "";
+  request.setEncoding("utf8");
+  request.once("data", () => client.goaway(0));
+  request.on("data", (chunk: string) => { text += chunk; });
+  request.on("error", (error: any) => console.log("request error", error.code));
+  await new Promise<void>((done) => request.on("close", () => done()));
+  console.log("answer after goaway", text);
+  await closed;
+  await new Promise((done) => setTimeout(done, 50));
+  console.log(events.sort().join(", "));
+}
+
 async function idleSession() {
   const server: any = http2.createServer();
   const port = await listen(server);
@@ -84,6 +121,7 @@ async function slowClient() {
 
 await answerUnderWay(true);
 await answerUnderWay(false);
+await clientLeavesFirst();
 await idleSession();
 await silentClient();
 await slowClient();
