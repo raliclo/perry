@@ -44,6 +44,7 @@ jobs:
       - name: The three cases, switches off, each alone, all on
         shell: bash
         run: |
+          set +e
           npm ci --ignore-scripts --no-audit --no-fund || exit 1
           export PERRY_BIN="$PWD/target/release/perry" PERRY_RUNTIME_DIR="$PWD/target/release"; mkdir -p results; bad=0
           one() { # name, switches, cases
