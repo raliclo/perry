@@ -28,7 +28,12 @@ fn fill(buf: *mut BufferHeader, bytes: &[u8]) {
 }
 
 fn written(chunk: f64, encoding: f64) -> Vec<u8> {
-    with_write_bytes(chunk, encoding, <[u8]>::to_vec)
+    let tag = if JSValue::from_bits(encoding.to_bits()).is_any_string() {
+        crate::buffer::js_encoding_tag_from_value(encoding)
+    } else {
+        0
+    };
+    with_write_bytes(chunk, tag, <[u8]>::to_vec)
 }
 
 /// The exact bytes that tripped the Native Messaging host: a little-endian
@@ -120,8 +125,6 @@ fn a_string_is_utf8_unless_an_encoding_is_named() {
     assert_eq!(written(heap, UNDEFINED), text.as_bytes());
     assert_eq!(written(heap, heap_string(b"utf8")), text.as_bytes());
     assert_eq!(written(heap, heap_string(b"UTF-8")), text.as_bytes());
-    // `write(chunk, callback)`: a non-string second argument is not an encoding.
-    assert_eq!(written(heap, 1.0), text.as_bytes());
 
     let latin1 = [b'h', 0xe9, b'l', b'l', b'o'];
     assert_eq!(written(heap, heap_string(b"latin1")), latin1);

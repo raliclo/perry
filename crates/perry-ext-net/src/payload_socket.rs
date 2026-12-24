@@ -1063,9 +1063,12 @@ pub(crate) fn write(owner: f64, chunk: f64, encoding: f64, callback: f64) -> f64
     } else {
         encoding.get()
     };
-    let bytes =
-        unsafe { crate::jsvalue::jsvalue_to_encoded_socket_bytes(chunk.get(), encoding_value) }
-            .unwrap_or_default();
+    let bytes = unsafe {
+        let default =
+            p::socket_ptr(link(owner.get())).map_or(0, |payload| (*payload).ext.default_encoding);
+        crate::jsvalue::jsvalue_to_encoded_socket_bytes(chunk.get(), encoding_value, default)
+    }
+    .unwrap_or_default();
     // SAFETY: The receiver is rooted and projection validates its agent, family and open lifecycle;
     // the pointer is consumed before allocation/JS or freshly projected afterward.
     let window = match unsafe { super::native_transport::transport_window(owner.get()) } {
@@ -1878,7 +1881,7 @@ pub(crate) fn set_tos(owner: f64, value: f64) -> f64 {
     owner
 }
 
-/// `readableEncoding` by Buffer encoding tag.
+/// The name of a Buffer encoding tag.
 const ENCODING_NAMES: [&str; 7] = [
     "utf8",
     "hex",
@@ -1905,6 +1908,27 @@ pub(crate) fn set_encoding(owner: f64, encoding: f64) -> f64 {
             (*payload).ext.undecoded.clear();
         }
     }
+    owner.get()
+}
+
+pub(crate) fn set_default_encoding(owner: f64, encoding: f64) -> f64 {
+    let scope = TransientRootScope::enter();
+    let owner = scope.root_nanbox(owner);
+    // SAFETY: The argument is a live JS value on this agent; validation finishes before any payload
+    // projection.
+    let tag = unsafe { crate::jsvalue::known_encoding_tag(encoding) };
+    let socket = link(owner.get());
+    let _account = p::AccountSocket(socket);
+    // SAFETY: The retained link belongs to this agent; projection checks family/open lifecycle, and
+    // the field access ends before allocation or JS.
+    unsafe {
+        if let Ok(payload) = p::socket_ptr(socket) {
+            (*payload).ext.default_encoding = tag;
+        }
+    }
+    let state = scope.root_nanbox(get(owner.get(), "_writableState"));
+    let name = events::string(ENCODING_NAMES[tag as usize]);
+    p::own_set(state.get(), "defaultEncoding", name);
     owner.get()
 }
 

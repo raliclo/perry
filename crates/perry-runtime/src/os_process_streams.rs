@@ -88,10 +88,47 @@ fn write_receiver_fd(this: f64) -> i32 {
 /// optional completion callback, as every stream `write` does.
 pub(crate) fn write_chunk_to_fd(fd: i32, chunk: f64, arg2: f64, arg3: f64) -> f64 {
     crate::validators::refuse_key_chunk(chunk);
+    if crate::value::js_is_truthy(arg2) != 0 && callable_closure_ptr(arg2) == 0 {
+        let scope = crate::gc::RuntimeHandleScope::new();
+        let (chunk, arg2, arg3) = (
+            scope.root_nanbox_f64(chunk),
+            scope.root_nanbox_f64(arg2),
+            scope.root_nanbox_f64(arg3),
+        );
+        crate::node_stream::validate_write_encoding(chunk.get_nanbox_f64(), arg2.get_nanbox_f64());
+        let tag = crate::buffer::js_encoding_tag_from_value(arg2.get_nanbox_f64());
+        return write_decoded_chunk(
+            fd,
+            chunk.get_nanbox_f64(),
+            tag,
+            arg2.get_nanbox_f64(),
+            arg3.get_nanbox_f64(),
+        );
+    }
+    let tag = STDIO_DEFAULT_ENCODING.with(|tags| tags[usize::from(fd == 2)].get());
+    write_decoded_chunk(fd, chunk, tag, arg2, arg3)
+}
+
+thread_local! {
+    /// The Buffer tag `setDefaultEncoding()` gave `process.stdout` and
+    /// `process.stderr`.
+    static STDIO_DEFAULT_ENCODING: [std::cell::Cell<i32>; 2] =
+        const { [std::cell::Cell::new(0), std::cell::Cell::new(0)] };
+}
+
+/// Keep `encoding`, a name `Buffer` knows, when `stream` is a stdio singleton.
+pub(crate) fn set_stdio_default_encoding(stream: f64, encoding: f64) {
+    if let Some(fd) = singleton_write_fd(stream) {
+        let tag = crate::buffer::js_encoding_tag_from_value(encoding);
+        STDIO_DEFAULT_ENCODING.with(|tags| tags[usize::from(fd == 2)].set(tag));
+    }
+}
+
+fn write_decoded_chunk(fd: i32, chunk: f64, tag: i32, arg2: f64, arg3: f64) -> f64 {
     if fd == 2 {
-        with_write_bytes(chunk, arg2, write_stderr);
+        with_write_bytes(chunk, tag, write_stderr);
     } else {
-        with_write_bytes(chunk, arg2, write_stdout);
+        with_write_bytes(chunk, tag, write_stdout);
     }
     schedule_write_callback(arg2, arg3);
     f64::from_bits(crate::value::TAG_TRUE)

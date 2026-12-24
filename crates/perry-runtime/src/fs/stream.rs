@@ -57,6 +57,8 @@ pub(crate) struct StreamState {
     end: Option<u64>,
     position: u64,
     encoding: Option<String>,
+    /// Write streams: the Buffer tag of a string written without an encoding.
+    default_encoding: i32,
     auto_close: bool,
     emit_close: bool,
     listeners: StdHashMap<String, Vec<StreamListener>>,
@@ -233,6 +235,7 @@ impl StreamState {
             end: None,
             position: 0,
             encoding: None,
+            default_encoding: 0,
             auto_close: true,
             emit_close: true,
             listeners: StdHashMap::new(),
@@ -993,6 +996,54 @@ fn normalize_write_args(chunk: f64, encoding: f64, cb: f64) -> (Option<f64>, Opt
     }
 }
 
+/// The bytes `write(chunk, encoding)` puts in the file.
+fn write_chunk_bytes(id: usize, chunk: f64, encoding: f64) -> Vec<u8> {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let chunk = scope.root_nanbox_f64(chunk);
+    let encoding = scope.root_nanbox_f64(encoding);
+    let named = crate::value::js_is_truthy(encoding.get_nanbox_f64()) != 0
+        && !is_callable_value(encoding.get_nanbox_f64());
+    if named {
+        crate::node_stream::validate_write_encoding(
+            chunk.get_nanbox_f64(),
+            encoding.get_nanbox_f64(),
+        );
+    }
+    if !JSValue::from_bits(chunk.get_nanbox_u64()).is_any_string() {
+        return bytes_from_value(chunk.get_nanbox_f64());
+    }
+    let tag = if named {
+        crate::buffer::js_encoding_tag_from_value(encoding.get_nanbox_f64())
+    } else {
+        STREAM_REGISTRY.with(|registry| {
+            let registry = registry.borrow();
+            registry.get(&id).map_or(0, |state| state.default_encoding)
+        })
+    };
+    if tag == 0 {
+        return bytes_from_value(chunk.get_nanbox_f64());
+    }
+    bytes_from_string_value(chunk.get_nanbox_f64(), tag)
+}
+
+extern "C" fn write_stream_set_default_encoding_impl(
+    closure: *const ClosureHeader,
+    this: crate::closure::JsThis,
+    encoding: f64,
+) -> f64 {
+    let id = stream_id_of(closure);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let this = scope.root_nanbox_f64(this.as_f64());
+    let name = crate::node_stream::default_encoding_name(encoding);
+    let tag = crate::buffer::js_encoding_tag_from_value(name);
+    STREAM_REGISTRY.with(|registry| {
+        if let Some(state) = registry.borrow_mut().get_mut(&id) {
+            state.default_encoding = tag;
+        }
+    });
+    this.get_nanbox_f64()
+}
+
 fn write_to_stream_fd(id: usize, bytes: &[u8]) -> Result<(), String> {
     if bytes.is_empty() {
         return Ok(());
@@ -1075,7 +1126,7 @@ pub(crate) extern "C" fn write_stream_write_impl(
     // Decoding the chunk can allocate; the callback outlives that.
     let scope = crate::gc::RuntimeHandleScope::new();
     let callback = scope.root_nanbox_f64(callback.unwrap_or_else(undefined_value));
-    let bytes = bytes_from_value(chunk_value);
+    let bytes = write_chunk_bytes(id, chunk_value, encoding);
     // #9493: accept the chunk into the queue and answer the back-pressure
     // question from the queued length, as Node does; the write itself runs on
     // a later turn.
@@ -1114,7 +1165,7 @@ pub(crate) extern "C" fn write_stream_end_impl(
     let (chunk_value, callback) = normalize_write_args(chunk, encoding, cb);
     let scope = crate::gc::RuntimeHandleScope::new();
     let callback = scope.root_nanbox_f64(callback.unwrap_or_else(undefined_value));
-    let bytes = chunk_value.map(bytes_from_value);
+    let bytes = chunk_value.map(|chunk| write_chunk_bytes(id, chunk, encoding));
     let accepted = with_stream_props_mut(id, |state| {
         if state.kind != StreamKind::Write || state.ended || state.destroyed || state.closed {
             return None;
@@ -1457,7 +1508,7 @@ fn stream_on_common(id: usize, event_value: f64, cb: f64, once: bool) {
 
 fn create_write_stream_with_state(state: StreamState) -> f64 {
     let id = alloc_stream(state);
-    let method_funcs: [(&str, *const crate::closure::JsFunctionInfo); 11] = [
+    let method_funcs: [(&str, *const crate::closure::JsFunctionInfo); 12] = [
         (
             "write",
             crate::fn_info!(write_stream_write_impl, 3; with_declared(3)),
@@ -1501,6 +1552,10 @@ fn create_write_stream_with_state(state: StreamState) -> f64 {
         (
             "emit",
             crate::fn_info!(stream_emit_impl, 2; with_declared(2)),
+        ),
+        (
+            "setDefaultEncoding",
+            crate::fn_info!(write_stream_set_default_encoding_impl, 1; with_declared(1)),
         ),
     ];
     let obj = build_stream_object(id, CLASS_ID_FS_WRITE_STREAM, &method_funcs);

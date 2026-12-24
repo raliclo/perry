@@ -42,6 +42,8 @@ pub(crate) struct SocketFields {
     pub wanted: super::payload_lookup::Wanted,
     /// The `setEncoding` Buffer tag, and the bytes its last chunk left over.
     pub encoding: Option<i32>,
+    /// The Buffer tag of a string written without an encoding.
+    pub default_encoding: i32,
     pub undecoded: Vec<u8>,
     pub timeout_ms: u64,
     pub tcp_async_id: u64,

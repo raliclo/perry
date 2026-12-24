@@ -194,13 +194,6 @@ fn emitter_this_value(closure: *const ClosureHeader, this: crate::closure::JsThi
     crate::stream_hooks::ensure_lazy_stream(method_receiver(closure, this))
 }
 
-extern "C" fn ns_chain1(
-    closure: *const ClosureHeader,
-    this: crate::closure::JsThis,
-    _a: f64,
-) -> f64 {
-    this_value(closure, this)
-}
 extern "C" fn ns_chain3(
     closure: *const ClosureHeader,
     this: crate::closure::JsThis,
@@ -1447,7 +1440,7 @@ fn throw_readable_from_invalid_iterable(value: f64) -> ! {
 
 fn normalize_write_args(stream: f64, chunk: f64, enc: f64, cb: f64) -> (f64, f64, f64) {
     let (encoding, callback) = if is_callable_value(enc) {
-        (f64::from_bits(TAG_UNDEFINED), enc)
+        (f64::from_bits(TAG_NULL), enc)
     } else {
         (enc, cb)
     };
@@ -1462,9 +1455,20 @@ fn normalize_writable_write_chunk(stream: f64, chunk: f64, encoding: f64) -> (f6
     let stream = scope.root_nanbox_f64(stream);
     let chunk = scope.root_nanbox_f64(chunk);
     let encoding = scope.root_nanbox_f64(encoding);
-    if encoding.get_nanbox_u64() != TAG_UNDEFINED
-        && !has_truthy_hidden(stream.get_nanbox_f64(), hidden_writable_object_mode_key())
-    {
+    if has_truthy_hidden(stream.get_nanbox_f64(), hidden_writable_object_mode_key()) {
+        // node hands both on as they are. A number would name a flush to a
+        // native stream, which takes any non-string for UTF-8.
+        let encoding = encoding.get_nanbox_f64();
+        let is_flush = JSValue::from_bits(encoding.to_bits()).is_number()
+            && native_hooks::native_write_target(stream.get_nanbox_f64()).is_some();
+        let encoding = if is_flush {
+            f64::from_bits(TAG_UNDEFINED)
+        } else {
+            encoding
+        };
+        return (chunk.get_nanbox_f64(), encoding);
+    }
+    if encoding.get_nanbox_u64() != TAG_UNDEFINED {
         validate_write_encoding(chunk.get_nanbox_f64(), encoding.get_nanbox_f64());
     }
     let value = JSValue::from_bits(chunk.get_nanbox_f64().to_bits());
@@ -1490,7 +1494,7 @@ fn normalize_writable_write_chunk(stream: f64, chunk: f64, encoding: f64) -> (f6
 }
 
 /// A truthy encoding names one node knows; "buffer" goes with bytes only.
-fn validate_write_encoding(chunk: f64, encoding: f64) {
+pub(crate) fn validate_write_encoding(chunk: f64, encoding: f64) {
     let names_bytes = || {
         !JSValue::from_bits(chunk.to_bits()).is_any_string()
             && crate::string::with_string_value_bytes(encoding, |name| name == b"buffer")
@@ -1501,23 +1505,19 @@ fn validate_write_encoding(chunk: f64, encoding: f64) {
     }
 }
 
-/// `defaultEncoding` stands for a falsy or non-string encoding. In object mode
-/// "utf8" does, where node passes the argument on as it is.
+/// `defaultEncoding` stands for a falsy or non-string encoding.
 fn normalize_writable_string_encoding(stream: f64, encoding: f64) -> f64 {
     if JSValue::from_bits(encoding.to_bits()).is_any_string()
         && crate::value::js_is_truthy(encoding) != 0
     {
         encoding
-    } else if has_truthy_hidden(stream, hidden_writable_object_mode_key()) {
-        literal_string_value(b"utf8")
     } else {
         writable_default_encoding(stream)
     }
 }
 
 fn writable_should_decode_string(stream: f64) -> bool {
-    !has_truthy_hidden(stream, hidden_writable_object_mode_key())
-        && has_truthy_hidden(stream, hidden_writable_decode_strings_key())
+    has_truthy_hidden(stream, hidden_writable_decode_strings_key())
 }
 
 fn writable_default_encoding(stream: f64) -> f64 {
@@ -2125,6 +2125,7 @@ pub(crate) use state_record::{
 };
 mod write_state;
 pub use constructors::{init_transform_in_place, init_writable_payload_in_place};
+pub(crate) use write_state::default_encoding_name;
 use write_state::*;
 
 #[cfg(test)]

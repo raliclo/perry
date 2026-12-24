@@ -160,32 +160,10 @@ pub(crate) unsafe fn jsvalue_to_socket_bytes(value: f64) -> Option<Vec<u8>> {
 /// an unknown one throws `ERR_UNKNOWN_ENCODING`.
 pub(crate) unsafe fn encoding_tag_or_throw(encoding: f64) -> i32 {
     unsafe {
-        let scope = perry_ffi::TransientRootScope::enter();
-        let encoding = scope.root_nanbox(encoding);
-        if js_is_truthy(encoding.get()) == 0 {
+        if js_is_truthy(encoding) == 0 {
             0
         } else {
-            if !JsValue::from_bits(encoding.get().to_bits()).is_any_string()
-                || js_buffer_is_encoding(encoding.get()) == 0
-            {
-                let name = if JsValue::from_bits(encoding.get().to_bits()).is_any_string() {
-                    jsvalue_to_owned_string(encoding.get()).unwrap_or_default()
-                } else {
-                    // Node's unknown-encoding error inspects non-string arguments,
-                    // rather than coercing them through user-defined toString.
-                    let text = scope.root_nanbox(js_util_inspect(
-                        encoding.get(),
-                        f64::from_bits(JsValue::UNDEFINED.bits()),
-                    ));
-                    jsvalue_to_owned_string(text.get()).unwrap_or_default()
-                };
-                perry_ffi::throw_with_code(
-                    &format!("Unknown encoding: {name}"),
-                    "ERR_UNKNOWN_ENCODING",
-                    perry_ffi::ErrorKind::TypeError,
-                );
-            }
-            js_encoding_tag_from_value(encoding.get())
+            known_encoding_tag(encoding)
         }
     }
 }
@@ -217,17 +195,62 @@ unsafe fn refuse_key(chunk: f64) {
     }
 }
 
+/// The tag of an encoding `Buffer.isEncoding` knows; every other value, a
+/// falsy one too, throws.
+pub(crate) unsafe fn known_encoding_tag(encoding: f64) -> i32 {
+    unsafe {
+        let scope = perry_ffi::TransientRootScope::enter();
+        let encoding = scope.root_nanbox(encoding);
+        let is_text = JsValue::from_bits(encoding.get().to_bits()).is_any_string();
+        if !is_text || js_buffer_is_encoding(encoding.get()) == 0 {
+            let name = if is_text {
+                jsvalue_to_owned_string(encoding.get()).unwrap_or_default()
+            } else {
+                // Node's unknown-encoding error inspects non-string arguments,
+                // rather than coercing them through user-defined toString.
+                let text = scope.root_nanbox(js_util_inspect(
+                    encoding.get(),
+                    f64::from_bits(JsValue::UNDEFINED.bits()),
+                ));
+                jsvalue_to_owned_string(text.get()).unwrap_or_default()
+            };
+            perry_ffi::throw_with_code(
+                &format!("Unknown encoding: {name}"),
+                "ERR_UNKNOWN_ENCODING",
+                perry_ffi::ErrorKind::TypeError,
+            );
+        }
+        js_encoding_tag_from_value(encoding.get())
+    }
+}
+
 /// Socket-only outbound conversion. Keep the legacy extractor unchanged for
 /// Bun, options and certificate consumers. Validate encoding even for binary
 /// chunks, but only strings pass through the canonical Buffer decoder.
-pub(crate) unsafe fn jsvalue_to_encoded_socket_bytes(value: f64, encoding: f64) -> Option<Vec<u8>> {
+/// `default` is the tag of a falsy encoding.
+pub(crate) unsafe fn jsvalue_to_encoded_socket_bytes(
+    value: f64,
+    encoding: f64,
+    default: i32,
+) -> Option<Vec<u8>> {
     unsafe {
         let scope = perry_ffi::TransientRootScope::enter();
         let value = scope.root_nanbox(value);
         let encoding = scope.root_nanbox(encoding);
         refuse_key(value.get());
-        let tag = encoding_tag_or_throw(encoding.get());
-        if !JsValue::from_bits(value.get().to_bits()).is_any_string() {
+        let is_text = JsValue::from_bits(value.get().to_bits()).is_any_string();
+        // `_write` is given "buffer" with bytes, and forwards it.
+        let names_bytes = !is_text
+            && JsValue::from_bits(encoding.get().to_bits()).is_any_string()
+            && jsvalue_to_owned_string(encoding.get()).as_deref() == Some("buffer");
+        let tag = if names_bytes {
+            0
+        } else if js_is_truthy(encoding.get()) == 0 {
+            default
+        } else {
+            encoding_tag_or_throw(encoding.get())
+        };
+        if !is_text {
             return jsvalue_to_socket_bytes(value.get());
         }
         let buffer =

@@ -322,6 +322,38 @@ fn error_buffer(stream: f64) {
     }
 }
 
+/// `setDefaultEncoding(encoding)`: what a string written without one is read in.
+pub(super) extern "C" fn ns_set_default_encoding(
+    closure: *const ClosureHeader,
+    this: crate::closure::JsThis,
+    encoding: f64,
+) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let encoding = scope.root_nanbox_f64(encoding);
+    let stream = scope.root_nanbox_f64(this_value(closure, this));
+    let encoding = scope.root_nanbox_f64(default_encoding_name(encoding.get_nanbox_f64()));
+    set_hidden_value(
+        stream.get_nanbox_f64(),
+        hidden_writable_default_encoding_key(),
+        encoding.get_nanbox_f64(),
+    );
+    crate::os::set_stdio_default_encoding(stream.get_nanbox_f64(), encoding.get_nanbox_f64());
+    stream.get_nanbox_f64()
+}
+
+/// The lower-case name of a known encoding; any other value throws.
+pub(crate) fn default_encoding_name(encoding: f64) -> f64 {
+    let lower = crate::string::with_string_value_bytes(encoding, <[u8]>::to_ascii_lowercase);
+    let name = lower.map_or(encoding, |name| {
+        let name = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+        f64::from_bits(JSValue::string_ptr(name).bits())
+    });
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let name = scope.root_nanbox_f64(name);
+    super::constructors::validate_stream_encoding(name.get_nanbox_f64());
+    name.get_nanbox_f64()
+}
+
 /// `process.nextTick(callback, new ERR_STREAM_DESTROYED(method))`.
 pub(super) fn queue_destroyed_error_callback(callback: f64, method: &str) {
     let scope = crate::gc::RuntimeHandleScope::new();

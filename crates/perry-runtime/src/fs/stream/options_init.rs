@@ -59,31 +59,63 @@ pub(super) fn init_read_state_from_options(
     state
 }
 
+/// The Buffer tag of `createWriteStream`'s `encoding` option.
+fn write_encoding_tag(name: &str) -> i32 {
+    let value = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+    let value = f64::from_bits(JSValue::string_ptr(value).bits());
+    if name == "buffer" {
+        // Node's option check lets it pass; the stream's own does not.
+        crate::node_stream::default_encoding_name(value);
+    }
+    if crate::buffer::js_buffer_is_encoding(value) == 0 {
+        crate::fs::validate::throw_type_error_with_code(
+            &format!("The argument 'encoding' is invalid encoding. Received '{name}'"),
+            "ERR_INVALID_ARG_VALUE",
+        );
+    }
+    crate::buffer::js_encoding_tag_from_value(value)
+}
+
 pub(super) fn init_write_state_from_options(
     path_value: f64,
     options_value: f64,
     supplied_fd: Option<(i32, Option<f64>)>,
 ) -> StreamState {
+    // Reading an option can allocate or run a getter.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let path = scope.root_nanbox_f64(path_value);
+    let options = scope.root_nanbox_f64(options_value);
+    let supplied_fd =
+        supplied_fd.map(|(fd, handle)| (fd, handle.map(|handle| scope.root_nanbox_f64(handle))));
     let mut state = StreamState::new(StreamKind::Write);
-    state.path = path_from_value(path_value);
-    state.flags = file_options_flag(options_value, "w");
-    if write_mode_option_valid(options_value) {
-        state.mode = write_mode_from_options(options_value);
-    } else {
-        state.mode_error = Some(invalid_write_mode(options_value));
+    if let Some(name) = fs_encoding_option(options.get_nanbox_f64()).filter(|name| !name.is_empty())
+    {
+        state.default_encoding = write_encoding_tag(&name);
     }
-    state.high_water_mark =
-        option_usize_default(options_value, b"highWaterMark", WRITE_STREAM_DEFAULT_HWM);
-    state.start = option_u64(options_value, b"start");
+    state.path = path_from_value(path.get_nanbox_f64());
+    state.flags = file_options_flag(options.get_nanbox_f64(), "w");
+    if write_mode_option_valid(options.get_nanbox_f64()) {
+        state.mode = write_mode_from_options(options.get_nanbox_f64());
+    } else {
+        state.mode_error = Some(invalid_write_mode(options.get_nanbox_f64()));
+    }
+    state.high_water_mark = option_usize_default(
+        options.get_nanbox_f64(),
+        b"highWaterMark",
+        WRITE_STREAM_DEFAULT_HWM,
+    );
+    state.start = option_u64(options.get_nanbox_f64(), b"start");
     state.position = state.start.unwrap_or(0);
-    state.auto_close = option_bool_default(options_value, b"autoClose", true);
-    state.emit_close = option_bool_default(options_value, b"emitClose", true);
+    state.auto_close = option_bool_default(options.get_nanbox_f64(), b"autoClose", true);
+    state.emit_close = option_bool_default(options.get_nanbox_f64(), b"emitClose", true);
 
     if let Some((fd, handle)) =
-        supplied_fd.or_else(|| options_fd(options_value).map(|fd| (fd, None)))
+        supplied_fd.or_else(|| options_fd(options.get_nanbox_f64()).map(|fd| (fd, None)))
     {
         state.fd = Some(fd);
-        state.owner = handle.map(FdOwner::FileHandle).unwrap_or(FdOwner::External);
+        state.owner = handle.map_or(FdOwner::External, |handle| {
+            FdOwner::FileHandle(handle.get_nanbox_f64())
+        });
         state.opened = fd_is_registered(fd);
         state.position =
             if matches!(state.flags.as_str(), "a" | "a+" | "ax" | "ax+") || fd_append_mode(fd) {
@@ -97,7 +129,7 @@ pub(super) fn init_write_state_from_options(
         return state;
     }
 
-    if let Some(fd) = numeric_fd_value(path_value) {
+    if let Some(fd) = numeric_fd_value(path.get_nanbox_f64()) {
         state.fd = Some(fd);
         state.owner = FdOwner::External;
         state.opened = fd_is_registered(fd);
@@ -113,9 +145,9 @@ pub(super) fn init_write_state_from_options(
     // `pending` true until then, and a `process.exit()` in this tick leaves
     // no file behind. The throwing validation stays here, on the calling
     // turn; `write_stream_open_step` performs the open.
-    crate::fs::validate::validate_path("path", path_value);
+    crate::fs::validate::validate_path("path", path.get_nanbox_f64());
     if let Some(decoded) =
-        unsafe { decode_path_value(path_value).and_then(crate::fs::FsPath::into_utf8) }
+        unsafe { decode_path_value(path.get_nanbox_f64()).and_then(crate::fs::FsPath::into_utf8) }
     {
         state.path = decoded;
     }
