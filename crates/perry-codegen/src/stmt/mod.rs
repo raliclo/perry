@@ -68,6 +68,9 @@ pub(crate) use loops::create_poll_refreshed_receiver_cache;
 pub(crate) use loops::this_field_fast_off;
 pub(crate) use loops::{block_successors, NopollPrivate};
 mod masked_window_region;
+mod int_lane_loop;
+#[cfg(test)]
+mod int_lane_loop_tests;
 mod number_local_loop;
 pub(crate) use number_local_loop::numeric_callbacks;
 #[cfg(test)]

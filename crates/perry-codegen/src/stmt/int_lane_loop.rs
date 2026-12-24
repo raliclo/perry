@@ -1,0 +1,454 @@
+//! EXPERIMENT BRANCH ONLY (`PERRY_DOE=strloop` at run time): a loop that only
+//! computes integers, cloned with every local in an `i64`.
+//!
+//! ```ts
+//! for (; c < b;) {
+//!   e ^= a.charCodeAt(c++), d = 435 * e, h += e << 8, e = 65535 & d;
+//! }
+//! ```
+//!
+//! No whole-program fact is used. [`ranges::plan`] reads this one loop and
+//! finds, for each local it writes, an interval that one iteration maps into
+//! itself. That is a proof on two conditions, both tested once before the loop:
+//!
+//! * each written local holds an integer of its interval (not `-0`), each
+//!   local the loop only reads holds an int32;
+//! * each receiver of `charCodeAt` or `length` is a heap string with an ASCII
+//!   payload, `String.prototype` is unmodified, and the bound of the loop
+//!   (`c < b`) is at most the length of every receiver.
+//!
+//! When a test fails, or the switch is off, the loop runs in its ordinary
+//! lowering. Inside the clone
+//! every value is an integer below 2^53, so 64-bit integer arithmetic gives
+//! the exact Number, and the low 32 bits are its `ToInt32`. The clone makes no
+//! call and no allocation: nothing can move a receiver or replace a method.
+
+mod ranges;
+
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UnaryOp, UpdateOp};
+
+use crate::expr::{lower_expr, FnCtx, SlotRep};
+use crate::nanbox::{double_literal, POINTER_MASK_I64};
+use crate::types::{DOUBLE, I1, I32, I64, I8};
+use ranges::{Bound, Plan, Span};
+
+/// Bytes of a string header in front of its payload
+/// (`lower_string_method::char_code_at::STRING_HEADER_SIZE`).
+const STRING_HEADER_SIZE: &str = "20";
+/// `perry_runtime::doe::STR_LOOP`.
+const DOE_STR_LOOP: u32 = 1 << 8;
+
+/// The clone is compiled into every program; unit tests of other lowerings
+/// see their loops without it.
+fn enabled() -> bool {
+    #[cfg(test)]
+    return TEST_ON.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    true
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static TEST_ON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the clone can read `id` once before the loop.
+fn readable(ctx: &FnCtx<'_>, id: u32) -> bool {
+    (ctx.locals.contains_key(&id) || crate::expr::local_rep_is_canonical_i32(ctx, id))
+        && !ctx.boxed_vars.contains(&id)
+        && !ctx.closure_captures.contains_key(&id)
+        && !ctx.repsel_closure_ref_locals.contains(&id)
+        && !ctx.module_globals.contains_key(&id)
+        && !ctx.numeric_accumulator_f64_slots.contains_key(&id)
+}
+
+/// Whether [`store_back`] can write every value of `span` to `id`.
+fn writable(ctx: &FnCtx<'_>, id: u32, span: Span) -> bool {
+    readable(ctx, id)
+        && match ctx.local_slot_reps.get(&id) {
+            Some(SlotRep::I32) => span.fits_i32(),
+            Some(SlotRep::U32) => span.lo >= 0 && span.hi <= i64::from(u32::MAX),
+            Some(_) => false,
+            None => !ctx.i32_counter_slots.contains_key(&id) || span.fits_i32(),
+        }
+}
+
+fn match_loop(
+    ctx: &FnCtx<'_>,
+    condition: Option<&Expr>,
+    update: Option<&Expr>,
+    body: &[Stmt],
+) -> Option<Plan> {
+    if !ctx.pending_labels.is_empty()
+        || ctx.try_depth != 0
+        || ctx.is_async_fn
+        || ctx.nopoll_stride.is_some()
+        || ctx.nopoll_private.is_some()
+        || !crate::expr::static_string_lowering_enabled()
+    {
+        return None;
+    }
+    let plan = ranges::plan(condition?, update, body)?;
+    let ok = plan
+        .written
+        .iter()
+        .all(|(id, span)| writable(ctx, *id, *span))
+        && plan.inputs.iter().all(|id| readable(ctx, *id))
+        && plan.receivers.iter().all(|id| readable(ctx, *id));
+    ok.then_some(plan)
+}
+
+/// Lower the loop as the integer clone beside `rest`, its ordinary lowering.
+/// `false`, with nothing emitted, for a loop that is not such a loop. The
+/// loop's init has already run.
+pub(super) fn lower(
+    ctx: &mut FnCtx<'_>,
+    condition: Option<&Expr>,
+    update: Option<&Expr>,
+    body: &[Stmt],
+    rest: &mut dyn FnMut(&mut FnCtx<'_>) -> Result<()>,
+) -> Result<bool> {
+    if !enabled() {
+        return Ok(false);
+    }
+    let Some(plan) = match_loop(ctx, condition, update, body) else {
+        return Ok(false);
+    };
+    // Not a cold block: it is the baseline while the switch is off.
+    let slow_idx = ctx.new_block("for.int_lane.slow");
+    let fast_idx = ctx.new_block("for.int_lane.preheader");
+    let cond_idx = ctx.new_block("for.int_lane.cond");
+    let body_idx = ctx.new_block("for.int_lane.body");
+    let exit_idx = ctx.new_block("for.int_lane.exit");
+    let merge_idx = ctx.new_block("for.int_lane.merge");
+    let slow_label = ctx.block_label(slow_idx);
+    let fast_label = ctx.block_label(fast_idx);
+    let cond_label = ctx.block_label(cond_idx);
+    let body_label = ctx.block_label(body_idx);
+    let exit_label = ctx.block_label(exit_idx);
+    let merge_label = ctx.block_label(merge_idx);
+
+    // Asked before any value is read, so nothing is live across the call.
+    let entry_idx = ctx.new_block("for.int_lane.entry");
+    let entry_label = ctx.block_label(entry_idx);
+    let blk = ctx.block();
+    let bits = blk.call(I32, "perry_doe_bits", &[]);
+    let factor = blk.and(I32, &bits, &DOE_STR_LOOP.to_string());
+    let on = blk.icmp_ne(I32, &factor, "0");
+    blk.cond_br(&on, &entry_label, &slow_label);
+    ctx.current_block = entry_idx;
+
+    let mut lane = Lane::default();
+    let mut ok = "true".to_string();
+    let mut entry: Vec<(u32, String)> = Vec::with_capacity(plan.written.len());
+    for (id, span) in &plan.written {
+        let value = emit_entry_integer(ctx, *id, *span, &mut ok)?;
+        entry.push((*id, value));
+    }
+    for id in &plan.inputs {
+        let value = emit_entry_integer(ctx, *id, Span::I32, &mut ok)?;
+        lane.inputs.insert(*id, value);
+    }
+    if !plan.receivers.is_empty() {
+        let patched = crate::builtin_proto::emit_patched_test(
+            ctx,
+            crate::builtin_proto::BuiltinProto::String,
+        );
+        let pristine = ctx.block().xor(I1, &patched, "true");
+        ok = ctx.block().and(I1, &ok, &pristine);
+    }
+    for id in &plan.receivers {
+        let value = lower_expr(ctx, &Expr::LocalGet(*id))?;
+        // Continues in a new block that a heap string alone reaches.
+        ok = crate::lower_string_method::emit_string_receiver_entry_test(
+            ctx,
+            &ok,
+            &value,
+            &slow_label,
+        );
+        let blk = ctx.block();
+        let bits = blk.bitcast_double_to_i64(&value);
+        let handle = blk.and(I64, &bits, POINTER_MASK_I64);
+        let header = blk.inttoptr(I64, &handle);
+        let units = blk.load(I32, &header);
+        let length = blk.zext(I32, &units, I64);
+        let bytes = blk.gep_inbounds(I8, &header, &[(I64, STRING_HEADER_SIZE)]);
+        lane.strings.insert(*id, (bytes, length));
+    }
+    // `c < bound` then puts every index inside every receiver.
+    for id in &plan.indexed {
+        let bound = match plan.bound {
+            Bound::Length(owner) if owner == *id => continue,
+            Bound::Length(owner) => lane.strings[&owner].1.clone(),
+            Bound::Local(local) => lane.inputs[&local].clone(),
+            Bound::Literal(n) => n.to_string(),
+        };
+        let length = lane.strings[id].1.clone();
+        let inside = ctx.block().icmp_sle(I64, &bound, &length);
+        ok = ctx.block().and(I1, &ok, &inside);
+    }
+    ctx.block().cond_br(&ok, &fast_label, &slow_label);
+
+    ctx.current_block = fast_idx;
+    for (id, value) in &entry {
+        let slot = ctx.func.alloca_entry(I64);
+        ctx.block().store(I64, value, &slot);
+        lane.slots.insert(*id, slot);
+    }
+    ctx.block().br(&cond_label);
+
+    ctx.current_block = cond_idx;
+    let more = lane.test(ctx, condition.expect("matched"));
+    ctx.block().cond_br(&more, &body_label, &exit_label);
+
+    ctx.current_block = body_idx;
+    lane.stmts(ctx, body);
+    if let Some(update) = update {
+        lane.value(ctx, update);
+    }
+    ctx.block().br(&cond_label);
+
+    ctx.current_block = exit_idx;
+    for (id, _) in &plan.written {
+        let value = ctx.block().load(I64, &lane.slots[id]);
+        store_back(ctx, *id, &value);
+    }
+    ctx.block().br(&merge_label);
+
+    ctx.current_block = slow_idx;
+    rest(ctx)?;
+    if !ctx.block().is_terminated() {
+        ctx.block().br(&merge_label);
+    }
+    ctx.current_block = merge_idx;
+    Ok(true)
+}
+
+/// The value of `id` as an `i64`. `ok` is false unless the local holds an
+/// integer of `span`; `-0`, a fraction, NaN and every other JavaScript value
+/// (a NaN pattern) are not.
+fn emit_entry_integer(ctx: &mut FnCtx<'_>, id: u32, span: Span, ok: &mut String) -> Result<String> {
+    let value = lower_expr(ctx, &Expr::LocalGet(id))?;
+    let blk = ctx.block();
+    let above = blk.fcmp("oge", &value, &double_literal(span.lo as f64));
+    let below = blk.fcmp("ole", &value, &double_literal(span.hi as f64));
+    let inside = blk.and(I1, &above, &below);
+    // The conversion of a value outside i64 is poison.
+    let safe = blk.select(I1, &inside, DOUBLE, &value, "0.0");
+    let integer = blk.fptosi(DOUBLE, &safe, I64);
+    let back = blk.sitofp(I64, &integer, DOUBLE);
+    let bits = blk.bitcast_double_to_i64(&value);
+    let back_bits = blk.bitcast_double_to_i64(&back);
+    let exact = blk.icmp_eq(I64, &bits, &back_bits);
+    let good = blk.and(I1, &inside, &exact);
+    *ok = blk.and(I1, ok, &good);
+    Ok(integer)
+}
+
+/// Store the integer `value` in every slot the local has ([`writable`]).
+fn store_back(ctx: &mut FnCtx<'_>, id: u32, value: &str) {
+    if let Some(slot) = ctx.i32_counter_slots.get(&id).cloned() {
+        let low = ctx.block().trunc(I64, value, I32);
+        ctx.block().store(I32, &low, &slot);
+    }
+    if !ctx.local_slot_reps.contains_key(&id) {
+        let slot = ctx.locals[&id].clone();
+        let number = ctx.block().sitofp(I64, value, DOUBLE);
+        // GC_STORE_AUDIT(STACK): a Number has no heap edge.
+        crate::expr::int_or_miss::store_number(ctx, id, &number, &slot);
+    }
+}
+
+/// Where the clone keeps its values.
+#[derive(Default)]
+struct Lane {
+    /// Written locals: an `i64` alloca each.
+    slots: BTreeMap<u32, String>,
+    /// Locals the loop only reads: their value.
+    inputs: BTreeMap<u32, String>,
+    /// Receivers: payload address and length.
+    strings: BTreeMap<u32, (String, String)>,
+}
+
+impl Lane {
+    fn local(&self, ctx: &mut FnCtx<'_>, id: u32) -> String {
+        match self.slots.get(&id) {
+            Some(slot) => ctx.block().load(I64, slot),
+            None => self.inputs[&id].clone(),
+        }
+    }
+
+    fn stmts(&self, ctx: &mut FnCtx<'_>, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Expr(e) => {
+                    self.value(ctx, e);
+                }
+                Stmt::If {
+                    condition,
+                    then_branch,
+                    else_branch,
+                } => {
+                    let test = self.test(ctx, condition);
+                    let then_idx = ctx.new_block("for.int_lane.then");
+                    let else_idx = ctx.new_block("for.int_lane.else");
+                    let done_idx = ctx.new_block("for.int_lane.endif");
+                    let then_label = ctx.block_label(then_idx);
+                    let else_label = ctx.block_label(else_idx);
+                    let done_label = ctx.block_label(done_idx);
+                    ctx.block().cond_br(&test, &then_label, &else_label);
+                    ctx.current_block = then_idx;
+                    self.stmts(ctx, then_branch);
+                    ctx.block().br(&done_label);
+                    ctx.current_block = else_idx;
+                    self.stmts(ctx, else_branch.as_deref().unwrap_or(&[]));
+                    ctx.block().br(&done_label);
+                    ctx.current_block = done_idx;
+                }
+                _ => unreachable!("ranges::plan admits no other statement"),
+            }
+        }
+    }
+
+    /// A test without a side effect, so `&&` and `||` need no branch.
+    fn test(&self, ctx: &mut FnCtx<'_>, e: &Expr) -> String {
+        match e {
+            Expr::Compare {
+                op, left, right, ..
+            } => {
+                let l = self.value(ctx, left);
+                let r = self.value(ctx, right);
+                let blk = ctx.block();
+                match op {
+                    CompareOp::Eq | CompareOp::LooseEq => blk.icmp_eq(I64, &l, &r),
+                    CompareOp::Ne | CompareOp::LooseNe => blk.icmp_ne(I64, &l, &r),
+                    CompareOp::Lt => blk.icmp_slt(I64, &l, &r),
+                    CompareOp::Le => blk.icmp_sle(I64, &l, &r),
+                    CompareOp::Gt => blk.icmp_sgt(I64, &l, &r),
+                    CompareOp::Ge => blk.icmp_sge(I64, &l, &r),
+                }
+            }
+            Expr::Logical {
+                op, left, right, ..
+            } => {
+                let l = self.test(ctx, left);
+                let r = self.test(ctx, right);
+                match op {
+                    LogicalOp::Or => ctx.block().or(I1, &l, &r),
+                    _ => ctx.block().and(I1, &l, &r),
+                }
+            }
+            Expr::Unary { operand, .. } => {
+                let v = self.test(ctx, operand);
+                ctx.block().xor(I1, &v, "true")
+            }
+            _ => unreachable!("ranges::plan admits no other test"),
+        }
+    }
+
+    fn value(&self, ctx: &mut FnCtx<'_>, e: &Expr) -> String {
+        if let Some((receiver, index)) = ranges::char_code_read(e) {
+            let index = self.value(ctx, index);
+            let bytes = &self.strings[&receiver].0;
+            let blk = ctx.block();
+            let at = blk.gep_inbounds(I8, bytes, &[(I64, &index)]);
+            let byte = blk.load(I8, &at);
+            return blk.zext(I8, &byte, I64);
+        }
+        if let Some(receiver) = ranges::length_read(e) {
+            return self.strings[&receiver].1.clone();
+        }
+        if let Some(n) = ranges::integer_literal(e) {
+            return n.to_string();
+        }
+        match e {
+            Expr::LocalGet(id) => self.local(ctx, *id),
+            Expr::LocalSet(id, value) => {
+                let v = self.value(ctx, value);
+                ctx.block().store(I64, &v, &self.slots[id]);
+                v
+            }
+            Expr::Update { id, op, prefix } => {
+                let old = self.local(ctx, *id);
+                let blk = ctx.block();
+                let new = match op {
+                    UpdateOp::Increment => blk.add(I64, &old, "1"),
+                    UpdateOp::Decrement => blk.sub(I64, &old, "1"),
+                };
+                blk.store(I64, &new, &self.slots[id]);
+                if *prefix {
+                    new
+                } else {
+                    old
+                }
+            }
+            Expr::Sequence(items) => {
+                let mut last = String::new();
+                for item in items {
+                    last = self.value(ctx, item);
+                }
+                last
+            }
+            Expr::Unary {
+                op: UnaryOp::BitNot,
+                operand,
+            } => {
+                let v = self.value(ctx, operand);
+                let blk = ctx.block();
+                let low = blk.trunc(I64, &v, I32);
+                let flipped = blk.xor(I32, &low, "-1");
+                blk.sext(I32, &flipped, I64)
+            }
+            Expr::MathImul(left, right) => {
+                let l = self.value(ctx, left);
+                let r = self.value(ctx, right);
+                let blk = ctx.block();
+                let l = blk.trunc(I64, &l, I32);
+                let r = blk.trunc(I64, &r, I32);
+                let product = blk.mul(I32, &l, &r);
+                blk.sext(I32, &product, I64)
+            }
+            Expr::Binary {
+                op, left, right, ..
+            } => {
+                let l = self.value(ctx, left);
+                let r = self.value(ctx, right);
+                binary(ctx, *op, &l, &r)
+            }
+            _ => unreachable!("ranges::plan admits no other expression"),
+        }
+    }
+}
+
+fn binary(ctx: &mut FnCtx<'_>, op: BinaryOp, l: &str, r: &str) -> String {
+    let blk = ctx.block();
+    match op {
+        BinaryOp::Add => return blk.add(I64, l, r),
+        BinaryOp::Sub => return blk.sub(I64, l, r),
+        BinaryOp::Mul => return blk.mul(I64, l, r),
+        _ => {}
+    }
+    let l = blk.trunc(I64, l, I32);
+    let r = blk.trunc(I64, r, I32);
+    let bits = match op {
+        BinaryOp::BitAnd => blk.and(I32, &l, &r),
+        BinaryOp::BitOr => blk.or(I32, &l, &r),
+        BinaryOp::BitXor => blk.xor(I32, &l, &r),
+        _ => {
+            let count = blk.and(I32, &r, "31");
+            match op {
+                BinaryOp::Shl => blk.shl(I32, &l, &count),
+                BinaryOp::Shr => blk.ashr(I32, &l, &count),
+                BinaryOp::UShr => {
+                    let v = blk.lshr(I32, &l, &count);
+                    return blk.zext(I32, &v, I64);
+                }
+                _ => unreachable!("ranges::plan admits no other operator"),
+            }
+        }
+    };
+    blk.sext(I32, &bits, I64)
+}
