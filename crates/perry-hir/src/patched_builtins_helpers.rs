@@ -212,6 +212,14 @@ fn value_name(e: &ast::Expr) -> Option<String> {
     }
 }
 
+/// The name a parameter has, with or without a default value.
+fn param_name(p: &ast::Pat) -> Option<&ast::BindingIdent> {
+    match p {
+        ast::Pat::Assign(a) => a.left.as_ident(),
+        p => p.as_ident(),
+    }
+}
+
 impl Collector<'_> {
     /// `value`, as the parameter of the innermost frame that has it.
     fn param(&self, e: &ast::Expr) -> Option<(usize, usize, String)> {
@@ -294,17 +302,12 @@ impl Collector<'_> {
     fn function<'p>(
         &mut self,
         names: Vec<String>,
-        params: impl Iterator<Item = &'p ast::Pat>,
+        params: impl Iterator<Item = Option<&'p ast::BindingIdent>>,
         body: impl FnOnce(&mut Self),
     ) {
-        let named = params.enumerate().filter_map(|(i, p)| {
-            let p = match p {
-                ast::Pat::Assign(a) => &a.left,
-                p => p,
-            };
-            let id = p.as_ident()?;
-            Some((id.id.sym.to_string(), (i, String::new())))
-        });
+        let named = params
+            .enumerate()
+            .filter_map(|(i, id)| Some((id?.id.sym.to_string(), (i, String::new()))));
         self.frames.push(Frame {
             params: named.collect(),
             uses: Uses::default(),
@@ -351,12 +354,14 @@ impl Collector<'_> {
     }
 
     fn plain_function(&mut self, names: Vec<String>, f: &ast::Function) {
-        let params = f.params.iter().map(|p| &p.pat);
+        let params = f.params.iter().map(|p| param_name(&p.pat));
         self.function(names, params, |c| f.visit_children_with(c));
     }
 
     fn arrow(&mut self, names: Vec<String>, a: &ast::ArrowExpr) {
-        self.function(names, a.params.iter(), |c| a.visit_children_with(c));
+        self.function(names, a.params.iter().map(param_name), |c| {
+            a.visit_children_with(c)
+        });
     }
 
     fn class(&mut self, mut names: Vec<String>, ident: Option<&ast::Ident>, class: &ast::Class) {
@@ -365,9 +370,12 @@ impl Collector<'_> {
             let ast::ClassMember::Constructor(ctor) = member else {
                 continue;
             };
-            let params = ctor.params.iter().filter_map(|p| match p {
-                ast::ParamOrTsParamProp::Param(p) => Some(&p.pat),
-                ast::ParamOrTsParamProp::TsParamProp(_) => None,
+            let params = ctor.params.iter().map(|p| match p {
+                ast::ParamOrTsParamProp::Param(p) => param_name(&p.pat),
+                ast::ParamOrTsParamProp::TsParamProp(p) => match &p.param {
+                    ast::TsParamPropParam::Ident(id) => Some(id),
+                    ast::TsParamPropParam::Assign(a) => param_name(&a.left),
+                },
             });
             self.function(names.clone(), params, |c| ctor.visit_children_with(c));
         }

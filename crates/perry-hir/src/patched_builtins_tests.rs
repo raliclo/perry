@@ -1214,6 +1214,11 @@ fn a_helper_replaces_the_member_its_call_names() {
         r#"const wrap = (m) => (n) => { m[n] = 1; }; function w2(m, n) { wrap2(m, n); }
            function wrap2(a, b) { Object.defineProperty(a, b, { value: 1 }); } w2(fs, "existsSync");"#,
         r#"class P { constructor(m) { this.m = m; m.existsSync = 1; } } new P(fs);"#,
+        r#"class P { constructor(private tag: string, m: any) { m.existsSync = () => tag; } }
+           new P("patched", fs);"#,
+        r#"class P { constructor(readonly n = "x", public m: any) { m[n] = 1; } }
+           new P("existsSync", fs);"#,
+        r#"class P { constructor(m: any, readonly t = 1) { m.existsSync = t; } } new P(fs);"#,
         r#"const tools = { wrap(m, n) { m[n] = 1; } }; const w = tools.wrap; w(fs, "existsSync");"#,
         r#"function wrap(m, n) { m[n] = 1; } wrap.call(null, fs, "existsSync");"#,
         r#"(function (m) { m.existsSync = 1; })(fs);"#,
