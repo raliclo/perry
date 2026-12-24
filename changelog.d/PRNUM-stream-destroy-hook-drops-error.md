@@ -1,0 +1,1 @@
+- `stream.finished()` and `pipeline()` report the error of `destroy(err)` when `_destroy` drops it. `finished()` reported success, and `pipeline()` an `ERR_STREAM_PREMATURE_CLOSE`.

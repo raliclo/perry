@@ -191,10 +191,12 @@ pub(super) fn add_finished_once_listeners(
     let stream = scope.root_nanbox_f64(stream);
     let callback = scope.root_nanbox_f64(callback);
     let not_called = scope.root_nanbox_f64(f64::from_bits(TAG_FALSE));
+    let close_only = if watch_close { TAG_TRUE } else { TAG_FALSE };
+    let close_only = scope.root_nanbox_f64(f64::from_bits(close_only));
     let listener = rooted_closure(
         &scope,
         crate::fn_info!(ns_finished_error_false_close, 0; with_declared(0)),
-        &[&stream, &callback, &not_called],
+        &[&stream, &callback, &not_called, &close_only],
     );
     if watch_finish {
         add_rooted_listener(&stream, b"finish", &listener);

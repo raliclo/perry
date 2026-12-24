@@ -128,12 +128,14 @@ pub(super) extern "C" fn pipeline_close_callback(
     }
     let state = js_closure_get_capture_f64(closure, 0);
     let scope = crate::gc::RuntimeHandleScope::new();
+    let stage = scope.root_nanbox_f64(stage);
     let callback = scope.root_nanbox_f64(js_closure_get_capture_f64(closure, 1));
     let stages = scope.root_nanbox_f64(js_closure_get_capture_f64(closure, 2));
     if !mark_pipeline_callback_called(state) {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    let err = pipeline_premature_close_error();
+    // `_destroy` can drop the error, so no 'error' event brought it.
+    let err = errored_value(stage.get_nanbox_f64()).unwrap_or_else(pipeline_premature_close_error);
     fail_pipeline(stages.get_nanbox_f64(), callback.get_nanbox_f64(), err);
     f64::from_bits(TAG_UNDEFINED)
 }
@@ -330,17 +332,11 @@ fn pipeline_destination_closed(stage: f64) -> bool {
     stream_destroyed(stage) && (errored_value(stage).is_some() || !ended_unread(stage))
 }
 
-/// The error 'error' was emitted with (`_destroy` may have replaced the one
-/// `destroy()` was given), else the one still to be emitted.
-fn pipeline_stage_error(stream: f64) -> Option<f64> {
-    readable_hidden_error(stream).or_else(|| errored_value(stream))
-}
-
 /// Why chunks written to a destroyed `stream` are lost; its `write()` reports
 /// that to the write's callback only. A finished stream lost nothing yet
 /// unless another chunk is to come.
 fn lost_destination_error(stream: f64, has_chunk: bool) -> Option<f64> {
-    if let Some(err) = pipeline_stage_error(stream) {
+    if let Some(err) = stream_event_error(stream) {
         return Some(err);
     }
     if !stream_destroyed(stream) {
@@ -806,7 +802,7 @@ pub(super) fn write_pipeline_chunks_to_stream(
             f64::from_bits(TAG_UNDEFINED),
         );
     }
-    if let Some(err) = pipeline_stage_error(stream.get_nanbox_f64()) {
+    if let Some(err) = stream_event_error(stream.get_nanbox_f64()) {
         Err(err)
     } else {
         Ok(())
@@ -1001,7 +997,7 @@ extern "C" fn live_pipeline_source_close(
         if !has_truthy_hidden(source, hidden_end_emitted_key()) && !writable_side_ended(next) {
             let scope = crate::gc::RuntimeHandleScope::new();
             let next = scope.root_nanbox_f64(next);
-            let err = pipeline_premature_close_error();
+            let err = errored_value(source).unwrap_or_else(pipeline_premature_close_error);
             destroy_stream(next.get_nanbox_f64(), err);
         }
     }

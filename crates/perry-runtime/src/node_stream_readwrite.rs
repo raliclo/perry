@@ -1132,6 +1132,12 @@ pub(super) fn errored_value(stream: f64) -> Option<f64> {
     get_hidden_value(stream, Slot::DestroyError).or_else(|| readable_hidden_error(stream))
 }
 
+/// The error 'error' was emitted with (`_destroy` may have replaced the one
+/// `destroy()` was given), else the one that no event brought yet.
+pub(super) fn stream_event_error(stream: f64) -> Option<f64> {
+    readable_hidden_error(stream).or_else(|| errored_value(stream))
+}
+
 pub(super) fn stream_hidden_ended(value: f64) -> bool {
     get_hidden_value(value, hidden_ended_key()).is_some_and(|v| crate::value::js_is_truthy(v) != 0)
 }

@@ -439,8 +439,13 @@ extern "C" fn ns_finished_error_false_close(
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let stream = js_closure_get_capture_f64(closure, 0);
     let callback = js_closure_get_capture_f64(closure, 1);
-    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
-    if let Some(err) = errored_value(stream) {
+    // For 'close' alone node reports `errored`, else the error of the event.
+    let err = if js_closure_get_capture_f64(closure, 3).to_bits() == TAG_TRUE {
+        errored_value(stream)
+    } else {
+        stream_event_error(stream)
+    };
+    if let Some(err) = err {
         call_listener_args(stream, callback, &[err]);
     } else {
         call_listener_args(stream, callback, &[]);
@@ -467,8 +472,9 @@ extern "C" fn ns_finished_default_completion(
 
     js_closure_set_capture_f64(closure as *mut ClosureHeader, 2, f64::from_bits(TAG_TRUE));
     let callback = js_closure_get_capture_f64(closure, 1);
-    // `destroy()` after a failure: 'close' comes, and no 'error' before it.
-    if let Some(error) = errored_value(stream) {
+    // 'close' can come without an 'error' before it: `_destroy` dropped the
+    // error, or `destroy()` followed a failed write.
+    if let Some(error) = stream_event_error(stream) {
         call_listener_args(stream, callback, &[error]);
     } else {
         call_listener_args(stream, callback, &[]);
