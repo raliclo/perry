@@ -437,6 +437,50 @@ fn prototype_descriptor_distinguishes_private_registered_and_string_keys() {
     }
 }
 
+/// The descriptor of a builtin function's registered symbol key holds the
+/// value the realm declares there, and an unknown symbol may name that key.
+#[test]
+fn function_descriptor_reads_its_registered_symbol_keys() {
+    use crate::model::{Native, SF_PREFIX};
+    let mut m = copy_solver_model();
+    let custom = m.atom(&format!("{SF_PREFIX}nodejs.util.promisify.custom"));
+    let other = m.atom(&format!("{SF_PREFIX}nodejs.rejection"));
+    let plain = m.atom("nodejs.util.promisify.custom");
+    let unknown = m.any_symbol_shape();
+    for (function, form) in [
+        ("node:stream.finished", "node:stream/promises.finished"),
+        (
+            "node:child_process.exec",
+            "node:child_process.exec.<promise form>",
+        ),
+        ("node:fs.exists", "node:fs.exists.<promise form>"),
+    ] {
+        let member = |identity| {
+            TokKind::BuiltinFn(Native::Member {
+                identity,
+                holder: None,
+            })
+        };
+        let t = m.tok(member(function));
+        let form = m.tok(member(form));
+        for (key, held) in [
+            (Key::Named(custom), true),
+            (Key::Any(unknown), true),
+            (Key::Named(other), false),
+            (Key::Named(plain), false),
+        ] {
+            let dst = m.node_l("descriptor value");
+            crate::builtins::descriptor_birth_values(&mut m, t, key, dst);
+            m.solve();
+            assert_eq!(
+                m.nodes[dst as usize].pts.contains_tok(form),
+                held,
+                "{function}"
+            );
+        }
+    }
+}
+
 #[test]
 fn own_prototype_descriptor_follows_only_writes_to_its_holder() {
     use crate::builtins::{note_native_accessor, note_native_data_write, WriteValue};

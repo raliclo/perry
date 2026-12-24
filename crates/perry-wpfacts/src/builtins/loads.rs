@@ -1411,15 +1411,28 @@ pub(crate) fn descriptor_birth_values(m: &mut Model, t: Tok, key: Key, dst: Node
     };
     if let Some(entry) = entry {
         for p in entry.own {
-            let name = match (p.symbol, p.key.strip_prefix("@@")) {
-                (true, Some(symbol)) => format!("{WK_PREFIX}{symbol}"),
-                _ => p.key.to_owned(),
-            };
-            if !m.key_may_name_str(key, &name) || matches!(p.value, V::Accessor { .. }) {
+            if !descriptor_key_matches(m, key, p) || matches!(p.value, V::Accessor { .. }) {
                 continue;
             }
-            let a = m.atom(&name);
-            if let Some(bits) = realm_prim(p) {
+            let (a, named) = match (p.symbol, p.key.strip_prefix("@@")) {
+                (false, _) => (m.atom(p.key), true),
+                (true, Some(symbol)) => (m.atom(&format!("{WK_PREFIX}{symbol}")), true),
+                // A registered or unique symbol: no named read describes it.
+                (true, None) => match (p.unique_symbol, p.key.strip_prefix("@for:")) {
+                    (Some(index), _) => (m.runtime_symbol_atom(index), false),
+                    (None, name) => {
+                        let name = name.unwrap_or(p.key);
+                        let sf = format!("{}{name}", crate::model::SF_PREFIX);
+                        (m.atom(&sf), false)
+                    }
+                },
+            };
+            if !named {
+                let described = declared_data_value(m, p, None, dst);
+                if !described || opaque_written(m, t, a, NativeMiss::Load(dst)) {
+                    opaque_member(m, dst);
+                }
+            } else if let Some(bits) = realm_prim(p) {
                 m.add_prim(dst, bits);
                 if opaque_written(m, t, a, NativeMiss::Load(dst)) {
                     opaque_member(m, dst);
