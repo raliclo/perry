@@ -1,0 +1,1 @@
+- Writes that wait in the buffer behind one that destroys the stream get `ERR_STREAM_DESTROYED`, as in Node, and `uncork()` starts the buffered writes also when a write has just failed.

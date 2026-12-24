@@ -445,6 +445,23 @@ fn do_write(stream: f64, chunk: f64, enc: f64, len: f64, callback: f64) {
     set_flag(s.get_nanbox_f64(), WRITABLE_SYNC_KEY, false);
 }
 
+/// node's `doWrite` on a stream that an earlier write of the buffer destroyed:
+/// the write completes at once, with `ERR_STREAM_DESTROYED`.
+fn refuse_write(stream: f64, len: f64, callback: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_nanbox_f64(stream);
+    let callback = scope.root_nanbox_f64(callback);
+    let err = scope.root_nanbox_f64(writable_destroyed_error("write"));
+    set_flag(s.get_nanbox_f64(), WRITABLE_SYNC_KEY, true);
+    complete_writable_write(
+        s.get_nanbox_f64(),
+        len,
+        callback.get_nanbox_f64(),
+        err.get_nanbox_f64(),
+    );
+    set_flag(s.get_nanbox_f64(), WRITABLE_SYNC_KEY, false);
+}
+
 /// node's `doWrite` for the records of a `writev`: one write in flight, whose
 /// completion calls the callback of every record.
 fn do_writev(stream: f64, records: f64, len: u32) {
@@ -731,7 +748,6 @@ pub(super) fn clear_buffer(stream: f64) {
         || stream_destroyed(stream)
         || flag(stream, WRITABLE_BUFFER_PROCESSING_KEY)
         || writable_writing(stream)
-        || write_error_scheduled(stream)
     {
         return;
     }
@@ -759,7 +775,10 @@ pub(super) fn clear_buffer(stream: f64) {
             hidden_writable_buffered_key(),
             box_pointer(crate::array::js_array_alloc(0) as *const u8),
         );
-        if len > 4 && writable_hidden_writev(st.get_nanbox_f64()).is_some() {
+        if len > 4
+            && !stream_destroyed(st.get_nanbox_f64())
+            && writable_hidden_writev(st.get_nanbox_f64()).is_some()
+        {
             do_writev(st.get_nanbox_f64(), records.get_nanbox_f64(), len);
             if writable_writing(st.get_nanbox_f64())
                 || stream_destroyed(st.get_nanbox_f64())
@@ -771,14 +790,18 @@ pub(super) fn clear_buffer(stream: f64) {
         }
         let mut i = 0;
         while i < len {
-            if writable_writing(st.get_nanbox_f64()) || stream_destroyed(st.get_nanbox_f64()) {
+            if writable_writing(st.get_nanbox_f64()) {
                 break;
             }
             let chunk = crate::array::js_array_get_f64(arr(), i);
             let enc = crate::array::js_array_get_f64(arr(), i + 1);
             let write_len = crate::array::js_array_get_f64(arr(), i + 2);
             let callback = crate::array::js_array_get_f64(arr(), i + 3);
-            do_write(st.get_nanbox_f64(), chunk, enc, write_len, callback);
+            if stream_destroyed(st.get_nanbox_f64()) {
+                refuse_write(st.get_nanbox_f64(), write_len, callback);
+            } else {
+                do_write(st.get_nanbox_f64(), chunk, enc, write_len, callback);
+            }
             i += 4;
         }
         if i < len {

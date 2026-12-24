@@ -1655,9 +1655,14 @@ fn finish_stream_with_args(stream: f64, chunk: f64, encoding: f64, cb: f64) {
         let undefined = f64::from_bits(TAG_UNDEFINED);
         let _ = write_program_chunk(stream, chunk, encoding, undefined);
     }
-    flush_writable_buffered(s.get_nanbox_f64());
+    // node's `end()` only uncorks: what waits behind a failed write fails with it.
+    if writable_corked_count(s.get_nanbox_f64()) > 0.0
+        || !write_state::write_error_scheduled(s.get_nanbox_f64())
+    {
+        flush_writable_buffered(s.get_nanbox_f64());
+    }
     let stream = s.get_nanbox_f64();
-    if write_state::write_error_scheduled(stream) {
+    if write_state::write_error_scheduled(stream) && !stream_destroyed(stream) {
         // node: `end()` on an errored stream does not end it, so no `flush`
         // and no `_final` run. Its callback gets the error from a tick.
         if let Some(callback) = callback() {
