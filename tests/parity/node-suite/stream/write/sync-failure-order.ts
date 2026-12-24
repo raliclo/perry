@@ -53,6 +53,27 @@ async function main(): Promise<void> {
       }
     }
   }
+  // A write made inside a `_writev` that fails at once waits in the buffer and
+  // fails with the stream, whether it comes before or after the failure.
+  for (const order of ["after", "before"]) {
+    console.log("write inside a failing _writev,", order);
+    const report = (name: string) => (e: any) => console.log("  callback", name, e?.message);
+    const s = new Writable({
+      write(c, _e, cb) { console.log("  _write", String(c)); cb(); },
+      writev(chunks, cb) {
+        console.log("  _writev", chunks.length);
+        if (order === "after") cb(new Error("w"));
+        console.log("  returned", s.write("late", report("late")));
+        if (order === "before") cb(new Error("w"));
+      },
+    });
+    for (const event of ["error", "finish", "close"]) s.on(event, (e: any) => console.log("  " + event, e?.message ?? ""));
+    s.cork();
+    s.write("a", report("a"));
+    s.write("b", report("b"));
+    s.uncork();
+    await settle();
+  }
   // `finished()` reports the failure, also when destroy() comes before 'error'.
   for (const [kind, create] of Object.entries(make)) {
     for (const [options, then] of [[{}, "destroy"], [{ error: false }, "destroy"], [{}, "destroy later"], [{}, "nothing"]] as [any, string][]) {
