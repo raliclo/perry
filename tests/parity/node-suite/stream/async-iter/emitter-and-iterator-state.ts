@@ -117,6 +117,55 @@ async function main() {
   for await (const c of back) text += c;
   console.log("back", text, back.readableLength);
 
+  // A frozen iterator goes on.
+  const cold = Readable.from(["a", "b"]);
+  const ice = Object.freeze(cold[Symbol.asyncIterator]());
+  console.log("frozen", (await ice.next()).value, (await ice.next()).value, (await ice.next()).done, cold.destroyed);
+
+  // An error while a pull waits, one before the first pull, and pulls after it.
+  const late = new PassThrough();
+  const waits = late[Symbol.asyncIterator]();
+  const first = waits.next().then((r) => String(r.done), (e) => e.message);
+  late.destroy(new Error("late"));
+  console.log("late", await first, (await waits.next()).done, late.listenerCount("data"));
+  const early = new PassThrough();
+  early.on("error", () => {});
+  early.destroy(new Error("early"));
+  try { for await (const _ of early) console.log("never"); } catch (e: any) { console.log("early", e.message); }
+  const quiet = new PassThrough();
+  quiet.destroy();
+  try { for await (const _ of quiet) console.log("never"); } catch (e: any) { console.log("quiet", e.code); }
+
+  // return() and two iterators of one stream.
+  const half = Readable.from([1, 2, 3, 4]);
+  const one = half[Symbol.asyncIterator]();
+  console.log("return", (await one.next()).value, JSON.stringify(await one.return!()), (await one.next()).done, half.destroyed);
+  const many = new PassThrough({ objectMode: true });
+  for (let i = 0; i < 300; i++) many.write({ i });
+  many.end();
+  let sum = 0;
+  for await (const { i } of many) sum += i;
+  console.log("many", sum, many.readableEnded, many.writableFinished);
+
+  // An iterator as the source of another stream, and in a pipeline.
+  const inner = new PassThrough();
+  inner.end("nested");
+  let nested = "";
+  for await (const c of Readable.from(inner[Symbol.asyncIterator]())) nested += c;
+  console.log("nested", nested);
+
+  // The object of the listeners, taken away or replaced before a second init.
+  const reset: any = new PassThrough();
+  reset.on("x", () => {});
+  reset._events = undefined;
+  (EventEmitter as any).call(reset);
+  console.log("taken away", reset.listenerCount("x"), typeof reset._events, reset._eventsCount);
+  const moved: any = new PassThrough();
+  moved.on("x", () => {});
+  Object.setPrototypeOf(moved, Object.create(PassThrough.prototype, { _events: { value: moved._events, writable: true } }));
+  (EventEmitter as any).call(moved);
+  console.log("inherited", moved.listenerCount("x"));
+
   // A prototype that holds a map: the stream gets one of its own.
   const shared: any = Object.create(null);
   (EventEmitter.prototype as any)._events = shared;
