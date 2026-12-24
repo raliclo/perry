@@ -1563,21 +1563,12 @@ pub(super) fn invoke_construct_callback(
     ready.with_mut_ptr::<ClosureHeader, _>(|c| {
         js_closure_set_capture_f64(c, 0, stream.get_nanbox_f64())
     });
-    if crate::doe::on(crate::doe::READ_STREAM) {
-        // The completion calls `ready` itself: no listener, no event.
-        set_hidden_value(
-            stream.get_nanbox_f64(),
-            Slot::ConstructEvent,
-            ready.with_mut_ptr::<ClosureHeader, _>(|r| box_pointer(r.cast())),
-        );
-    } else {
-        ns_once2(
-            std::ptr::null(),
-            crate::closure::JsThis::from_f64(stream.get_nanbox_f64()),
-            event.get_nanbox_f64(),
-            ready.with_mut_ptr::<ClosureHeader, _>(|r| box_pointer(r.cast())),
-        );
-    }
+    ns_once2(
+        std::ptr::null(),
+        crate::closure::JsThis::from_f64(stream.get_nanbox_f64()),
+        event.get_nanbox_f64(),
+        ready.with_mut_ptr::<ClosureHeader, _>(|r| box_pointer(r.cast())),
+    );
     let tick = js_closure_alloc(crate::fn_info!(construct_tick, 0), 1);
     js_closure_set_capture_f64(tick, 0, stream.get_nanbox_f64());
     crate::builtins::js_queue_next_tick(tick as i64);

@@ -1,9 +1,9 @@
-name: web server factors, round two (temporary)
+name: web server factors, round three (temporary)
 
 # Temporary, fork-only: a designed experiment. No result of it is a release.
 on:
   push:
-    branches: ['doe/web2-1226']
+    branches: ['doe/web4-1225']
 permissions:
   contents: read
   actions: read
@@ -93,14 +93,14 @@ jobs:
         with:
           name: kit-${{ matrix.arch }}
           path: kit
-      - name: The node:http program
+      - name: Unpack Perry
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/perry" apps/small; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
-          echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"; export PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
-          cp doe/httpd.ts apps/small; cd apps/small; echo '{"private":true,"type":"module"}' > package.json
-          PERRY_PROGRAM_FACTS=0 "$PERRY_RUNTIME_DIR/perry" compile httpd.ts -o httpd --define 'process.env.NODE_ENV="production"' > httpd.log 2>&1 || { tail -30 httpd.log; exit 1; }
+          echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"
+          # Function names for callgrind; the code is the same as without.
+          echo "PERRY_KEEP_SYMBOLS=1" >> "$GITHUB_ENV"
       - name: The Next app
         shell: bash
         run: |
@@ -140,15 +140,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, os: ubuntu-24.04, block: 1 }
-          - { arch: x64, os: ubuntu-24.04, block: 2 }
-          - { arch: x64, os: ubuntu-24.04, block: 3 }
-          - { arch: x64, os: ubuntu-24.04, block: 4 }
-          - { arch: arm64, os: ubuntu-24.04-arm, block: 5 }
-          - { arch: arm64, os: ubuntu-24.04-arm, block: 6 }
-          - { arch: arm64, os: ubuntu-24.04-arm, block: 7 }
+          - { what: count, arch: x64, os: ubuntu-24.04, block: 1 }
+          - { what: count, arch: arm64, os: ubuntu-24.04-arm, block: 2 }
+          - { what: time, arch: x64, os: ubuntu-24.04, block: 3 }
+          - { what: time, arch: x64, os: ubuntu-24.04, block: 4 }
+          - { what: time, arch: x64, os: ubuntu-24.04, block: 5 }
+          - { what: time, arch: x64, os: ubuntu-24.04, block: 6 }
+          - { what: time, arch: arm64, os: ubuntu-24.04-arm, block: 7 }
+          - { what: time, arch: arm64, os: ubuntu-24.04-arm, block: 8 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 330
+    timeout-minutes: 355
     steps:
       - name: Checkout this commit
         shell: bash
@@ -175,18 +176,14 @@ jobs:
           set -uo pipefail
           sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version || exit 1
           tar -I zstd -xf apps.tar.zst; rm apps.tar.zst; bad=0; s=$PWD/apps/small
-          one() { python3 doe/run.py "$1" "$2" "results/result-$1.json" --seed ${{ matrix.block }} --node "$3" --rounds "$4" || { echo "::error::$1 has no result, or a load differs from Node"; bad=1; }; }
-          one http $s/httpd "node $s/httpd.ts" 10
-          for p in pipe send; do [ -x $s/$p ] && one $p $s/$p "node $s/$p.cjs" 10 || bad=1; done
-          # A compile of more than 60 minutes earns only one runner of each architecture.
-          m=$(cat apps/next/minutes 2>/dev/null || echo 0)
-          if [ "$m" -gt 60 ] && [ ${{ matrix.block }} != 1 ] && [ ${{ matrix.block }} != 5 ]; then echo "Next left out: its compile took $m minutes"
-          elif [ -x apps/next/server-perry ]; then one next $PWD/apps/next/server-perry "node $PWD/apps/next/server.js" 6; else echo "::error::no Next server"; bad=1; fi
+          one() { python3 doe/run.py ${{ matrix.what }} "$1" "$2" "results/result-$1.json" --seed ${{ matrix.block }} --node "$3" --rounds 30 || { echo "::error::$1 has no result, a count is not steady, or a load differs from Node"; bad=1; }; }
+          for p in pipe send; do [ -x $s/$p ] && one $p $s/$p "node $s/$p.cjs" || bad=1; done
+          if [ -x apps/next/server-perry ]; then one next $PWD/apps/next/server-perry "node $PWD/apps/next/server.js"; else echo "::error::no Next server"; bad=1; fi
           exit $bad
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with:
-          name: block-${{ matrix.block }}-${{ matrix.arch }}
+          name: block-${{ matrix.block }}-${{ matrix.what }}-${{ matrix.arch }}
           path: results/
           retention-days: '14'
 
@@ -211,7 +208,7 @@ jobs:
           path: all
       - name: Effects
         shell: bash
-        run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
+        run: set -o pipefail; python3 -I doe/analyze3.py all | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Do the cases that pass with every switch off still pass with a switch on?
   parity:
@@ -222,9 +219,9 @@ jobs:
       matrix:
         include:
           - { arm: 'off', doe: '' }
-          - { arm: wire, doe: 'httpbase,streamwire' }
           - { arm: read, doe: 'readstream' }
           - { arm: three, doe: 'fetchowner,streamstate,strloop' }
+          - { arm: all, doe: 'httpbase,streamwire,readstream,fetchowner,streamstate,strloop' }
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -273,7 +270,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: for a in off wire read three; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
+        run: for a in off read three all; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
       - name: Compare by name
         shell: bash
         run: |
@@ -284,7 +281,7 @@ jobs:
           if len(off) < 1000: print('::error::too few cases ran'); bad = 1
           for case in ('events/listeners/list-changes-during-emit', 'events/listeners/list-forms', 'fetch/handles/reads-of-any-receiver', 'stream/async-iter/emitter-and-iterator-state', 'string/integer-loops'):
               if off.get(f'node-suite/{case}') is None: print(f'::error::{case} did not run'); bad = 1
-          for arm in ('wire', 'read', 'three'):
+          for arm in ('read', 'three', 'all'):
               on = load(arm); print(arm, len(on), 'cases, off', len(off))
               for i in sorted(off.keys() | on.keys()):
                   if off.get(i) != on.get(i):
