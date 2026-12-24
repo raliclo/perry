@@ -1,0 +1,1 @@
+`super` in a constructor or a field initializer reads the parent's prototype wherever the `new` stands (#18050). In a static member it read the static side of the parent, and `super.x` in a field initializer ended the process with a segmentation fault when the `new` stood in an arrow, a callback or a generator.

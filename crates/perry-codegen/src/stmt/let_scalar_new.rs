@@ -189,6 +189,8 @@ pub(super) fn try_lower_scalar_replaced_new(
                 // but scalar-replaced PropertySet intercepts it before loading
                 let dummy_this = ctx.func.alloca_entry(DOUBLE);
                 ctx.this_stack.push(dummy_this);
+                // Instance code, also when the `new` sits in a static method.
+                let outer_static_member = std::mem::take(&mut ctx.in_static_member);
 
                 // #2768/new.target: scalar replacement inlines the (own or
                 // inherited) constructor here without going through
@@ -352,6 +354,7 @@ pub(super) fn try_lower_scalar_replaced_new(
                 ctx.this_stack.pop();
                 ctx.class_stack.pop();
                 ctx.scalar_ctor_target.pop();
+                ctx.in_static_member = outer_static_member;
 
                 return Ok(true);
             }

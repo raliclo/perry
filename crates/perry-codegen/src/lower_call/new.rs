@@ -1092,6 +1092,9 @@ fn lower_new_impl_inner<'a>(
     // this, P's own `this.v = 7` is routed to H's field slots and dropped.
     // The operands of the `new` are lowered above, under the outer `this`.
     let outer_scalar_target = std::mem::take(&mut ctx.scalar_ctor_target);
+    // The constructor and the field initializers inlined below are instance
+    // code: in a static method, `super.m()` must not read the static side.
+    let outer_static_member = std::mem::take(&mut ctx.in_static_member);
     // wpfacts slice 2: inside the inlined constructor, `this` is the
     // constructor function's `this` (`ctx.wpfacts_this`).
     let wpfacts_slot = class.constructor.as_ref().map(|ctor| {
@@ -2097,6 +2100,7 @@ fn lower_new_impl_inner<'a>(
     ctx.new_target_stack.pop();
     ctx.this_stack.pop();
     ctx.scalar_ctor_target = outer_scalar_target;
+    ctx.in_static_member = outer_static_member;
     if let Some(slot) = wpfacts_slot {
         ctx.wpfacts_this.retain(|(s, _)| *s != slot);
     }

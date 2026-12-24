@@ -21,10 +21,13 @@ fn lower_unguarded(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
             class_name,
             is_static,
         } => {
-            let owner = if let Some(slot) = ctx.current_closure_slot.clone() {
+            // An inlined constructor runs in the frame of the function around
+            // the `new`, whose closure is not the class.
+            let inlined = !ctx.inline_new_leaf.is_empty() || !ctx.scalar_ctor_target.is_empty();
+            let owner = if let Some(slot) = ctx.current_closure_slot.clone().filter(|_| !inlined) {
                 let callee = ctx.block().load(I64, &slot);
                 super::nanbox_pointer_inline(ctx.block(), &callee)
-            } else if let Some(callee) = ctx.current_closure_ptr.clone() {
+            } else if let Some(callee) = ctx.current_closure_ptr.clone().filter(|_| !inlined) {
                 super::nanbox_pointer_inline(ctx.block(), &callee)
             } else {
                 let cid =

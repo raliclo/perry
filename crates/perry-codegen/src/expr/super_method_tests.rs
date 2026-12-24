@@ -165,3 +165,24 @@ console.log(Child.m());",
         assert!(body.contains("@js_object_super_get("), "{body}");
     }
 }
+
+/// `new Child()` inlines the field initializer into a static method: its
+/// `super` is the parent's prototype.
+#[test]
+fn an_initializer_inlined_into_a_static_method_is_instance_code() {
+    let ir = emit(
+        "class Parent { m() { return 1; } static m() { return 2; } }
+class Child extends Parent { x = super.m(); }
+class Other { static make() { return new Child(); } }
+console.log(Other.make().x);",
+    );
+    let bodies = static_bodies(&ir, "Other", "make");
+    assert!(!bodies.is_empty(), "no Other.make body in\n{ir}");
+    for body in &bodies {
+        assert!(calls_parent(body), "{body}");
+        assert!(
+            !body.contains("@js_class_static_super_call_guard("),
+            "{body}"
+        );
+    }
+}
