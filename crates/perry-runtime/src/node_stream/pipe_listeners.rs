@@ -207,7 +207,12 @@ pub(super) extern "C" fn pipe_drain_callback(
 }
 
 pub(super) fn finish_pipe_destination(dest: f64) {
-    if stream_destroyed(dest) || has_truthy_hidden(dest, hidden_finish_emitted_key()) {
+    // A write that failed has yet to destroy the stream: ending it now would
+    // finish it, and report success to whoever waits on it.
+    if stream_destroyed(dest)
+        || has_truthy_hidden(dest, hidden_finish_emitted_key())
+        || write_error(dest).is_some()
+    {
         return;
     }
     if writable_length(dest) > 0.0 {
