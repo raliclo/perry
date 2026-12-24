@@ -29,19 +29,24 @@ def effects(result, value):
         for c in itertools.combinations(result["factors"], k):
             sign = [math.prod(1 if f in s else -1 for f in c) for s in on]
             out[" x ".join(c)] = sum(s * v for s, v in zip(sign, y)) / (len(y) / 2)
-    # Beside the other factors, append changes the size of the work itself.
-    if "append" in result["factors"]:
-        for f in result["factors"][1:]:
-            have = {frozenset(s): v for s, v in zip(on, y)}
-            pairs = [v - have[s - {f}] for s, v in have.items() if f in s and "append" in s]
-            out[f"{f}, append on"] = sum(pairs) / len(pairs)
     return out
+
+
+def pairs(result, value, effect):
+    """The effect once for every setting of the other factors. A whole
+    collection falls into some counting runs and not into others, so the
+    median of the pairs is the answer, and the mean is not."""
+    have = {frozenset(filter(None, r["treatment"].split(","))): math.log(value(r)) for r in result["rows"]}
+    fs = effect.split(" x ")
+    if len(fs) == 1: return [v - have[s - {effect}] for s, v in have.items() if effect in s]
+    f, g = fs
+    return [(v - have[s - {f}] - have[s - {g}] + have[s - {f, g}]) / 2 for s, v in have.items() if f in s and g in s]
 
 
 keys = sorted({(r["kind"], r["facts"], l) for _, _, rs in blocks for r in rs for l in r["loads"]})
 verdict = {}
 for kind, facts, load in keys:
-    mine = [(n, hw, r) for n, hw, rs in blocks for r in rs if (r["kind"], r["facts"]) == (kind, facts)]
+    mine = [(n, hw, r) for n, hw, rs in blocks for r in rs if (r["kind"], r["facts"]) == (kind, facts) and load in r["loads"]]
     print(f"\n## {kind} / {load}, whole-program facts {facts}\n")
     empty = lambda r: next(x for x in r["rows"] if not x["treatment"])
     counted = [(n, hw, r, effects(r, lambda x: x["instructions"][load])) for n, hw, r in mine if empty(r)["instructions"][load]]
@@ -59,12 +64,23 @@ for kind, facts, load in keys:
         half = T.get(len(t), 1.96) * st.stdev(t) / math.sqrt(len(t)) if len(t) > 1 else float("inf")
         m = st.mean(t); span = f"{pct(m):+.1f} ({pct(m - half):+.1f} to {pct(m + half):+.1f})" if len(t) > 1 else f"{pct(m):+.1f} (one runner)"
         print(f"| {e} | " + " | ".join(f"{pct(v):+.2f}" for v in c) + f" | {'yes' if same else 'no'} | {span} |")
-        if " x " not in e: verdict.setdefault(e, []).append((same and max(c) < math.log(0.99), m - half > 0, f"{kind}/{load}/{facts}"))
+    archs = sorted({hw["arch"] for _, hw, _, _ in counted})
+    print("\nInstructions, median over the pairs, and how many pairs lie within 0.5 points of it:\n\n| effect | " + " | ".join(archs) + " |\n|" + "---|" * (len(archs) + 1))
+    for e in names:
+        cells, meds = [], []
+        for arch in archs:
+            p = [pct(v) for _, hw, r, _ in counted if hw["arch"] == arch for v in pairs(r, lambda x: x["instructions"][load], e)]
+            m = st.median(p); near = sum(abs(v - m) < 0.5 for v in p)
+            cells.append(f"{m:+.2f} ({near} of {len(p)})"); meds.append(m if 2 * near > len(p) else math.nan)
+        print(f"| {e} | " + " | ".join(cells) + " |")
+        if " x " not in e:
+            t = [x[3][e] for x in timed]; slower = len(t) > 1 and st.mean(t) - T.get(len(t), 1.96) * st.stdev(t) / math.sqrt(len(t)) > 0
+            verdict.setdefault(e, []).append((bool(meds) and all(m <= -1 for m in meds), slower, f"{kind}/{load}"))
     print("\nBy CPU model, instructions % and CPU time %:\n")
     for model in sorted({(hw["cpu_model"], hw["arch"]) for _, hw, _, _ in timed}):
         at = lambda xs, e: [x[3][e] for x in xs if (x[1]["cpu_model"], x[1]["arch"]) == model]
         print(f"- {model[0]} ({model[1]}): " + "; ".join(f"{e} {pct(st.mean(at(counted, e))) if at(counted, e) else float('nan'):+.2f} / {pct(st.mean(at(timed, e))):+.1f}" for e in names if " x " not in e))
-print("\n## Winners\n\nA factor wins where every runner counts at least 1 % fewer instructions, and the interval of its CPU time is not wholly above zero. Read the interactions before you combine two.\n")
+print("\n## Winners\n\nA factor wins where the median counts at least 1 % fewer instructions on each architecture, more than half of the pairs agree with it, and the interval of its CPU time is not wholly above zero. Read the interactions before you combine two.\n")
 for e, rows in verdict.items():
     won = [w for ok, slower, w in rows if ok and not slower]
     print(f"- {e}: " + (", ".join(won) if won else "nowhere"))

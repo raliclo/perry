@@ -1,9 +1,9 @@
-name: web server factors, one block per runner (temporary)
+name: web server factors, round two (temporary)
 
 # Temporary, fork-only: a designed experiment. No result of it is a release.
 on:
   push:
-    branches: ['doe/web-1224']
+    branches: ['doe/web2-1226']
 permissions:
   contents: read
   actions: read
@@ -93,17 +93,14 @@ jobs:
         with:
           name: kit-${{ matrix.arch }}
           path: kit
-      - name: The two small programs, with and without the whole-program facts
+      - name: The node:http program
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/perry" apps/small; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
           echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"; export PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
-          cp doe/react.ts doe/httpd.ts apps/small; cd apps/small; echo '{"private":true,"type":"module"}' > package.json
-          npm install --ignore-scripts --no-audit --no-fund react@19.3.1 react-dom@19.3.1
-          for f in on off; do for p in react httpd; do
-            PERRY_PROGRAM_FACTS=$([ $f = on ] && echo 1 || echo 0) "$PERRY_RUNTIME_DIR/perry" compile $p.ts -o $p-$f --define 'process.env.NODE_ENV="production"' > $p-$f.log 2>&1 || { tail -30 $p-$f.log; exit 1; }
-          done; done; ls -la
+          cp doe/httpd.ts apps/small; cd apps/small; echo '{"private":true,"type":"module"}' > package.json
+          PERRY_PROGRAM_FACTS=0 "$PERRY_RUNTIME_DIR/perry" compile httpd.ts -o httpd --define 'process.env.NODE_ENV="production"' > httpd.log 2>&1 || { tail -30 httpd.log; exit 1; }
       - name: The Next app
         shell: bash
         run: |
@@ -116,6 +113,16 @@ jobs:
             --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > ../next.log 2>&1 || { tail -40 ../next.log; exit 1; }
           echo $(((SECONDS - start) / 60)) > minutes
           echo "the Next app compiled in $(((SECONDS - start) / 60)) minutes" | tee -a "$GITHUB_STEP_SUMMARY"; grep -E 'Maximum resident' ../next.log
+      - name: The two static file programs
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          npm install --prefix apps/small --ignore-scripts --no-audit --no-fund send@1.2.1; bad=0
+          sed '/^  send: /d' doe/static.cjs > apps/small/pipe.cjs; cp doe/static.cjs apps/small/send.cjs; cd apps/small
+          for p in pipe send; do
+            PERRY_PROGRAM_FACTS=0 "$PERRY_RUNTIME_DIR/perry" compile $p.cjs -o $p --define 'process.env.NODE_ENV="production"' > $p.log 2>&1 || { tail -30 $p.log; echo "::error::$p does not compile"; bad=1; }
+          done; ls -la; exit $bad
       - name: Pack
         if: always()
         run: tar -I 'zstd -T0 -10' -cf apps.tar.zst apps && ls -la apps.tar.zst
@@ -139,8 +146,9 @@ jobs:
           - { arch: x64, os: ubuntu-24.04, block: 4 }
           - { arch: arm64, os: ubuntu-24.04-arm, block: 5 }
           - { arch: arm64, os: ubuntu-24.04-arm, block: 6 }
+          - { arch: arm64, os: ubuntu-24.04-arm, block: 7 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 240
+    timeout-minutes: 330
     steps:
       - name: Checkout this commit
         shell: bash
@@ -167,13 +175,13 @@ jobs:
           set -uo pipefail
           sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version || exit 1
           tar -I zstd -xf apps.tar.zst; rm apps.tar.zst; bad=0; s=$PWD/apps/small
-          one() { python3 doe/run.py "$1" "$2" "results/result-$1-$3.json" --facts "$3" --seed ${{ matrix.block }} --node "$4" --rounds "$5" || { echo "::error::$1 facts $3 has no result"; bad=1; }; }
-          one react $s/react-off off "node $s/react.ts" 10; one react $s/react-on on "node $s/react.ts" 10
-          one http $s/httpd-off off "node $s/httpd.ts" 10; one http $s/httpd-on on "node $s/httpd.ts" 10
-          # A compile of more than 40 minutes earns only one runner of each architecture.
+          one() { python3 doe/run.py "$1" "$2" "results/result-$1.json" --seed ${{ matrix.block }} --node "$3" --rounds "$4" || { echo "::error::$1 has no result, or a load differs from Node"; bad=1; }; }
+          one http $s/httpd "node $s/httpd.ts" 10
+          for p in pipe send; do [ -x $s/$p ] && one $p $s/$p "node $s/$p.cjs" 10 || bad=1; done
+          # A compile of more than 60 minutes earns only one runner of each architecture.
           m=$(cat apps/next/minutes 2>/dev/null || echo 0)
-          if [ "$m" -gt 40 ] && [ ${{ matrix.block }} != 1 ] && [ ${{ matrix.block }} != 5 ]; then echo "Next left out: its compile took $m minutes"
-          elif [ -x apps/next/server-perry ]; then one next $PWD/apps/next/server-perry off "node $PWD/apps/next/server.js" 6; else echo "::error::no Next server"; bad=1; fi
+          if [ "$m" -gt 60 ] && [ ${{ matrix.block }} != 1 ] && [ ${{ matrix.block }} != 5 ]; then echo "Next left out: its compile took $m minutes"
+          elif [ -x apps/next/server-perry ]; then one next $PWD/apps/next/server-perry "node $PWD/apps/next/server.js" 6; else echo "::error::no Next server"; bad=1; fi
           exit $bad
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
@@ -204,3 +212,82 @@ jobs:
       - name: Effects
         shell: bash
         run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # Do the cases that pass with every switch off still pass with a switch on?
+  parity:
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: 'off', doe: '' }
+          - { arm: wire, doe: 'httpbase,streamwire' }
+          - { arm: read, doe: 'readstream' }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-x64
+          path: kit
+      - name: Cases
+        shell: bash
+        env:
+          PERRY_DOE: ${{ matrix.doe }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/perry" results; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
+          npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          export PERRY_BIN="$RUNNER_TEMP/perry/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
+          python3 scripts/parity.py run node-suite/events node-suite/stream node-suite/fs node-suite/http --mode fast --jobs 2 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
+          [ -s results/parity.json ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: parity-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
+
+  parity-gate:
+    needs: parity
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Artifacts by name
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: for a in off wire read; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
+      - name: Compare by name
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json, sys
+          load = lambda a: {x['id']: x['status'] for x in json.load(open(f'all/{a}/parity.json'))['results']}
+          off, bad = load('off'), 0
+          if len(off) < 1000: print('::error::too few cases ran'); bad = 1
+          for case in ('list-changes-during-emit', 'list-forms'):
+              if off.get(f'node-suite/events/listeners/{case}') is None: print(f'::error::{case} did not run'); bad = 1
+          for arm in ('wire', 'read'):
+              on = load(arm); print(arm, len(on), 'cases, off', len(off))
+              for i in sorted(off.keys() | on.keys()):
+                  if off.get(i) != on.get(i):
+                      worse = off.get(i) == 'pass'; bad |= worse
+                      print(('::error::' if worse else '') + f'{i}: off {off.get(i)}, {arm} {on.get(i)}')
+          sys.exit(bad)
+          PY
