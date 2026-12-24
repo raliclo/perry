@@ -101,6 +101,15 @@ fn route_for(request: &tlc::Request, proxy: Option<&url::Url>) -> tlc::Route {
 
 // ── Starting a request ─────────────────────────────────────────────────────
 
+/// The host of `url` as a lookup and a certificate name it: an IPv6 address
+/// without the brackets.
+fn bare_host(url: &url::Url) -> String {
+    match url.host() {
+        Some(url::Host::Ipv6(address)) => address.to_string(),
+        _ => url.host_str().unwrap_or("").to_string(),
+    }
+}
+
 /// The socket's peer `(host, port)` and the host TLS names (SNI and the
 /// certificate check) for a request to `url`.
 ///
@@ -110,10 +119,10 @@ fn route_for(request: &tlc::Request, proxy: Option<&url::Url>) -> tlc::Route {
 /// with the ORIGIN inside the tunnel, so its name is always the target's host,
 /// never the proxy's (#15624).
 pub(super) fn peer_and_tls_host(url: &url::Url, proxy: Option<&url::Url>) -> (String, u16, String) {
-    let origin = url.host_str().unwrap_or("").to_string();
+    let origin = bare_host(url);
     match proxy {
         Some(p) => (
-            p.host_str().unwrap_or("").to_string(),
+            bare_host(p),
             p.port_or_known_default().unwrap_or(80),
             origin,
         ),

@@ -1,0 +1,1 @@
+`fetch()` of a URL with an IPv6 address (`https://[::1]:8443/`) connects and checks the certificate for that address. The brackets of the URL were kept: `https:` failed with `ERR_TLS_CERT_ALTNAME_INVALID` and `http:` with `ENOTFOUND`.

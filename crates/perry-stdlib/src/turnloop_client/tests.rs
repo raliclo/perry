@@ -640,6 +640,19 @@ fn a_tunnelled_tls_session_names_the_target_not_the_proxy() {
     );
 }
 
+/// The URL writes an IPv6 address in brackets; a lookup, a certificate and the
+/// proxy's address do not.
+#[test]
+fn an_ipv6_literal_is_dialed_and_verified_without_brackets() {
+    let target = url::Url::parse("https://[::1]:8443/").expect("target url");
+    let named = super::exchange::peer_and_tls_host(&target, None);
+    assert_eq!(named, ("::1".into(), 8443, "::1".into()));
+    assert!(crate::turnloop_tls_client::server_name(&named.2).is_ok());
+    let proxy = url::Url::parse("http://[fe80::1]:3128").expect("proxy url");
+    let tunnelled = super::exchange::peer_and_tls_host(&target, Some(&proxy));
+    assert_eq!(tunnelled, ("fe80::1".into(), 3128, "::1".into()));
+}
+
 /// An `http` target behind the same proxy must NOT tunnel: it goes to the proxy
 /// as an ordinary request with an absolute-form line. Getting this wrong is
 /// invisible in a green build — the request still reaches somewhere.
