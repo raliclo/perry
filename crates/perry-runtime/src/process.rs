@@ -24,9 +24,10 @@ mod metadata_values;
 pub(crate) use env_misc::{
     exit_after_current_thread_collection_teardown, exit_without_exit_listeners,
     process_env_delete_field, process_env_get_field, process_env_has_field, process_env_set_field,
-    refresh_process_env, run_fatal_exit_sequence, run_process_exit_sequence,
-    scan_process_env_cache_roots_mut,
+    refresh_process_env, run_fatal_exit_sequence, scan_process_env_cache_roots_mut,
 };
+#[cfg(test)]
+pub(crate) use env_misc::run_process_exit_sequence;
 mod finalization;
 pub(crate) mod ipc;
 mod ipc_bootstrap;
