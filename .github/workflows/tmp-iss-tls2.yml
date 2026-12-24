@@ -1,0 +1,136 @@
+name: tmp iss tls2
+on:
+  push:
+    branches: [tmp/tls2-heads1226]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  verify:
+    name: ${{ matrix.leg }} ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"os": "ubuntu-latest", "probe": "", "repeat": "", "gc": "", "overlay": "d4137ede1d92753abac811362e83b14757d3d102:tests/parity/node-suite/http/client-request/drain-before-callbacks.ts d4137ede1d92753abac811362e83b14757d3d102:tests/parity/node-suite/http/client-request/upload-as-written.ts d4137ede1d92753abac811362e83b14757d3d102:tests/parity/node-suite/http/client-request/upload-timeout-and-head.ts d4137ede1d92753abac811362e83b14757d3d102:tests/parity/node-suite/https/request/upload-before-handshake.ts 19ac982525be4bfed8e540e4ecf2f4020dbb168b:tests/parity/node-suite/globals/uri-malformed-releases-input.ts 19ac982525be4bfed8e540e4ecf2f4020dbb168b:tests/parity/node-suite/http/client-request/url-credentials.ts 40e6a29b6d551b32b4715581cc94b75a4f586f2c:tests/parity/node-suite/fs/write-stream/string-encodings.ts 40e6a29b6d551b32b4715581cc94b75a4f586f2c:tests/parity/node-suite/process/stdout-encodings.ts 40e6a29b6d551b32b4715581cc94b75a4f586f2c:tests/parity/node-suite/stream/encoding/set-default-encoding.ts 57772f7626cb1a663f31c5e142ad984599cc4dcd:tests/parity/node-suite/tls/server/write-callbacks.ts f455ffc98b8f1ce8b5c4ce150262fe5c7a5054ac:tests/parity/node-suite/stream/iterator-error-listener.ts ed954651e8a75ce042c6792861b8b859caa0c5ee:tests/parity/node-suite/stream/live-readable-operators.ts ece9a7282be2641792983d3a9e6006b437dc9ad2:tests/parity/node-suite/http/client-request/listener-order-and-receiver.ts", "units": "perry-ext-http perry-ext-net perry-runtime:node_stream perry-stdlib:tls", "lint": "", "leg": "base44", "sha": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "subjects": "node-suite/stream node-suite/fs node-suite/http node-suite/https node-suite/zlib node-suite/crypto node-suite/fetch node-suite/process node-suite/net node-suite/tls node-suite/globals", "cases": "tests/parity/node-suite/http/client-request/drain-before-callbacks.ts tests/parity/node-suite/http/client-request/upload-as-written.ts tests/parity/node-suite/http/client-request/upload-timeout-and-head.ts tests/parity/node-suite/https/request/upload-before-handshake.ts tests/parity/node-suite/globals/uri-malformed-releases-input.ts tests/parity/node-suite/http/client-request/url-credentials.ts tests/parity/node-suite/fs/write-stream/string-encodings.ts tests/parity/node-suite/process/stdout-encodings.ts tests/parity/node-suite/stream/encoding/set-default-encoding.ts tests/parity/node-suite/tls/server/write-callbacks.ts tests/parity/node-suite/stream/iterator-error-listener.ts tests/parity/node-suite/stream/live-readable-operators.ts tests/parity/node-suite/http/client-request/listener-order-and-receiver.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/http/client-request/upload-as-written.ts", "gc": "tests/parity/node-suite/http/client-request/drain-before-callbacks.ts tests/parity/node-suite/http/client-request/upload-as-written.ts tests/parity/node-suite/https/request/upload-before-handshake.ts", "overlay": "", "units": "perry-ext-http perry-ext-net", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "send44", "sha": "d4137ede1d92753abac811362e83b14757d3d102", "subjects": "node-suite/http node-suite/https node-suite/fetch", "cases": "tests/parity/node-suite/http/client-request/drain-before-callbacks.ts tests/parity/node-suite/http/client-request/upload-as-written.ts tests/parity/node-suite/http/client-request/upload-timeout-and-head.ts tests/parity/node-suite/https/request/upload-before-handshake.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/http/client-request/url-credentials.ts", "gc": "tests/parity/node-suite/globals/uri-malformed-releases-input.ts tests/parity/node-suite/http/client-request/url-credentials.ts", "overlay": "", "units": "perry-ext-http", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "url44", "sha": "19ac982525be4bfed8e540e4ecf2f4020dbb168b", "subjects": "node-suite/http node-suite/https node-suite/globals", "cases": "tests/parity/node-suite/globals/uri-malformed-releases-input.ts tests/parity/node-suite/http/client-request/url-credentials.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/stream/encoding/set-default-encoding.ts", "gc": "tests/parity/node-suite/fs/write-stream/string-encodings.ts tests/parity/node-suite/stream/encoding/set-default-encoding.ts", "overlay": "", "units": "perry-runtime:node_stream perry-ext-net", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "enc44", "sha": "40e6a29b6d551b32b4715581cc94b75a4f586f2c", "subjects": "node-suite/stream node-suite/fs node-suite/process node-suite/net node-suite/crypto node-suite/zlib", "cases": "tests/parity/node-suite/fs/write-stream/string-encodings.ts tests/parity/node-suite/process/stdout-encodings.ts tests/parity/node-suite/stream/encoding/set-default-encoding.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/tls/server/write-callbacks.ts", "gc": "tests/parity/node-suite/tls/server/write-callbacks.ts", "overlay": "", "units": "perry-stdlib:tls", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "tls44", "sha": "57772f7626cb1a663f31c5e142ad984599cc4dcd", "subjects": "node-suite/tls node-suite/https node-suite/net", "cases": "tests/parity/node-suite/tls/server/write-callbacks.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/stream/iterator-error-listener.ts", "gc": "tests/parity/node-suite/stream/iterator-error-listener.ts", "overlay": "", "units": "perry-runtime:node_stream", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "iter44", "sha": "f455ffc98b8f1ce8b5c4ce150262fe5c7a5054ac", "subjects": "node-suite/stream node-suite/http node-suite/fs", "cases": "tests/parity/node-suite/stream/iterator-error-listener.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/stream/live-readable-operators.ts", "gc": "tests/parity/node-suite/stream/live-readable-operators.ts", "overlay": "", "units": "perry-runtime:node_stream", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "live44", "sha": "ed954651e8a75ce042c6792861b8b859caa0c5ee", "subjects": "node-suite/stream node-suite/http node-suite/fs", "cases": "tests/parity/node-suite/stream/live-readable-operators.ts"}, {"os": "ubuntu-latest", "probe": "", "repeat": "tests/parity/node-suite/http/client-request/listener-order-and-receiver.ts", "gc": "tests/parity/node-suite/http/client-request/listener-order-and-receiver.ts", "overlay": "", "units": "perry-ext-http", "lint": "4ab05c674976f12d65a7b6ffca869612eaa3dbcb", "leg": "listen44", "sha": "ece9a7282be2641792983d3a9e6006b437dc9ad2", "subjects": "node-suite/http node-suite/https", "cases": "tests/parity/node-suite/http/client-request/listener-order-and-receiver.ts"}]
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 1, persist-credentials: false}
+      - name: Select the tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -r .tmp-iss "$RUNNER_TEMP/tmp-iss"; mkdir -p "$RUNNER_TEMP/out"
+          git fetch -q --no-tags --depth 5 origin "${{ matrix.sha }}"; git checkout -q --force --detach "${{ matrix.sha }}"
+          if [ -n "${{ matrix.lint }}" ]; then git fetch -q --no-tags --depth 5 origin "${{ matrix.lint }}"; fi
+          for o in ${{ matrix.overlay }}; do
+            git fetch -q --no-tags --depth 5 origin "${o%%:*}"; git checkout -q "${o%%:*}" -- "${o#*:}"
+          done
+          git log -1 --format='%H %s'; git status --short
+      - name: Free disk
+        if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Rust toolchain
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: {node-version-file: .node-version}
+      - name: Timeout on macOS
+        if: runner.os == 'macOS'
+        run: brew install coreutils && echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Unit tests
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e
+          if [ -n "${{ matrix.probe }}" ]; then cp crates/perry-ext-net/src/tls/trust_tests.rs /tmp/tt; cat "$RUNNER_TEMP/tmp-iss/system_probe.rs" >> crates/perry-ext-net/src/tls/trust_tests.rs; fi
+          for c in ${{ matrix.units }}; do
+            f=; case "$c" in *:*) f=${c#*:}; c=${c%%:*};; esac
+            cargo test --profile perry-dev --no-fail-fast -p "$c" --lib $f -- --nocapture > "$RUNNER_TEMP/out/unit-$c.log" 2>&1
+            echo "$c exit $?" | tee -a "$RUNNER_TEMP/out/unit-exits.txt"
+            grep -E '^test result|^error|FAILED|PROBE' "$RUNNER_TEMP/out/unit-$c.log" | head -60
+          done
+          [ -f /tmp/tt ] && cp /tmp/tt crates/perry-ext-net/src/tls/trust_tests.rs
+          [ ! -f "$RUNNER_TEMP/out/unit-exits.txt" ] || awk '$NF != 0 {bad=1} END {exit bad}' "$RUNNER_TEMP/out/unit-exits.txt"
+      - name: Build Perry
+        if: ${{ !cancelled() && matrix.subjects != '' }}
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          cargo build-perry --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+          if [ -n "${{ matrix.gc }}" ]; then
+            scripts/build_instr_runtime.sh "" perry-dev
+            ls target/perry-dev/*_instr.a
+          fi
+      - name: Cases beside Node
+        if: ${{ !cancelled() && matrix.subjects != '' }}
+        shell: bash
+        run: |
+          set +e
+          export PERRY_BIN="$PWD/target/perry-dev/perry" CERTS="$RUNNER_TEMP/tmp-iss/c"
+          for c in ${{ matrix.cases }} $(ls "$RUNNER_TEMP"/tmp-iss/*.mts 2>/dev/null); do
+            n=$(basename "$c"); o="$RUNNER_TEMP/out/case-$n"
+            timeout 300 "$PERRY_BIN" "$c" -o "/tmp/$n.bin" > "$o.compile.log" 2>&1; echo "=== $n compile $?"
+            (cd "$(dirname "$c")" && timeout 300 "/tmp/$n.bin") > "$o.perry" 2>&1; echo "perry exit $?"
+            (cd "$(dirname "$c")" && timeout 300 node --no-warnings --experimental-strip-types "$(basename "$c")") > "$o.node" 2>&1; echo "node exit $?"
+            diff "$o.node" "$o.perry" && echo SAME || echo DIFFERS
+          done 2>&1 | tee "$RUNNER_TEMP/out/cases.log"
+      - name: Cases under GC stress
+        if: ${{ !cancelled() && matrix.gc != '' }}
+        shell: bash
+        run: |
+          set +e
+          export PERRY_BIN="$PWD/target/perry-dev/perry" PERRY_GC_MOVING_LOOP_POLLS=1 PERRY_GC_INSTRUMENTS=1
+          for c in ${{ matrix.gc }}; do
+            c="${c/#TMPISS/$RUNNER_TEMP/tmp-iss}"
+            n=$(basename "$c"); o="$RUNNER_TEMP/out/gc-$n"
+            timeout 300 "$PERRY_BIN" "$c" -o "/tmp/gc-$n.bin" > "$o.compile.log" 2>&1; echo "=== $n compile $?"
+            node --no-warnings --experimental-strip-types "$c" > "$o.node" 2>&1
+            for arm in "PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=0.25" "PERRY_GC_SCHEDULE_SEED=20260803 PERRY_GC_SCHEDULE_RATE=0.05" "PERRY_GC_SCHEDULE_SEED=2 PERRY_GC_SCHEDULE_RATE=0.25" "PERRY_GC_SCHEDULE_SEED=3 PERRY_GC_SCHEDULE_RATE=0.25" "PERRY_GC_FORCE_EVACUATE=1 PERRY_GC_VERIFY_EVACUATION=1"; do
+              env $arm PERRY_GC_PROTECT_FROMSPACE=1 PERRY_GC_PROTECT_FROMSPACE_DEPTH=64 timeout 900 "/tmp/gc-$n.bin" > "$o.perry" 2> "$o.err"; r=$?; echo "$arm exit $r"
+              if [ $r != 0 ]; then
+                e="$o.$(echo "$arm" | tr -c 'A-Za-z0-9.\n' _)"; cp "$o.err" "$e.err"
+                grep -oE '\[0x[0-9a-f]+\]' "$o.err" | tr -d '[]' | addr2line -f -C -e "/tmp/gc-$n.bin" > "$e.trace" 2>&1
+                grep -v '^??' "$e.trace" | head -80
+              fi
+              diff "$o.node" "$o.perry" && echo SAME || { echo DIFFERS; tail -5 "$o.err"; }
+            done
+          done 2>&1 | tee "$RUNNER_TEMP/out/gc.log"
+          if grep -q "built without the GC instruments" "$RUNNER_TEMP/out/gc.log"; then echo "GC stress did not run"; exit 1; fi
+          grep -c '^SAME' "$RUNNER_TEMP/out/gc.log" | sed 's/^/GC arms same as Node: /'
+      - name: Repeat one case
+        if: ${{ !cancelled() && matrix.repeat != '' }}
+        shell: bash
+        run: |
+          set +e
+          c="${{ matrix.repeat }}"; "$PWD/target/perry-dev/perry" "$c" -o /tmp/rep.bin > /dev/null 2>&1
+          node --no-warnings --experimental-strip-types "$c" > /tmp/rep.node 2>&1
+          same=0; for i in $(seq 40); do timeout 60 /tmp/rep.bin > /tmp/rep.$i 2>&1; cmp -s /tmp/rep.node /tmp/rep.$i && same=$((same+1)); done
+          echo "REPEAT $c same $same of 40" | tee "$RUNNER_TEMP/out/repeat.txt"
+      - name: Parity subjects
+        if: ${{ !cancelled() && matrix.subjects != '' }}
+        shell: bash
+        run: |
+          set +e
+          export PERRY_BIN="$PWD/target/perry-dev/perry"
+          for s in ${{ matrix.subjects }}; do
+            n=${s//\//_}
+            python3 scripts/parity.py run "$s" --mode fast --report "$RUNNER_TEMP/out/parity-$n.json" > "$RUNNER_TEMP/out/parity-$n.log" 2>&1
+            echo "$s exit $?" | tee -a "$RUNNER_TEMP/out/parity-exits.txt"; tail -8 "$RUNNER_TEMP/out/parity-$n.log"
+          done
+      - name: Source gates
+        if: ${{ !cancelled() && matrix.lint != '' }}
+        shell: bash
+        run: |
+          set +e
+          python3 -m pip install --disable-pip-version-check --break-system-packages -q PyYAML==6.0.2
+          BASE_SHA="${{ matrix.lint }}" scripts/run_lint_gates.sh > "$RUNNER_TEMP/out/lint.log" 2>&1; echo "lint exit $?"
+          grep -E 'FAIL' "$RUNNER_TEMP/out/lint.log" | head -40
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: out-${{ matrix.leg }}-${{ matrix.os }}
+          path: ${{ runner.temp }}/out
+          retention-days: 7
