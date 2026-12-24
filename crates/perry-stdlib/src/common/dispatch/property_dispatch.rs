@@ -47,6 +47,11 @@ pub unsafe extern "C" fn js_handle_property_dispatch(
         return v;
     }
 
+    // A Fetch id belongs to no other subsystem, so its own arm goes first.
+    if usize::try_from(handle).is_ok_and(perry_runtime::value::addr_class::is_fetch_handle_band) {
+        try_arm!(PROP_FETCH, handle, property_name);
+    }
+
     try_arm!(PROP_TLS, handle, property_name);
 
     try_arm!(PROP_STREAMS, handle, property_name);
