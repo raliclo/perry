@@ -215,6 +215,25 @@ extern "C" fn read_stream_close_impl(
     undefined_value()
 }
 
+/// A key of the fresh options object below.
+fn set_option(
+    scope: &crate::gc::RuntimeHandleScope,
+    options: &crate::gc::RuntimeHandle<'_>,
+    name: &[u8],
+    value: f64,
+) {
+    use crate::object::builtin_proto::{pristine, BuiltinProto};
+    if pristine(BuiltinProto::Object) {
+        let value = scope.root_nanbox_f64(value);
+        let key = crate::string::intern_ascii_literal(name);
+        if let Some(obj) = object_ptr_from_value(options.get_nanbox_f64()) {
+            crate::object::js_object_set_field_by_name(obj, key, value.get_nanbox_f64());
+        }
+        return;
+    }
+    set_object_field_rooted(scope, options, name, value);
+}
+
 pub(super) fn create_read_stream_with_state(state: StreamState) -> f64 {
     // The Readable parent link is applied by the fs attach handler, and the
     // stream constructors must be materialized after their own install. A
@@ -253,11 +272,11 @@ pub(super) fn create_read_stream_with_state(state: StreamState) -> f64 {
         let hook = scope.root_nanbox_f64(f64::from_bits(
             JSValue::pointer(closure as *const u8).bits(),
         ));
-        set_object_field_rooted(&scope, &options, name, hook.get_nanbox_f64());
+        set_option(&scope, &options, name, hook.get_nanbox_f64());
     }
-    set_object_field_rooted(&scope, &options, b"highWaterMark", high_water_mark as f64);
-    set_object_field_rooted(&scope, &options, b"autoDestroy", bool_value(auto_close));
-    set_object_field_rooted(&scope, &options, b"emitClose", bool_value(emit_close));
+    set_option(&scope, &options, b"highWaterMark", high_water_mark as f64);
+    set_option(&scope, &options, b"autoDestroy", bool_value(auto_close));
+    set_option(&scope, &options, b"emitClose", bool_value(emit_close));
     if let Some(encoding) = encoding {
         set_object_field_str_rooted(&scope, &options, b"encoding", &encoding);
     }
