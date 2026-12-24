@@ -1,0 +1,1 @@
+`super[key]` with a computed key reads the parent class in every static member and the parent's prototype in every instance member. Static blocks, static fields, private methods, and the fields and constructor of a class inside a static method could read the other side.

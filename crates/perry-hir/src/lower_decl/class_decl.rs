@@ -988,7 +988,9 @@ pub fn lower_class_decl(
     for (member_index, member) in class_decl.class.body.iter().enumerate() {
         match member {
             ast::ClassMember::Constructor(ctor) => {
-                constructor = Some(lower_constructor(ctx, &name, ctor, &field_inits)?);
+                constructor = Some(with_static_member_context(ctx, false, |ctx| {
+                    lower_constructor(ctx, &name, ctor, &field_inits)
+                })?);
             }
             ast::ClassMember::Method(method) => {
                 // Skip TypeScript overload declarations (no body)
@@ -1169,7 +1171,9 @@ pub fn lower_class_decl(
                 // static-computed-key pattern; codegen's `init_static_fields`
                 // detects `key_expr.is_some()` and emits a runtime
                 // registration into the class-static-symbol side table.
-                let field = lower_class_prop(ctx, prop)?;
+                let field = with_static_member_context(ctx, prop.is_static, |ctx| {
+                    lower_class_prop(ctx, prop)
+                })?;
                 if prop.is_static {
                     static_fields.push(field);
                 } else {
@@ -1177,7 +1181,9 @@ pub fn lower_class_decl(
                 }
             }
             ast::ClassMember::PrivateProp(prop) => {
-                let field = lower_private_prop(ctx, prop)?;
+                let field = with_static_member_context(ctx, prop.is_static, |ctx| {
+                    lower_private_prop(ctx, prop)
+                })?;
                 if prop.is_static {
                     static_fields.push(field);
                 } else {
@@ -1191,7 +1197,9 @@ pub fn lower_class_decl(
                 }
                 match method.kind {
                     ast::MethodKind::Method => {
-                        let func = lower_private_method(ctx, method)?;
+                        let func = with_static_member_context(ctx, method.is_static, |ctx| {
+                            lower_private_method(ctx, method)
+                        })?;
                         if method.is_static {
                             define_named_method(&mut static_methods, func);
                         } else {
@@ -1203,7 +1211,9 @@ pub fn lower_class_decl(
                         // can hit the getter registry (which keys on
                         // the property name, not `get_#name`).
                         let prop_name = format!("#{}", method.key.name);
-                        let func = lower_private_getter(ctx, method)?;
+                        let func = with_static_member_context(ctx, method.is_static, |ctx| {
+                            lower_private_getter(ctx, method)
+                        })?;
                         // A STATIC private accessor must register on the
                         // class's static-accessor side (mirroring the public
                         // static getter/setter arms above) so `this.#f` with
@@ -1225,7 +1235,9 @@ pub fn lower_class_decl(
                     }
                     ast::MethodKind::Setter => {
                         let prop_name = format!("#{}", method.key.name);
-                        let func = lower_private_setter(ctx, method)?;
+                        let func = with_static_member_context(ctx, method.is_static, |ctx| {
+                            lower_private_setter(ctx, method)
+                        })?;
                         if method.is_static {
                             static_accessor_names.push(prop_name.clone());
                             static_accessor_fn_ids.push(func.id);
@@ -1247,7 +1259,9 @@ pub fn lower_class_decl(
                 // later recognizes the prefix and emits a call to each
                 // such method right after static field init, so they
                 // run once at module startup.
-                let body = lower_static_block_body(ctx, block)?;
+                let body = with_static_member_context(ctx, true, |ctx| {
+                    lower_static_block_body(ctx, block)
+                })?;
 
                 let block_idx = static_methods
                     .iter()

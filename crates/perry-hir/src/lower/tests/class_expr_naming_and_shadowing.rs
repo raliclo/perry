@@ -820,6 +820,45 @@ fn class_expression_forward_reads_use_the_lexical_tdz() {
     );
 }
 
+/// The home of `super[key]` follows the member it stands in: the class in a
+/// static block, field or private method, its prototype in an instance member,
+/// also where the class is in a static method of another one.
+#[test]
+fn a_computed_super_key_has_the_home_of_its_own_member() {
+    let lower = |src: &str| {
+        let ast = perry_parser::parse_typescript(src, "home.ts").unwrap();
+        let hir = super::lower_module(&ast, "home", "home.ts").unwrap();
+        format!("{hir:?}")
+    };
+    // Per call: is the home a prototype, and not the class?
+    let homes = |text: &str| {
+        text.split("ObjectSuperMethodCall { home: ")
+            .skip(1)
+            .map(|call| call.starts_with("PropertyGet"))
+            .collect::<Vec<_>>()
+    };
+    let block = lower(
+        "const k: any = 'm'; class B {}\n\
+         class C extends B {\n\
+           static { super[k](); } static f = super[k](); static #p() { super[k](); }\n\
+           static get #g() { return super[k](); } static set #g(v) { super[k](); }\n\
+         }",
+    );
+    let block_homes = homes(&block);
+    assert!(block_homes.len() >= 5, "{block}");
+    assert!(!block_homes.contains(&true), "{block}");
+    let nested = lower(
+        "const k: any = 'm'; class B {}\n\
+         class O { static s() { class C extends B {\n\
+           f = super[k](); #p = super[k](); constructor() { super(); super[k](); }\n\
+           #m() { super[k](); } get #g() { return super[k](); } set #g(v) { super[k](); }\n\
+         } return C; } }",
+    );
+    let nested_homes = homes(&nested);
+    assert!(nested_homes.len() >= 6, "{nested}");
+    assert!(!nested_homes.contains(&false), "{nested}");
+}
+
 #[test]
 fn class_super_home_is_a_lexical_binding_captured_by_arrows() {
     let ast = perry_parser::parse_typescript("class B {} class C extends B { m() { return () => super.x; } static m() { return super.x; } }", "home.ts").unwrap();
