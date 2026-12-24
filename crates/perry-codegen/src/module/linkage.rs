@@ -445,6 +445,7 @@ const COLD_HELPERS: &[&str] = &[
     "js_object_get_field_value_site",
     "js_object_get_field_nonptr",
     "js_object_get_field_value",
+    "js_doe_get_field_value",
     "js_global_get_field_slow",
     // S2 (`expr/ic_fast_split.rs`): the collecting continuations behind
     // a declined GC-leaf hit. Still throwing, still GC-capable.

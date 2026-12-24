@@ -946,13 +946,23 @@ pub(crate) fn is_diagnostics_channel_constructor_value(value: f64) -> bool {
         return false;
     }
     let ptr = js_value.as_pointer::<ClosureHeader>() as *mut ClosureHeader;
+    // EXPERIMENT (factor `instanceof`): the place of this export is a constant
+    // of the build once its module is installed; look it up once.
+    static PLACE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    if crate::doe::on(crate::doe::INSTANCEOF) {
+        if let Some(&(bucket, ordinal)) = PLACE.get() {
+            return export_singleton(bucket, ordinal) == Some(ptr);
+        }
+    }
     let Some(submod) = find_submodule("diagnostics_channel") else {
         return false;
     };
     let Some(export) = find_export(submod, "Channel") else {
         return false;
     };
-    export_singleton(submod.bucket as usize, export_ordinal(submod, export)) == Some(ptr)
+    let place = (submod.bucket as usize, export_ordinal(submod, export));
+    let _ = PLACE.set(place);
+    export_singleton(place.0, place.1) == Some(ptr)
 }
 
 pub(crate) fn is_diagnostics_bounded_channel_constructor_value(value: f64) -> bool {
@@ -961,13 +971,23 @@ pub(crate) fn is_diagnostics_bounded_channel_constructor_value(value: f64) -> bo
         return false;
     }
     let ptr = js_value.as_pointer::<ClosureHeader>() as *mut ClosureHeader;
+    // EXPERIMENT (factor `instanceof`): the place of this export is a constant
+    // of the build once its module is installed; look it up once.
+    static PLACE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    if crate::doe::on(crate::doe::INSTANCEOF) {
+        if let Some(&(bucket, ordinal)) = PLACE.get() {
+            return export_singleton(bucket, ordinal) == Some(ptr);
+        }
+    }
     let Some(submod) = find_submodule("diagnostics_channel") else {
         return false;
     };
     let Some(export) = find_export(submod, "BoundedChannel") else {
         return false;
     };
-    export_singleton(submod.bucket as usize, export_ordinal(submod, export)) == Some(ptr)
+    let place = (submod.bucket as usize, export_ordinal(submod, export));
+    let _ = PLACE.set(place);
+    export_singleton(place.0, place.1) == Some(ptr)
 }
 
 fn ensure_namespace_singleton(submod: &'static SubmoduleSpec) -> *mut ObjectHeader {

@@ -197,6 +197,7 @@ const NON_COLLECTING: &[&str] = &[
     // Object model step 5: the unknown-receiver probe, proven `Leaf`.
     "perry_probe_family_method",
     "perry_probe_get",
+    "perry_doe_probe_get",
     "perry_probe_get_value",
     "perry_probe_get_binding",
     "perry_probe_get_keyed",

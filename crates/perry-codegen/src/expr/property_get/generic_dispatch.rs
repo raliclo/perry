@@ -1043,18 +1043,34 @@ pub(crate) fn lower_property_site_tail(
             arm
         });
     crate::expr::note_site("probe");
-    let answered = ctx.block().call(
-        DOUBLE,
-        // A global binding must tell absent from `undefined`.
-        if global_binding || index_name || private_name {
-            "perry_probe_get_binding"
-        } else if inline_string_length {
-            "perry_probe_get_length"
-        } else {
-            "perry_probe_get"
-        },
-        &probe_args,
-    );
+    // EXPERIMENT (factor `property`): an ordinary named site owns its memo.
+    let doe_site = (shared_refusal && !index_name && !private_name).then(|| {
+        let site_id = ctx.ic_site_counter;
+        ctx.ic_site_counter += 1;
+        let name = format!("perry_doe_site_{}__{site_id}", ctx.strings.module_prefix());
+        ctx.typed_parse_rodata.push(format!(
+            "@{name} = private global [6 x i64] zeroinitializer, align 8"
+        ));
+        format!("@{name}")
+    });
+    let answered = if let Some(site) = doe_site.as_ref() {
+        let mut args = probe_args.clone();
+        args.push((PTR, site.as_str()));
+        ctx.block().call(DOUBLE, "perry_doe_probe_get", &args)
+    } else {
+        ctx.block().call(
+            DOUBLE,
+            // A global binding must tell absent from `undefined`.
+            if global_binding || index_name || private_name {
+                "perry_probe_get_binding"
+            } else if inline_string_length {
+                "perry_probe_get_length"
+            } else {
+                "perry_probe_get"
+            },
+            &probe_args,
+        )
+    };
     let answered_bits = ctx.block().bitcast_double_to_i64(&answered);
     let served = ctx
         .block()
@@ -1076,7 +1092,13 @@ pub(crate) fn lower_property_site_tail(
             (I64, miss_key_handle.as_str()),
             (I64, feedback_site_id.as_str()),
         ];
-        ctx.block().call(DOUBLE, "js_object_get_field_value", &args)
+        if let Some(site) = doe_site.as_ref() {
+            let [obj, key, id] = args;
+            let args = [obj, key, id, (PTR, site.as_str())];
+            ctx.block().call(DOUBLE, "js_doe_get_field_value", &args)
+        } else {
+            ctx.block().call(DOUBLE, "js_object_get_field_value", &args)
+        }
     } else {
         let miss_handle = recv_handle(ctx, fused_recv.as_ref(), &entry_handle);
         let args = [(I64, miss_handle.as_str()), (I64, miss_key_handle.as_str())];
