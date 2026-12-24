@@ -818,10 +818,15 @@ fn collect_module_one(
     let dynamic_ast = specialized_dynamic_code
         .as_ref()
         .unwrap_or(solid_module.as_ref().unwrap_or(ast_module));
-    ctx.realm_reach.merge(&perry_hir::realm_reach::scan(
-        dynamic_ast,
-        perry_codegen::realm_manifest::REALM,
-    ));
+    let reach = perry_hir::realm_reach::scan(dynamic_ast, perry_codegen::realm_manifest::REALM);
+    for module in &reach.loaded {
+        ctx.uses_dns |= is_dns(module);
+        if perry_hir::requires_stdlib(module) {
+            ctx.needs_stdlib = true;
+            ctx.native_module_imports.insert(module.clone());
+        }
+    }
+    ctx.realm_reach.merge(&reach);
     let patched_before = ctx.patched_builtins.len_without_statics();
     let guarded_before = ctx
         .patched_builtins
