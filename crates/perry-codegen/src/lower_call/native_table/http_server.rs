@@ -127,7 +127,7 @@ pub(super) const HTTP_SERVER_ROWS: &[NativeModSig] = &[
         // (e.g. Set-Cookie) are detected and emitted as one wire line per
         // element instead of a single comma-joined / JSON-stringified line.
         args: &[NA_STR, NA_F64],
-        ret: NR_GCPTR,
+        ret: NR_F64,
     },
     NativeModSig {
         module: "http",
@@ -181,7 +181,7 @@ pub(super) const HTTP_SERVER_ROWS: &[NativeModSig] = &[
         class_filter: Some("ServerResponse"),
         runtime: "js_node_http_res_append_header",
         args: &[NA_STR, NA_F64],
-        ret: NR_GCPTR,
+        ret: NR_F64,
     },
     NativeModSig {
         module: "http",
@@ -190,7 +190,7 @@ pub(super) const HTTP_SERVER_ROWS: &[NativeModSig] = &[
         class_filter: Some("ServerResponse"),
         runtime: "js_node_http_res_set_headers",
         args: &[NA_F64],
-        ret: NR_GCPTR,
+        ret: NR_F64,
     },
     NativeModSig {
         module: "http",
@@ -204,7 +204,7 @@ pub(super) const HTTP_SERVER_ROWS: &[NativeModSig] = &[
         // serialize the headers object. `NA_STR` would coerce a headers *object* to
         // `"[object Object]"` and silently drop every header passed via `writeHead`.
         args: &[NA_F64, NA_JSV, NA_JSV],
-        ret: NR_GCPTR,
+        ret: NR_F64,
     },
     NativeModSig {
         module: "http",
@@ -275,7 +275,7 @@ pub(super) const HTTP_SERVER_ROWS: &[NativeModSig] = &[
         class_filter: Some("ServerResponse"),
         runtime: "js_node_http_res_set_timeout",
         args: &[NA_F64, NA_PTR],
-        ret: NR_GCPTR,
+        ret: NR_F64,
     },
     NativeModSig {
         module: "http",

@@ -508,18 +508,19 @@ pub unsafe extern "C" fn js_node_http_res_set_header(
     header_values::set(response_root.get(), &name, value_root.get());
 }
 
-/// `res.setHeader(name, value)` chainable wrapper for static dispatch.
+/// `res.setHeader(name, value)` chainable wrapper for static dispatch. Returns
+/// the response, boxed as what it is: a heap object or, on HTTP/2, a registry id.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_node_http_res_set_header_self(
     handle: i64,
     name_ptr: *const StringHeader,
     value: f64,
-) -> i64 {
+) -> f64 {
     unsafe {
         let response_scope = perry_ffi::TransientRootScope::enter();
         let response_root = response_scope.root_addr(handle);
         js_node_http_res_set_header(response_root.get(), name_ptr, value);
-        response_root.get()
+        handle_to_pointer_f64(response_root.get())
     }
 }
 
@@ -610,7 +611,7 @@ pub unsafe extern "C" fn js_node_http_res_append_header(
     handle: i64,
     name_ptr: *const StringHeader,
     value: f64,
-) -> i64 {
+) -> f64 {
     let scope = perry_ffi::TransientRootScope::enter();
     let owner = scope.root_addr(handle);
     let value = scope.root_nanbox(value);
@@ -631,7 +632,7 @@ pub unsafe extern "C" fn js_node_http_res_append_header(
     }
     header_values::validate(&name, value.get());
     header_values::append(owner.get(), &name, value.get());
-    owner.get()
+    handle_to_pointer_f64(owner.get())
 }
 
 /// A fresh null-prototype map containing the original values (a shallow copy).
@@ -653,7 +654,7 @@ pub extern "C" fn js_node_http_res_get_header_names(handle: i64) -> f64 {
 /// Headers entries (undefined for an invalid type) without ever
 /// dereferencing a registry handle (#4965).
 #[unsafe(no_mangle)]
-pub extern "C" fn js_node_http_res_set_headers(handle: i64, headers_value: f64) -> i64 {
+pub extern "C" fn js_node_http_res_set_headers(handle: i64, headers_value: f64) -> f64 {
     let response_scope = perry_ffi::TransientRootScope::enter();
     let response_root = response_scope.root_addr(handle);
     // Node order: the headers-sent check fires before the argument is
@@ -688,7 +689,7 @@ pub extern "C" fn js_node_http_res_set_headers(handle: i64, headers_value: f64) 
             js_node_http_res_set_header(response_root.get(), name_value.as_raw(), value.get());
         }
     }
-    response_root.get()
+    handle_to_pointer_f64(response_root.get())
 }
 
 /// `res.statusMessage` getter.
@@ -830,9 +831,9 @@ pub unsafe extern "C" fn js_node_http_res_write_head(
     status: f64,
     arg2: i64,
     arg3: i64,
-) -> i64 {
+) -> f64 {
     if let Some(response) = super::response_lean::write_head(handle, status, arg2, arg3) {
-        return response;
+        return handle_to_pointer_f64(response);
     }
     let response_scope = perry_ffi::TransientRootScope::enter();
     let response_root = response_scope.root_addr(handle);
@@ -874,7 +875,7 @@ pub unsafe extern "C" fn js_node_http_res_write_head(
     let status_message_arg = status_message.clone();
     if let Some(sr) = response_state_mut(response_root.get()) {
         if sr.headers_sent {
-            return response_root.get();
+            return handle_to_pointer_f64(response_root.get());
         }
         if status.is_finite() && status > 0.0 {
             sr.status_code = status as u16;
@@ -898,7 +899,7 @@ pub unsafe extern "C" fn js_node_http_res_write_head(
             sr.committed_headers = Some(headers);
         }
     }
-    response_root.get()
+    handle_to_pointer_f64(response_root.get())
 }
 
 /// node's `_implicitHeader` on a heap response's first write:
@@ -1602,14 +1603,14 @@ pub extern "C" fn js_node_http_res_flush_headers(handle: i64) {
 /// `res.setTimeout(msecs[, callback])` — expose Node's chainable control
 /// surface; actual transport timeout scheduling is handled at the server.
 #[unsafe(no_mangle)]
-pub extern "C" fn js_node_http_res_set_timeout(handle: i64, msecs: f64, callback: i64) -> i64 {
+pub extern "C" fn js_node_http_res_set_timeout(handle: i64, msecs: f64, callback: i64) -> f64 {
     let response_scope = perry_ffi::TransientRootScope::enter();
     let response_root = response_scope.root_addr(handle);
     // An HTTP/2 response shares the timer of its request.
     if is_legacy_response_handle(handle) {
         crate::server::request::js_node_http_im_set_timeout(req_handle_of(handle), msecs, callback);
     }
-    response_root.get()
+    handle_to_pointer_f64(response_root.get())
 }
 
 /// `res.writeEarlyHints(hints[, cb])` — interim 103 response is not yet sent

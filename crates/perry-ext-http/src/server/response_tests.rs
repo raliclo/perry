@@ -226,3 +226,24 @@ fn a_request_limit_is_advertised_after_the_timeout() {
         assert_eq!(header_of(&shape, "keep-alive"), Some(expected));
     }
 }
+
+/// An HTTP/2 response is a registry id, not an address.
+#[test]
+fn chainable_methods_return_a_registered_response_as_its_id() {
+    crate::test_runtime::initialize();
+    let h = register_handle(ServerResponse::new());
+    let this = JsValue::from_handle(h as u64).bits();
+    let undefined = TAG_UNDEFINED as i64;
+    let name = alloc_string("x-name").as_raw();
+    let value = f64::from_bits(JsValue::from_number(1.0).bits());
+    let results = unsafe {
+        [
+            js_node_http_res_set_header_self(h, name, value),
+            js_node_http_res_append_header(h, alloc_string("x-name").as_raw(), value),
+            js_node_http_res_set_timeout(h, 0.0, 0),
+            js_node_http_res_write_head(h, 200.0, undefined, undefined),
+        ]
+    };
+    assert_eq!(results.map(f64::to_bits), [this; 4]);
+    perry_ffi::drop_handle(h);
+}

@@ -135,7 +135,7 @@ unsafe extern "C" {
     fn js_node_http_res_add_trailers(handle: i64, headers_value: f64);
     fn js_node_http_res_cork(handle: i64);
     fn js_node_http_res_uncork(handle: i64);
-    fn js_node_http_res_set_timeout(handle: i64, msecs: f64, callback: i64) -> i64;
+    fn js_node_http_res_set_timeout(handle: i64, msecs: f64, callback: i64) -> f64;
     fn js_node_http_res_write_early_hints(handle: i64, headers: f64, callback: i64);
     fn js_node_http_res_write_continue(handle: i64);
     fn js_node_http_res_write_processing(handle: i64);

@@ -223,13 +223,12 @@ pub(super) unsafe fn flush_headers(handle: i64, _args: &[f64]) -> f64 {
 pub(super) unsafe fn write_head(handle: i64, args: &[f64]) -> f64 {
     unsafe {
         // Both paths return the live receiver after any allocating header work.
-        let response = super::response::js_node_http_res_write_head(
+        super::response::js_node_http_res_write_head(
             handle,
             number_arg(Some(args[0]), 200.0),
             raw_arg(args.get(1).copied()),
             raw_arg(args.get(2).copied()),
-        );
-        handle_to_pointer_f64(response)
+        )
     }
 }
 

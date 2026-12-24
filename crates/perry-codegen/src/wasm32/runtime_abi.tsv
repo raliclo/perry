@@ -2597,7 +2597,7 @@ js_node_http_plain_fields	i32s	f64,ptr,i32u
 js_node_http_request_lean_flags	f64	f64
 js_node_http_request_set_lean_flags	void	f64,f64
 js_node_http_res_add_trailers	void	i64,f64
-js_node_http_res_append_header	i64	i64,ptr,f64
+js_node_http_res_append_header	f64	i64,ptr,f64
 js_node_http_res_assign_socket	void	i64,f64
 js_node_http_res_cork	void	i64
 js_node_http_res_detach_socket	void	i64,f64
@@ -2620,13 +2620,13 @@ js_node_http_res_remove_header	void	i64,ptr
 js_node_http_res_req_handle	i64	i64
 js_node_http_res_send_date	i32s	i64
 js_node_http_res_set_header	void	i64,ptr,f64
-js_node_http_res_set_header_self	i64	i64,ptr,f64
-js_node_http_res_set_headers	i64	i64,f64
+js_node_http_res_set_header_self	f64	i64,ptr,f64
+js_node_http_res_set_headers	f64	i64,f64
 js_node_http_res_set_send_date	void	i64,f64
 js_node_http_res_set_status	void	i64,f64
 js_node_http_res_set_status_message	void	i64,ptr
 js_node_http_res_set_strict_content_length	void	i64,f64
-js_node_http_res_set_timeout	i64	i64,f64,i64
+js_node_http_res_set_timeout	f64	i64,f64,i64
 js_node_http_res_strict_content_length	i32s	i64
 js_node_http_res_uncork	void	i64
 js_node_http_res_writable_ended	i32s	i64
@@ -2635,7 +2635,7 @@ js_node_http_res_write	i32s	i64,f64
 js_node_http_res_write_continue	void	i64
 js_node_http_res_write_early_hints	void	i64,f64,i64
 js_node_http_res_write_full	f64	i64,f64,i64,i64
-js_node_http_res_write_head	i64	i64,f64,i64,i64
+js_node_http_res_write_head	f64	i64,f64,i64,i64
 js_node_http_res_write_processing	void	i64
 js_node_http_res_write_with_cb	i32s	i64,f64,i64
 js_node_http_response_clear_send_date	void	f64
