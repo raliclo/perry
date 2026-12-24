@@ -406,7 +406,7 @@ pub(crate) unsafe fn nm_attach_domain(name: &str, value: f64, _addr: usize) -> f
     }
     ctor.get_nanbox_f64()
 }
-attach_handler!(nm_attach_fs, "fs");
+attach_handler!(nm_attach_fs, "fs", nm_attach_fs);
 #[inline(always)]
 pub(crate) unsafe fn nm_attach_inspector(name: &str, value: f64, _addr: usize) -> f64 {
     let (module, _) = callable_exports::bound_native_callable_module_and_method(value).unwrap();
