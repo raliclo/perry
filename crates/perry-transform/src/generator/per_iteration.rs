@@ -77,6 +77,7 @@
 use crate::unroll::escape_analysis::{
     count_local_refs_expr, count_local_refs_stmt, count_local_refs_stmts,
 };
+use perry_hir::lower::receiver_local_call;
 use perry_hir::types::{LocalId, Type};
 use perry_hir::walker::{walk_expr_children, walk_expr_children_mut};
 use perry_hir::{BinaryOp, Expr, Stmt, UpdateOp, WithSetFallback};
@@ -980,9 +981,8 @@ pub(crate) fn collect_written_suspended_loop_captures(body: &[Stmt]) -> HashSet<
     let mut out = HashSet::new();
     scan_written_loops(body, &total, &decl_sites, &mutably_captured, &mut out);
 
-    // Exclude anything referenced in a form the cell rewrite cannot express (a
-    // bare-`LocalId` array/set mutation intrinsic, or a `with` fallback). Such a
-    // binding is left as-is — the pre-existing collapse persists for that rare
+    // Exclude anything referenced in a form the cell rewrite cannot express (see
+    // `collect_cell_unsafe_ids`). Such a binding is left as-is — the pre-existing collapse persists for that rare
     // shape, but no new corruption is introduced.
     if !out.is_empty() {
         let mut unsafe_ids: HashSet<LocalId> = HashSet::new();
@@ -993,11 +993,12 @@ pub(crate) fn collect_written_suspended_loop_captures(body: &[Stmt]) -> HashSet<
 }
 
 /// Ids that appear in a reference form [`rewrite_written_captures_to_cells`]
-/// does NOT rewrite: array/set mutation intrinsics keyed on a bare `LocalId`
-/// (`arr.push(x)` → `ArrayPush { array_id, ..  }`, `set.add(x)`, `arr.pop()`, …) and
-/// `with`-statement fallbacks. Turning such a binding into a cell would leave
-/// the intrinsic pointing at the one-element cell array instead of the value it
-/// holds, so these ids are excluded from the candidate set.
+/// does NOT rewrite: a `with`-statement fallback, and a push that writes the
+/// array back to a field of `this`. Both name the binding by a bare `LocalId`,
+/// so a cell would leave them pointing at the one-element cell array instead
+/// of the value it holds. The other mutations that name their receiver that way
+/// (`arr.push(x)`, `arr.pop()`, `set.add(x)`, ...) become the method call on
+/// the cell's value ([`receiver_local_call`]).
 fn collect_cell_unsafe_ids(stmts: &[Stmt], out: &mut HashSet<LocalId>) {
     for s in stmts {
         each_expr(s, &mut |e| collect_cell_unsafe_ids_expr(e, out));
@@ -1007,18 +1008,12 @@ fn collect_cell_unsafe_ids(stmts: &[Stmt], out: &mut HashSet<LocalId>) {
 
 fn collect_cell_unsafe_ids_expr(e: &Expr, out: &mut HashSet<LocalId>) {
     match e {
-        Expr::ArrayPush { array_id, .. }
-        | Expr::ArrayPushSpread { array_id, .. }
-        | Expr::ArrayUnshift { array_id, .. }
-        | Expr::ArraySplice { array_id, .. }
-        | Expr::ArrayCopyWithin { array_id, .. } => {
+        Expr::ArrayPush {
+            array_id,
+            field_writeback: Some(_),
+            ..
+        } => {
             out.insert(*array_id);
-        }
-        Expr::ArrayPop(id) | Expr::ArrayShift(id) => {
-            out.insert(*id);
-        }
-        Expr::SetAdd { set_id, .. } => {
-            out.insert(*set_id);
         }
         Expr::WithSet { fallback, .. } => {
             if let WithSetFallback::Local(id)
@@ -1088,11 +1083,14 @@ fn classify_written_block(
     let block_refs = SuspendingBlockRefs::new(block, suspending_loop_refs);
     for (i, stmt) in block.iter().enumerate() {
         if let Stmt::Let { id, init, .. } = stmt {
+            // A `let` whose initializer suspends is stored by the resumed
+            // state, so it is never kept per iteration (see `classify_block`)
+            // whatever follows it.
             let splits_state = init.as_ref().is_some_and(expr_contains_suspend);
-            if !splits_state
-                && mutably_captured.contains(id)
+            if mutably_captured.contains(id)
                 && block_scoped(*id)
-                && may_need_persistent_binding(*id, &block[i + 1..], block_refs.as_ref())
+                && (splits_state
+                    || may_need_persistent_binding(*id, &block[i + 1..], block_refs.as_ref()))
             {
                 out.insert(*id);
             }
@@ -1179,9 +1177,18 @@ fn collect_mutable_captures_expr(e: &Expr, out: &mut HashSet<LocalId>) {
 /// keeps it as a now read-only capture (dropped from `mutable_captures`). See
 /// the module docs — after this, `c`'s VALUE (the array reference) is never
 /// reassigned, so part 2 hands each iteration its own cell.
-pub(crate) fn rewrite_written_captures_to_cells(body: &mut [Stmt], cells: &HashSet<LocalId>) {
+pub(crate) fn rewrite_written_captures_to_cells(
+    body: &mut [Stmt],
+    cells: &HashSet<LocalId>,
+    next_local_id: &mut LocalId,
+) {
     if cells.is_empty() {
         return;
+    }
+    for s in body.iter_mut() {
+        each_child_stmt_list_mut(s, &mut |list| {
+            stage_suspending_cell_inits(list, cells, next_local_id)
+        });
     }
     let mut hoisted = HoistedCells::default();
     for s in body.iter_mut() {
@@ -1191,6 +1198,46 @@ pub(crate) fn rewrite_written_captures_to_cells(body: &mut [Stmt], cells: &HashS
     }
     for s in body.iter_mut() {
         rewrite_cells_in_stmt(s, cells, &hoisted);
+    }
+}
+
+/// `let c = yield v;` becomes `let resumed = yield v; let c = resumed;` for a
+/// cell `c`. The linearizer splits the state at a `let` that is the suspend
+/// point itself, not at one inside the `[...]` that creates the cell, and the
+/// cell must be created after the resume, once per iteration.
+fn stage_suspending_cell_inits(
+    stmts: &mut Vec<Stmt>,
+    cells: &HashSet<LocalId>,
+    next_local_id: &mut LocalId,
+) {
+    let mut at = 0;
+    while at < stmts.len() {
+        each_child_stmt_list_mut(&mut stmts[at], &mut |list| {
+            stage_suspending_cell_inits(list, cells, next_local_id)
+        });
+        if let Stmt::Let {
+            id,
+            init: Some(init),
+            byte_offset,
+            ..
+        } = &mut stmts[at]
+        {
+            if cells.contains(id) && expr_contains_suspend(init) {
+                let resumed = super::alloc_local(next_local_id);
+                let staged = Stmt::Let {
+                    lexical: false,
+                    byte_offset: *byte_offset,
+                    id: resumed,
+                    name: format!("__resumed_{resumed}"),
+                    ty: Type::Any,
+                    mutable: false,
+                    init: Some(std::mem::replace(init, Expr::LocalGet(resumed))),
+                };
+                stmts.insert(at, staged);
+                at += 1;
+            }
+        }
+        at += 1;
     }
 }
 
@@ -1452,6 +1499,11 @@ fn rewrite_cells_in_expr(e: &mut Expr, cells: &HashSet<LocalId>, hoisted: &Hoist
             (None, None) => Expr::Undefined,
         };
         return;
+    }
+    // `c.push(v)` and its like name the binding, not its value: as the method
+    // call on `c` the receiver is an ordinary read, rewritten below.
+    if let Some(call) = receiver_local_call(e, cells) {
+        *e = call;
     }
     match e {
         Expr::LocalGet(id) if cells.contains(id) => {
@@ -1794,6 +1846,175 @@ mod tests {
         }
     }
 
+    /// `while (true) { let x = <init>; <closure writing x>; await; x }`.
+    fn written_loop(init: Expr, write: Expr) -> Vec<Stmt> {
+        let closure = Expr::Closure {
+            type_params: Vec::new(),
+            byte_offset: 0,
+            func_id: 900,
+            params: Vec::new(),
+            return_type: Type::Any,
+            body: vec![Stmt::Expr(write)],
+            captures: vec![X],
+            mutable_captures: vec![X],
+            captures_this: false,
+            captures_new_target: false,
+            construct_only: false,
+            enclosing_class: None,
+            is_arrow: true,
+            is_strict: false,
+            is_async: false,
+            is_generator: false,
+        };
+        vec![Stmt::While {
+            condition: Expr::Bool(true),
+            body: vec![
+                Stmt::Let {
+                    lexical: true,
+                    byte_offset: 0,
+                    id: X,
+                    name: "x".into(),
+                    ty: Type::Any,
+                    mutable: false,
+                    init: Some(init),
+                },
+                Stmt::Expr(closure),
+                Stmt::Expr(Expr::Await(Box::new(Expr::Integer(0)), 0)),
+                Stmt::Expr(Expr::LocalGet(X)),
+            ],
+        }]
+    }
+
+    // #18075: every mutation that names its receiver by a bare local is one
+    // binding per iteration, and the call reaches the cell's value.
+    #[test]
+    fn a_binding_a_closure_mutates_in_place_is_backed_by_a_cell() {
+        let v = || Box::new(Expr::Integer(7));
+        let writes = [
+            (
+                "push",
+                Expr::ArrayPush {
+                    array_id: X,
+                    value: v(),
+                    field_writeback: None,
+                },
+            ),
+            (
+                "push",
+                Expr::ArrayPushSpread {
+                    array_id: X,
+                    source: v(),
+                },
+            ),
+            ("pop", Expr::ArrayPop(X)),
+            ("shift", Expr::ArrayShift(X)),
+            (
+                "unshift",
+                Expr::ArrayUnshift {
+                    array_id: X,
+                    value: v(),
+                },
+            ),
+            (
+                "splice",
+                Expr::ArraySplice {
+                    array_id: X,
+                    start: v(),
+                    delete_count: None,
+                    items: Vec::new(),
+                },
+            ),
+            (
+                "copyWithin",
+                Expr::ArrayCopyWithin {
+                    array_id: X,
+                    target: v(),
+                    start: v(),
+                    end: None,
+                },
+            ),
+            (
+                "add",
+                Expr::SetAdd {
+                    set_id: X,
+                    value: v(),
+                },
+            ),
+        ];
+        for (method, write) in writes {
+            let mut body = written_loop(Expr::Array(Vec::new(), None), write);
+            let cells = collect_written_suspended_loop_captures(&body);
+            assert!(cells.contains(&X), "{method}");
+            rewrite_written_captures_to_cells(&mut body, &cells, &mut 100);
+            let Stmt::While { body, .. } = &body[0] else {
+                unreachable!("the loop stays a loop");
+            };
+            let Stmt::Expr(Expr::Closure {
+                body: closure,
+                mutable_captures,
+                ..
+            }) = &body[1]
+            else {
+                panic!("{body:?}");
+            };
+            assert!(mutable_captures.is_empty(), "{method}");
+            let [Stmt::Expr(Expr::Call { callee, .. } | Expr::CallSpread { callee, .. })] =
+                closure.as_slice()
+            else {
+                panic!("{method}: {closure:?}");
+            };
+            let Expr::PropertyGet {
+                object, property, ..
+            } = callee.as_ref()
+            else {
+                panic!("{method}: {callee:?}");
+            };
+            assert_eq!(property, method);
+            assert!(is_cell_value_read(object), "{method}: {object:?}");
+        }
+    }
+
+    // The write-back form of push names a field too, and no cell can stand for
+    // the local there.
+    #[test]
+    fn a_push_with_a_field_write_back_gets_no_cell() {
+        let body = written_loop(
+            Expr::Array(Vec::new(), None),
+            Expr::ArrayPush {
+                array_id: X,
+                value: Box::new(Expr::Integer(7)),
+                field_writeback: Some("items".into()),
+            },
+        );
+        assert!(!collect_written_suspended_loop_captures(&body).contains(&X));
+    }
+
+    // #18075: `let x = await v` is stored after the resume; the cell is made
+    // from the resumed value and the suspend point stays a statement.
+    #[test]
+    fn a_written_binding_with_a_suspending_initializer_is_a_cell_made_after_the_resume() {
+        let mut body = written_loop(
+            Expr::Await(Box::new(Expr::Integer(5)), 0),
+            Expr::LocalSet(X, Box::new(Expr::Integer(9))),
+        );
+        let cells = collect_written_suspended_loop_captures(&body);
+        assert!(cells.contains(&X));
+        rewrite_written_captures_to_cells(&mut body, &cells, &mut 100);
+        let Stmt::While { body, .. } = &body[0] else {
+            unreachable!("the loop stays a loop");
+        };
+        assert!(
+            matches!(
+                &body[..2],
+                [
+                    Stmt::Let { id: 100, init: Some(Expr::Await(..)), .. },
+                    Stmt::Let { id: X, init: Some(Expr::Array(slots, _)), .. },
+                ] if matches!(slots.as_slice(), [Expr::LocalGet(100)])
+            ),
+            "{body:?}"
+        );
+    }
+
     const X: LocalId = 2;
 
     fn read_x() -> Expr {
@@ -1883,7 +2104,7 @@ mod tests {
             condition: Expr::Bool(true),
             body: loop_body,
         }];
-        rewrite_written_captures_to_cells(&mut body, &HashSet::from([x]));
+        rewrite_written_captures_to_cells(&mut body, &HashSet::from([x]), &mut 100);
         let Stmt::While { body, .. } = body.remove(0) else {
             unreachable!("the loop stays a loop");
         };
