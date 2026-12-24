@@ -96,9 +96,25 @@ function plain(n: any) {
 }
 for (const n of [0, 1, 1000, 10.5, -3, NaN, "12"]) show("plain " + String(n), ...plain(n));
 
-// A replaced method is called, before and after.
+// A replaced method is called. Perry refuses to replace a built-in member
+// (TypeError); then the loops must still answer with the original method.
 const original = String.prototype.charCodeAt;
-String.prototype.charCodeAt = function (i: number) { return original.call(this, i) + 1; };
-show("replaced method", fnv("abcdefgh"), from(long, 0, 12));
-String.prototype.charCodeAt = original;
+const both = (s: any, t: any) => [fnv(s), from(t, 0, 12)].join();
+const before = both("abcdefgh", long);
+// The same characters plus one, through an own method.
+const plusOne = (s: string) => ({ length: s.length, charCodeAt: (i: number) => original.call(s, i) + 1 });
+const changed = both(plusOne("abcdefgh"), plusOne(long));
+let wanted = changed;
+try {
+  String.prototype.charCodeAt = function (i: number) { return original.call(this, i) + 1; };
+} catch (e) {
+  wanted = e instanceof TypeError ? before : "a TypeError";
+}
+show("replaced method", both("abcdefgh", long) === wanted, changed !== before);
+if (wanted === changed) String.prototype.charCodeAt = original;
 show("restored method", fnv("abcdefgh"), from(long, 0, 12));
+// A String object can have its own method everywhere.
+const wrapped: any = new String("abcdefgh");
+show("String object", fnv(wrapped));
+wrapped.charCodeAt = (i: number) => i;
+show("String object, own method", fnv(wrapped));

@@ -162,7 +162,14 @@ fn the_clone_is_integer_code_without_a_call() {
     }
     // The ordinary loop is still there for every other value.
     assert!(ir.contains("for.int_lane.slow"), "{ir}");
-    assert!(ir.contains("@js_string_char_code_at"), "{ir}");
+    // Its read of an unproven receiver ends in the checked entry, or in the
+    // body of that entry where the prototype was tested before.
+    assert!(
+        ["m", "b"]
+            .iter()
+            .any(|kind| ir.contains(&format!("call double @js_string_{kind}_charCodeAt1("))),
+        "{ir}"
+    );
 }
 
 #[test]
