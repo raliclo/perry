@@ -261,6 +261,9 @@ mod iterator_step_tests;
 mod typed_for_of_admission_tests;
 
 #[cfg(test)]
+mod for_of_copies_tests;
+
+#[cfg(test)]
 mod wtf8_key_tests;
 
 pub(crate) mod dynamic_eval;

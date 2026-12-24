@@ -34,7 +34,8 @@
 //! Admitted: not `for await`; at most eight elements, no holes or spreads; one
 //! `const`/`let` identifier binding; no labeled `break`/`continue` in the body
 //! (the label would name the `if`, not the loop); for a non-literal source, a
-//! body of at most 2 KiB of source (both arms lower it). `PERRY_LITERAL_FOR_OF=0`
+//! body of at most 2 KiB of source (both arms lower it); no body that suspends
+//! and holds a loop or a `try` ([`SuspendingBody`]). `PERRY_LITERAL_FOR_OF=0`
 //! keeps the IteratorRecord loop only (A/B control).
 use super::{lower_expr, stmt_loops::lower_stmt_for_of_inner, LoweringContext};
 use crate::iterator_record::runtime;
@@ -92,6 +93,55 @@ impl Visit for LabeledJump {
     fn visit_continue_stmt(&mut self, s: &ast::ContinueStmt) {
         self.0 |= s.label.is_some();
     }
+}
+
+/// A body that awaits or yields and holds a loop or a `try` is lowered once:
+/// every copy becomes states of its own, and the exit routes of an async
+/// function grow with states times handlers, so nested loops would grow much
+/// faster than their copies. A suspension costs more than the counted walk
+/// saves. A nested function suspends on its own.
+#[derive(Default)]
+struct SuspendingBody {
+    suspends: bool,
+    holds_loop_or_try: bool,
+}
+
+impl Visit for SuspendingBody {
+    fn visit_function(&mut self, _: &ast::Function) {}
+    fn visit_arrow_expr(&mut self, _: &ast::ArrowExpr) {}
+    fn visit_constructor(&mut self, _: &ast::Constructor) {}
+    fn visit_getter_prop(&mut self, _: &ast::GetterProp) {}
+    fn visit_setter_prop(&mut self, _: &ast::SetterProp) {}
+    fn visit_class_prop(&mut self, _: &ast::ClassProp) {}
+    fn visit_static_block(&mut self, _: &ast::StaticBlock) {}
+    fn visit_await_expr(&mut self, _: &ast::AwaitExpr) {
+        self.suspends = true;
+    }
+    fn visit_yield_expr(&mut self, _: &ast::YieldExpr) {
+        self.suspends = true;
+    }
+    fn visit_stmt(&mut self, s: &ast::Stmt) {
+        self.holds_loop_or_try |= matches!(
+            s,
+            ast::Stmt::For(_)
+                | ast::Stmt::ForIn(_)
+                | ast::Stmt::ForOf(_)
+                | ast::Stmt::While(_)
+                | ast::Stmt::DoWhile(_)
+                | ast::Stmt::Try(_)
+        );
+        s.visit_children_with(self);
+    }
+    fn visit_for_of_stmt(&mut self, s: &ast::ForOfStmt) {
+        self.suspends |= s.is_await;
+        s.visit_children_with(self);
+    }
+}
+
+fn suspends_around_a_loop_or_try(body: &ast::Stmt) -> bool {
+    let mut found = SuspendingBody::default();
+    body.visit_with(&mut found);
+    found.suspends && found.holds_loop_or_try
 }
 
 /// The loop's binding, when the rewrite admits it: one `const`/`let`
@@ -515,6 +565,9 @@ fn literal_for_of(
     lower_fallback: &mut LowerFallback<'_>,
 ) -> Result<Option<Vec<Stmt>>> {
     if stmt.is_await || std::env::var("PERRY_LITERAL_FOR_OF").as_deref() == Ok("0") {
+        return Ok(None);
+    }
+    if suspends_around_a_loop_or_try(&stmt.body) {
         return Ok(None);
     }
     let Some(_nesting) = Nesting::enter() else {
