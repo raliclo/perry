@@ -79,12 +79,58 @@ fn group(name: &str) -> Option<Option<&'static dyn SupportedKxGroup>> {
         "ffdhe2048" | "ffdhe3072" | "ffdhe4096" | "ffdhe6144" | "ffdhe8192" => None,
         "x25519mlkem768" | "secp256r1mlkem768" | "secp384r1mlkem1024" => None,
         "mlkem512" | "mlkem768" | "mlkem1024" => None,
+        old if OLD_GROUPS.contains(&old) => None,
         _ => return None,
     })
 }
 
+/// Groups of TLS 1.2 and Brainpool, which rustls lacks.
+static OLD_GROUPS: [&str; 41] = [
+    "p-192",
+    "prime192v1",
+    "secp192r1",
+    "p-224",
+    "secp224r1",
+    "secp160k1",
+    "secp160r1",
+    "secp160r2",
+    "secp192k1",
+    "secp224k1",
+    "secp256k1",
+    "brainpoolp256r1",
+    "brainpoolp384r1",
+    "brainpoolp512r1",
+    "brainpoolp256r1tls13",
+    "brainpoolp384r1tls13",
+    "brainpoolp512r1tls13",
+    "b-163",
+    "b-233",
+    "b-283",
+    "b-409",
+    "b-571",
+    "k-163",
+    "k-233",
+    "k-283",
+    "k-409",
+    "k-571",
+    "sect163k1",
+    "sect163r1",
+    "sect163r2",
+    "sect193r1",
+    "sect193r2",
+    "sect233k1",
+    "sect233r1",
+    "sect239k1",
+    "sect283k1",
+    "sect283r1",
+    "sect409k1",
+    "sect409r1",
+    "sect571k1",
+    "sect571r1",
+];
+
 /// The signature algorithms of OpenSSL, by both their names.
-static SCHEMES: [(&str, &str, SignatureScheme); 17] = [
+static SCHEMES: [(&str, &str, SignatureScheme); 29] = [
     (
         "ecdsa_secp256r1_sha256",
         "ECDSA+SHA256",
@@ -150,6 +196,34 @@ static SCHEMES: [(&str, &str, SignatureScheme); 17] = [
         "ECDSA+SHA1",
         SignatureScheme::ECDSA_SHA1_Legacy,
     ),
+    (
+        "ecdsa_sha224",
+        "ECDSA+SHA224",
+        SignatureScheme::Unknown(0x0303),
+    ),
+    ("dsa_sha1", "DSA+SHA1", SignatureScheme::Unknown(0x0202)),
+    ("dsa_sha224", "DSA+SHA224", SignatureScheme::Unknown(0x0302)),
+    ("dsa_sha256", "DSA+SHA256", SignatureScheme::Unknown(0x0402)),
+    ("dsa_sha384", "DSA+SHA384", SignatureScheme::Unknown(0x0502)),
+    ("dsa_sha512", "DSA+SHA512", SignatureScheme::Unknown(0x0602)),
+    (
+        "ecdsa_brainpoolP256r1tls13_sha256",
+        "ecdsa_brainpoolP256r1_sha256",
+        SignatureScheme::Unknown(0x081a),
+    ),
+    (
+        "ecdsa_brainpoolP384r1tls13_sha384",
+        "ecdsa_brainpoolP384r1_sha384",
+        SignatureScheme::Unknown(0x081b),
+    ),
+    (
+        "ecdsa_brainpoolP512r1tls13_sha512",
+        "ecdsa_brainpoolP512r1_sha512",
+        SignatureScheme::Unknown(0x081c),
+    ),
+    ("mldsa44", "", SignatureScheme::Unknown(0x0904)),
+    ("mldsa65", "", SignatureScheme::Unknown(0x0905)),
+    ("mldsa87", "", SignatureScheme::Unknown(0x0906)),
 ];
 
 /// The provider of a server with `options`; takes from `versions` those that
@@ -222,10 +296,11 @@ fn tls12_suites(list: &str) -> Vec<SupportedCipherSuite> {
     }
     let mut states = [State::Off; 6];
     for item in list.split([':', ',', ';', ' ']) {
+        // `@STRENGTH` sorts, and every suite meets every `@SECLEVEL` but 5.
+        let item = item.split('@').next().unwrap_or_default();
         let (to, item) = match item.as_bytes().first() {
-            // `@STRENGTH` sorts, and every suite meets every `@SECLEVEL` but 5.
             // `+` only moves to the end.
-            None | Some(b'@' | b'+') => continue,
+            None | Some(b'+') => continue,
             Some(b'!') => (State::Dead, &item[1..]),
             Some(b'-') => (State::Off, &item[1..]),
             _ => (State::On, item),
@@ -246,9 +321,17 @@ fn tls12_suites(list: &str) -> Vec<SupportedCipherSuite> {
 fn groups(list: &str) -> Result<Vec<&'static dyn SupportedKxGroup>, OptionError> {
     let mut groups: Vec<&'static dyn SupportedKxGroup> = Vec::new();
     for item in list.split([':', '/']).filter(|item| !item.is_empty()) {
-        // `*` marks a key share to expect, `?` a name to skip if unknown.
-        let name = item.trim_start_matches(['*', '?']);
+        if item.eq_ignore_ascii_case("DEFAULT") {
+            groups.extend([kx_group::X25519, kx_group::SECP256R1, kx_group::SECP384R1]);
+            continue;
+        }
+        // `*` marks a key share to expect, `?` a name to skip if unknown, and
+        // `-` takes a group out again.
+        let name = item.trim_start_matches(['*', '?', '-']);
         match group(name) {
+            Some(Some(group)) if item[..item.len() - name.len()].contains('-') => {
+                groups.retain(|it| it.name() != group.name())
+            }
             Some(group) => groups.extend(group),
             None if item.contains('?') => {}
             None => {
@@ -343,8 +426,17 @@ mod tests {
     #[test]
     fn a_cipher_string_selects_as_in_openssl() {
         assert_eq!(names("HIGH:!aNULL:!MD5").len(), 6);
-        assert_eq!(names("DEFAULT@SECLEVEL=1").len(), 0, "no such keyword");
-        assert_eq!(names("DEFAULT:@SECLEVEL=1").len(), 6);
+        for all in [
+            "DEFAULT@SECLEVEL=0",
+            "DEFAULT:@SECLEVEL=1",
+            "ALL@SECLEVEL=0",
+            "HIGH:!aNULL@SECLEVEL=1",
+            "DEFAULT@STRENGTH@SECLEVEL=0",
+        ] {
+            assert_eq!(names(all).len(), 6, "{all}");
+        }
+        let one = "ECDHE-RSA-AES128-GCM-SHA256";
+        assert_eq!(names(&format!("{one}@SECLEVEL=0")), [one]);
         assert_eq!(names("AES256-SHA:RSA:FOO").len(), 0);
         assert_eq!(names("ECDHE+aRSA+AES256"), ["ECDHE-RSA-AES256-GCM-SHA384"]);
         let chacha = [
@@ -365,7 +457,13 @@ mod tests {
         assert_eq!(with("TLS_AES_256_GCM_SHA384", 0), Ok((1, 1)));
         assert_eq!(with("TLS_AES_256_GCM_SHA384", 1), Ok((1, 0)));
         assert_eq!(with("AES256-SHA", 2), Ok((3, 1)), "TLS 1.2 is off");
-        for bad in ["AES256-SHA", "TLS_FOO", "TLS_AES_128_CCM_SHA256"] {
+        for bad in [
+            "AES256-SHA",
+            "@SECLEVEL=0",
+            "TLS_FOO",
+            "TLS_AES_128_CCM_SHA256",
+            "TLS_AES_256_GCM_SHA384@SECLEVEL=0",
+        ] {
             assert_eq!(with(bad, 0).unwrap_err().0, "ERR_SSL_NO_CIPHER_MATCH");
         }
     }
@@ -377,6 +475,18 @@ mod tests {
         let x25519 = rustls::NamedGroup::X25519;
         assert_eq!(named("P-521:secp384r1").unwrap(), [p384]);
         assert_eq!(named("*x25519/?nope:P-384").unwrap(), [x25519, p384]);
+        let p256 = rustls::NamedGroup::secp256r1;
+        for old in [
+            "brainpoolP256r1",
+            "brainpoolP384r1",
+            "secp256k1",
+            "secp224r1",
+        ] {
+            assert_eq!(named(&format!("{old}:P-256")).unwrap(), [p256], "{old}");
+        }
+        assert_eq!(named("DEFAULT").unwrap(), [x25519, p256, p384]);
+        assert_eq!(named("DEFAULT:-X25519:-?nope").unwrap(), [p256, p384]);
+        assert_eq!(named("P-384:DEFAULT:-P-384").unwrap(), [x25519, p256]);
         assert_eq!(
             named("nope:X25519").unwrap_err().0,
             "ERR_CRYPTO_OPERATION_FAILED"
@@ -405,6 +515,12 @@ mod tests {
                 .as_deref(),
             Some(&two[..])
         );
+        // Known, and not for a server of rustls.
+        for more in ["ECDSA+SHA224", "DSA+SHA256", "mldsa65"] {
+            let schemes = read(&format!("ed25519:{more}")).unwrap().unwrap();
+            assert_eq!(schemes[0], SignatureScheme::ED25519);
+            assert!(matches!(schemes[1], SignatureScheme::Unknown(_)), "{more}");
+        }
         assert!(read("rsa_pss_rsae_sha256:nope").is_err());
     }
 }

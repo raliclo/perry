@@ -65,6 +65,11 @@ const cases: [any, [string, Buffer][]][] = [
   [{ ciphers: "TLS_AES_256_GCM_SHA384" }, [
     ["TLS 1.3 AES256", hello(NEW256)], ["TLS 1.3 AES128", hello(NEW128)], ["TLS 1.2", hello(AES256)],
   ]],
+  [{ ciphers: "DEFAULT@SECLEVEL=0" }, [["TLS 1.2", hello(AES128)], ["TLS 1.3", hello(NEW128)]]],
+  [{ ciphers: tls.DEFAULT_CIPHERS }, [["TLS 1.2", hello(AES128)], ["TLS 1.3", hello(NEW128)]]],
+  [{ sigalgs: "RSA+SHA256:ECDSA+SHA224:mldsa65" }, [
+    ["TLS 1.2 pkcs1", hello(AES128, X25519, PKCS256)], ["TLS 1.2 pss", hello(AES128)],
+  ]],
   [{ sigalgs: "rsa_pss_rsae_sha512" }, [
     ["sha512", hello(NEW128, X25519, PSS512)], ["sha256", hello(NEW128)], ["TLS 1.2 sha256", hello(AES128)],
   ]],
@@ -73,6 +78,8 @@ const cases: [any, [string, Buffer][]][] = [
   ]],
   [{ ecdhCurve: "P-384" }, [["P-384", hello(NEW128, P384)], ["X25519", hello(NEW128)]]],
   [{ ecdhCurve: "secp384r1:X25519" }, [["P-384", hello(NEW128, P384)], ["X25519", hello(NEW128)]]],
+  [{ ecdhCurve: "brainpoolP256r1:P-384" }, [["P-384", hello(NEW128, P384)], ["X25519", hello(NEW128)]]],
+  [{ ecdhCurve: "DEFAULT:-X25519" }, [["P-384", hello(NEW128, P384)], ["X25519", hello(NEW128)]]],
   [{ ecdhCurve: "auto" }, [["P-384", hello(NEW128, P384)], ["X25519", hello(NEW128)]]],
 ];
 
@@ -89,7 +96,7 @@ for (const [name, create] of servers) {
 }
 
 for (const options of [
-  { ciphers: "FOO" }, { ciphers: "TLS_FOO" }, { ecdhCurve: "X25519:nope" }, { sigalgs: "" },
+  { ciphers: "FOO" }, { ciphers: "TLS_FOO" }, { ciphers: "@SECLEVEL=0" }, { ecdhCurve: "X25519:nope" }, { sigalgs: "" },
 ] as any[]) {
   try {
     tls.createServer({ ...material, ...options });
