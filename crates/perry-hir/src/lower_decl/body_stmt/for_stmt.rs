@@ -107,7 +107,7 @@ pub(super) fn lower_for_stmt(
                                 &decl.name,
                                 init_expr,
                                 &crate::lower::for_init_source(decl),
-                                true,
+                                var_decl.kind != ast::VarDeclKind::Const,
                                 false,
                             )?;
                             for stmt in &stmts {
@@ -125,8 +125,12 @@ pub(super) fn lower_for_stmt(
                         // #7547: same type computation as an ordinary
                         // `let`/`const`, not a hardcoded `Any`.
                         let ty = crate::destructuring::for_init_decl_type(ctx, decl);
-                        let id =
-                            ctx.define_local_spanned(name.clone(), ty.clone(), decl.name.span());
+                        let id = ctx.define_head_binding(
+                            var_decl.kind,
+                            &name,
+                            ty.clone(),
+                            decl.name.span(),
+                        );
                         ctx.classic_for_lexical_bindings.insert(id);
                         result.push(Stmt::Let {
                             lexical: false,
@@ -161,7 +165,7 @@ pub(super) fn lower_for_stmt(
                                 &decl.name,
                                 init_expr,
                                 &crate::lower::for_init_source(decl),
-                                true,
+                                var_decl.kind != ast::VarDeclKind::Const,
                                 false,
                             )?;
                             for stmt in &stmts {
@@ -181,8 +185,9 @@ pub(super) fn lower_for_stmt(
                             // unblocks every expression computed from
                             // it — see `for_init_decl_type`.
                             let ty = crate::destructuring::for_init_decl_type(ctx, decl);
-                            let id = ctx.define_local_spanned(
-                                name.clone(),
+                            let id = ctx.define_head_binding(
+                                var_decl.kind,
+                                &name,
                                 ty.clone(),
                                 decl.name.span(),
                             );

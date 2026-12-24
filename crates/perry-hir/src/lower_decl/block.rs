@@ -33,39 +33,6 @@ pub(crate) use var_names::{
     collect_var_binding_names_from_pat, collect_var_binding_names_from_stmt,
 };
 
-pub fn lower_block_stmt(ctx: &mut LoweringContext, block: &ast::BlockStmt) -> Result<Vec<Stmt>> {
-    lower_block_contents(ctx, &block.stmts)
-}
-
-fn lower_block_contents(ctx: &mut LoweringContext, stmts: &[ast::Stmt]) -> Result<Vec<Stmt>> {
-    let interfaces = enter_interface_scope(ctx, stmts)?;
-    let tdz_boxes = rebind_nested_forward_scope_lets(ctx, stmts);
-    // #9466: `class` is block-scoped, so a `class X` here is a DISTINCT class
-    // from any enclosing/prior `class X` and needs its own registration key.
-    // This is the funnel every `{}`-shaped scope shares — bare block, `if` /
-    // `else` branch, loop body, `try` / `catch` / `finally` — the same set
-    // `rebind_nested_forward_scope_lets` documents. Bracketed so the alias dies
-    // with the block.
-    //
-    // Keyed on each class's own offset: a FUNCTION body arrives here after
-    // `lower_fn_body_block_stmt`'s Phase-1.5 scan already aliased this same
-    // block, and the matching key makes this call a no-op rather than a second
-    // alias — which would strand that function's end-of-body capture
-    // re-registration on the now-stale key.
-    let saved_class_renames = enter_class_rename_scope(ctx, stmts);
-    let saved_forward_classes = enter_forward_class_scope(ctx, stmts);
-    let lowered = lower_stmts_using_aware(ctx, stmts);
-    exit_forward_class_scope(ctx, saved_forward_classes);
-    exit_class_rename_scope(ctx, saved_class_renames);
-    exit_interface_scope(ctx, interfaces);
-    lowered.map(|mut body| {
-        if !tdz_boxes.is_empty() {
-            body.insert(0, Stmt::PreallocateTdzBoxes(tdz_boxes));
-        }
-        body
-    })
-}
-
 /// Make the forward-captured `let`/`const` bindings that
 /// [`pre_register_forward_captured_lets`] pre-registered for THIS nested block
 /// scope name-visible for the duration of the block's lowering. Nested-scope
@@ -80,7 +47,7 @@ fn lower_block_contents(ctx: &mut LoweringContext, stmts: &[ast::Stmt]) -> Resul
 /// a loop must allocate NEW cells on every entry, both to restart the TDZ and
 /// to leave callbacks from previous iterations attached to their original cells.
 ///
-/// Called from [`lower_block_stmt`] (every `{}`-shaped scope: block, `try` /
+/// Called from [`lower_block_stmt_scoped`] (every `{}`-shaped scope: block, `try` /
 /// `catch` / `finally`, block-bodied `if` / loop / labeled bodies) and from
 /// the two switch-case lowering arms (`lower/stmt.rs`, `lower_decl/
 /// body_stmt.rs`), whose case statement-lists share the switch's block scope
@@ -1279,8 +1246,18 @@ pub fn lower_block_stmt_scoped(
 ) -> Result<Vec<Stmt>> {
     let interfaces = enter_interface_scope(ctx, &block.stmts)?;
     let mark = ctx.push_block_scope();
-    // #9466: this path does not route through `lower_block_stmt`, so bracket
-    // block-scoped class disambiguation here.
+    // #9466: `class` is block-scoped, so a `class X` here is a DISTINCT class
+    // from any enclosing/prior `class X` and needs its own registration key.
+    // This is the funnel every `{}`-shaped scope shares — bare block, `if` /
+    // `else` branch, loop body, `try` / `catch` / `finally` — the same set
+    // `rebind_nested_forward_scope_lets` documents. Bracketed so the alias dies
+    // with the block.
+    //
+    // Keyed on each class's own offset: a FUNCTION body arrives here after
+    // `lower_fn_body_block_stmt`'s Phase-1.5 scan already aliased this same
+    // block, and the matching key makes this call a no-op rather than a second
+    // alias — which would strand that function's end-of-body capture
+    // re-registration on the now-stale key.
     let saved_class_renames = enter_class_rename_scope(ctx, &block.stmts);
     let saved_forward_classes = enter_forward_class_scope(ctx, &block.stmts);
     let stmts = lower_block_fn_decls(ctx, block);

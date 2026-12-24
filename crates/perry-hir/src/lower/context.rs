@@ -260,7 +260,7 @@ impl LoweringContext {
     /// inherits every enclosing body's aliases, so a name-keyed guard would register a
     /// NESTED body's class under the OUTER body's key.
     /// Keying on the declared identifier's offset gives one alias per
-    /// scope, so a scope scanned twice (a function body: Phase-1.5, then `lower_block_stmt`)
+    /// scope, so a scope scanned twice (a function body: Phase-1.5, then `lower_block_stmt_scoped`)
     /// mints exactly once — while letting each nested scope mint its own.
     pub(crate) fn mint_class_rename(
         &mut self,
@@ -781,18 +781,21 @@ impl LoweringContext {
     /// `let`/`const` a fresh binding of the loop.
     pub(crate) fn define_head_binding(
         &mut self,
-        is_var: bool,
+        kind: swc_ecma_ast::VarDeclKind,
         name: &str,
         ty: Type,
         span: swc_common::Span,
     ) -> LocalId {
-        if is_var {
+        if kind == swc_ecma_ast::VarDeclKind::Var {
             let id = self.var_declarator_target(name, ty);
             self.record_local_source_span(id, span);
-            id
-        } else {
-            self.define_local_spanned(name.to_string(), ty, span)
+            return id;
         }
+        let id = self.define_local_spanned(name.to_string(), ty, span);
+        if kind == swc_ecma_ast::VarDeclKind::Const {
+            self.mark_local_immutable(id);
+        }
+        id
     }
 
     /// Define a user-visible local and retain its source declaration span for

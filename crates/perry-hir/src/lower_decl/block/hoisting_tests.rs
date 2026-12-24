@@ -378,3 +378,74 @@ fn a_nested_function_own_var_does_not_box_a_same_named_binding() {
         );
     }
 }
+
+/// A function declared in a catch block is there when the block starts, as in
+/// any other block, and shadows an outer binding of its name.
+#[test]
+fn a_function_of_a_catch_block_is_there_when_the_block_starts() {
+    for source in [
+        "function f() { try { throw 1; } catch { g(); function g() {} } }",
+        "function f(g) { try { throw 1; } catch (e) { g(); function g() { return e; } } }",
+    ] {
+        let module = lower(source);
+        let f = function_body(&module, "f");
+        let catch = f
+            .body
+            .iter()
+            .find_map(|stmt| match stmt {
+                Stmt::Try { catch, .. } => catch.as_ref(),
+                _ => None,
+            })
+            .unwrap();
+        let declared = catch.body.iter().position(|stmt| {
+            matches!(stmt, Stmt::Let { name, init: Some(Expr::Closure { .. }), .. } if name == "g")
+        });
+        let id = let_ids(&catch.body, "g")[0];
+        let call = format!("callee: LocalGet({id})");
+        let called = catch
+            .body
+            .iter()
+            .position(|stmt| format!("{stmt:?}").contains(&call));
+        assert!(
+            declared.is_some() && declared < called,
+            "{source}: {:#?}",
+            catch.body
+        );
+    }
+}
+
+/// A name declared by `const` in a loop head cannot be assigned, however the
+/// loop reads its source; one declared by `let` can.
+#[test]
+fn a_const_of_a_loop_head_is_immutable() {
+    for (kind, throws) in [("const", true), ("let", false)] {
+        for head in [
+            "{K} [a] of m",
+            "{K} { b: { a = 1 } } of m",
+            "{K} [...a] of m",
+            "{K} [k, a] of new Map([[1, 2]])",
+            "{K} [a] of g()",
+            "{K} a of g()",
+            "{K} [a] in m",
+            "{K} [a] = m; ;",
+            "{K} a = 1; ;",
+            "{K} b = m, { a } = m; ;",
+            "{K} b = m, a = m; ;",
+        ] {
+            let head = head.replace("{K}", kind);
+            let loop_ = format!("for ({head}) {{ a = 6; break; }}");
+            for source in [
+                format!("function* g() {{ yield [1]; }} function f(m) {{ {loop_} }}"),
+                format!("function* g() {{ yield [1]; }} const m = [[1]]; {loop_}"),
+            ] {
+                let module = lower(&source);
+                let text = format!("{:?} {:?}", module.functions, module.init);
+                assert_eq!(
+                    text.contains("js_throw_type_error_const_assignment"),
+                    throws,
+                    "{source}: {text}"
+                );
+            }
+        }
+    }
+}

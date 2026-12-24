@@ -320,15 +320,11 @@ pub(super) fn lower_for_of_stmt(
                     ast::Pat::Ident(ident) => {
                         let name = ident.id.sym.to_string();
                         let id = ctx.define_head_binding(
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &name,
                             item_hir_type.clone(),
                             ident.id.span,
                         );
-                        if var_decl.kind == ast::VarDeclKind::Const {
-                            // `for (const x of …) { x = 1; }` → TypeError.
-                            ctx.mark_local_immutable(id);
-                        }
                         vec![(name, id)]
                     }
                     ast::Pat::Array(arr_pat) => {
@@ -347,7 +343,7 @@ pub(super) fn lower_for_of_stmt(
                                         Type::Any
                                     };
                                     let id = ctx.define_head_binding(
-                                        var_decl.kind == ast::VarDeclKind::Var,
+                                        var_decl.kind,
                                         &name,
                                         ty,
                                         ident.id.span,
@@ -359,7 +355,7 @@ pub(super) fn lower_for_of_stmt(
                             crate::lower::collect_head_pattern_leaves(
                                 ctx,
                                 &decl.name,
-                                var_decl.kind == ast::VarDeclKind::Var,
+                                var_decl.kind,
                                 &mut ids,
                             );
                         }
@@ -370,7 +366,7 @@ pub(super) fn lower_for_of_stmt(
                         crate::lower::collect_head_pattern_leaves(
                             ctx,
                             &decl.name,
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &mut ids,
                         );
                         ids
@@ -378,7 +374,7 @@ pub(super) fn lower_for_of_stmt(
                     _ => {
                         let name = get_binding_name(&decl.name)?;
                         let id = ctx.define_head_binding(
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &name,
                             Type::Any,
                             decl.name.span(),

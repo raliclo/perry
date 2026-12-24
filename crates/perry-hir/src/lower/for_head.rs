@@ -58,16 +58,7 @@ pub(crate) fn predefine_for_head(
             match &decl.name {
                 ast::Pat::Ident(ident) => {
                     let name = ident.id.sym.to_string();
-                    let id = ctx.define_head_binding(
-                        var_decl.kind == ast::VarDeclKind::Var,
-                        &name,
-                        elem_ty,
-                        ident.id.span,
-                    );
-                    if var_decl.kind == ast::VarDeclKind::Const {
-                        // `for (const k in/of …) { k = 1; }` → TypeError.
-                        ctx.mark_local_immutable(id);
-                    }
+                    let id = ctx.define_head_binding(var_decl.kind, &name, elem_ty, ident.id.span);
                     Ok(ForHeadBinding::DeclIdent { name, id })
                 }
                 pat => {
@@ -75,7 +66,7 @@ pub(crate) fn predefine_for_head(
                     crate::lower::collect_head_pattern_leaves(
                         ctx,
                         pat,
-                        var_decl.kind == ast::VarDeclKind::Var,
+                        var_decl.kind,
                         &mut var_ids,
                     );
                     Ok(ForHeadBinding::DeclPattern {

@@ -195,14 +195,12 @@ pub(super) fn lower_iterator_protocol_for_of(
             });
         }
 
-        let binding_pat: Option<&ast::Pat> =
-            if let ast::ForHead::VarDecl(var_decl) = &for_of_stmt.left {
-                var_decl.decls.first().map(|d| &d.name)
-            } else {
-                None
-            };
-        let head_is_var = matches!(&for_of_stmt.left,
-            ast::ForHead::VarDecl(var_decl) if var_decl.kind == ast::VarDeclKind::Var);
+        let head = match &for_of_stmt.left {
+            ast::ForHead::VarDecl(var_decl) => {
+                var_decl.decls.first().map(|d| (var_decl.kind, &d.name))
+            }
+            _ => None,
+        };
         let value_expr = if needs_await {
             Expr::PropertyGet {
                 byte_end: 0,
@@ -234,10 +232,10 @@ pub(super) fn lower_iterator_protocol_for_of(
         };
 
         let mut body_stmts: Vec<Stmt> = Vec::new();
-        match binding_pat {
-            Some(ast::Pat::Ident(ident)) => {
+        match head {
+            Some((kind, ast::Pat::Ident(ident))) => {
                 let name = ident.id.sym.to_string();
-                let id = ctx.define_head_binding(head_is_var, &name, Type::Any, ident.id.span);
+                let id = ctx.define_head_binding(kind, &name, Type::Any, ident.id.span);
                 body_stmts.push(Stmt::Let {
                     lexical: false,
                     byte_offset: stmt.span().lo.0,
@@ -248,9 +246,9 @@ pub(super) fn lower_iterator_protocol_for_of(
                     init: Some(value_expr),
                 });
             }
-            Some(pat) => {
+            Some((kind, pat)) => {
                 let mut var_ids = Vec::new();
-                crate::lower::collect_head_pattern_leaves(ctx, pat, head_is_var, &mut var_ids);
+                crate::lower::collect_head_pattern_leaves(ctx, pat, kind, &mut var_ids);
                 let mut var_idx = 0usize;
                 emit_for_of_pattern_binding(
                     ctx,

@@ -234,30 +234,31 @@ pub(crate) fn collect_for_of_pattern_leaves(
     pat: &ast::Pat,
     out: &mut Vec<(String, LocalId)>,
 ) {
-    collect_head_pattern_leaves(ctx, pat, false, out);
+    collect_head_pattern_leaves(ctx, pat, ast::VarDeclKind::Let, out);
 }
 
-/// [`collect_for_of_pattern_leaves`] for a declaration pattern of kind
-/// `is_var`: a `var` pattern's leaves are the function's `var` bindings
-/// ([`LoweringContext::define_head_binding`]), not fresh ones.
+/// [`collect_for_of_pattern_leaves`] for a declaration pattern of kind `kind`:
+/// a `var` pattern's leaves are the function's `var` bindings, not fresh ones,
+/// and a `const` pattern's cannot be assigned
+/// ([`LoweringContext::define_head_binding`]).
 pub(crate) fn collect_head_pattern_leaves(
     ctx: &mut LoweringContext,
     pat: &ast::Pat,
-    is_var: bool,
+    kind: ast::VarDeclKind,
     out: &mut Vec<(String, LocalId)>,
 ) {
     match pat {
         ast::Pat::Ident(ident) => {
             let name = ident.id.sym.to_string();
-            let id = ctx.define_head_binding(is_var, &name, Type::Any, ident.id.span);
+            let id = ctx.define_head_binding(kind, &name, Type::Any, ident.id.span);
             out.push((name, id));
         }
         ast::Pat::Array(arr_pat) => {
             for ep in arr_pat.elems.iter().flatten() {
                 if let ast::Pat::Rest(rest) = ep {
-                    collect_head_pattern_leaves(ctx, &rest.arg, is_var, out);
+                    collect_head_pattern_leaves(ctx, &rest.arg, kind, out);
                 } else {
-                    collect_head_pattern_leaves(ctx, ep, is_var, out);
+                    collect_head_pattern_leaves(ctx, ep, kind, out);
                 }
             }
         }
@@ -266,23 +267,23 @@ pub(crate) fn collect_head_pattern_leaves(
                 match prop {
                     ast::ObjectPatProp::Assign(assign) => {
                         let name = assign.key.sym.to_string();
-                        let id = ctx.define_head_binding(is_var, &name, Type::Any, assign.key.span);
+                        let id = ctx.define_head_binding(kind, &name, Type::Any, assign.key.span);
                         out.push((name, id));
                     }
                     ast::ObjectPatProp::KeyValue(kv) => {
-                        collect_head_pattern_leaves(ctx, &kv.value, is_var, out);
+                        collect_head_pattern_leaves(ctx, &kv.value, kind, out);
                     }
                     ast::ObjectPatProp::Rest(rest) => {
-                        collect_head_pattern_leaves(ctx, &rest.arg, is_var, out);
+                        collect_head_pattern_leaves(ctx, &rest.arg, kind, out);
                     }
                 }
             }
         }
         ast::Pat::Assign(assign_pat) => {
-            collect_head_pattern_leaves(ctx, &assign_pat.left, is_var, out);
+            collect_head_pattern_leaves(ctx, &assign_pat.left, kind, out);
         }
         ast::Pat::Rest(rest) => {
-            collect_head_pattern_leaves(ctx, &rest.arg, is_var, out);
+            collect_head_pattern_leaves(ctx, &rest.arg, kind, out);
         }
         _ => {}
     }
@@ -1680,7 +1681,7 @@ fn lower_stmt_inner(
                                         &decl.name,
                                         init_expr,
                                         &for_init_source(decl),
-                                        true,
+                                        var_decl.kind != ast::VarDeclKind::Const,
                                         false,
                                     )?;
                                     for stmt in &stmts {
@@ -1696,8 +1697,9 @@ fn lower_stmt_inner(
                                 let ty = for_init_binding_type(ctx, decl, &name);
                                 let init_expr =
                                     decl.init.as_ref().map(|e| lower_expr(ctx, e)).transpose()?;
-                                let id = ctx.define_local_spanned(
-                                    name.clone(),
+                                let id = ctx.define_head_binding(
+                                    var_decl.kind,
+                                    &name,
                                     ty.clone(),
                                     decl.name.span(),
                                 );
@@ -1739,7 +1741,7 @@ fn lower_stmt_inner(
                                         &decl.name,
                                         init_expr,
                                         &for_init_source(decl),
-                                        true,
+                                        var_decl.kind != ast::VarDeclKind::Const,
                                         false,
                                     )?;
                                     for stmt in &stmts {
@@ -1758,8 +1760,9 @@ fn lower_stmt_inner(
                                         .as_ref()
                                         .map(|e| lower_expr(ctx, e))
                                         .transpose()?;
-                                    let id = ctx.define_local_spanned(
-                                        name.clone(),
+                                    let id = ctx.define_head_binding(
+                                        var_decl.kind,
+                                        &name,
                                         ty.clone(),
                                         decl.name.span(),
                                     );
@@ -1862,7 +1865,7 @@ fn lower_stmt_inner(
                         pushed_catch_scope = true;
                     }
                 }
-                let mut catch_body = lower_block_stmt(ctx, &catch_clause.body)?;
+                let mut catch_body = lower_block_stmt_scoped(ctx, &catch_clause.body)?;
                 if pushed_catch_scope {
                     ctx.catch_param_scopes.pop();
                 }

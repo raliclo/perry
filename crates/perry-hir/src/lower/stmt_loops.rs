@@ -918,14 +918,12 @@ pub(super) fn lower_stmt_for_of_inner(
         // For Array/Object destructuring (`for (const [a, b] of gen())`), pre-register
         // all leaf variables via collect_for_of_pattern_leaves (so the body can reference
         // them), then emit the destructuring assignments via emit_for_of_pattern_binding.
-        let binding_pat: Option<&ast::Pat> =
-            if let ast::ForHead::VarDecl(var_decl) = &for_of_stmt.left {
-                var_decl.decls.first().map(|d| &d.name)
-            } else {
-                None
-            };
-        let head_is_var = matches!(&for_of_stmt.left,
-            ast::ForHead::VarDecl(var_decl) if var_decl.kind == ast::VarDeclKind::Var);
+        let head = match &for_of_stmt.left {
+            ast::ForHead::VarDecl(var_decl) => {
+                var_decl.decls.first().map(|d| (var_decl.kind, &d.name))
+            }
+            _ => None,
+        };
         let value_expr = if needs_await {
             Expr::PropertyGet {
                 byte_end: 0,
@@ -958,10 +956,10 @@ pub(super) fn lower_stmt_for_of_inner(
 
         // Lower loop body
         let mut body_stmts = Vec::new();
-        match binding_pat {
-            Some(ast::Pat::Ident(ident)) => {
+        match head {
+            Some((kind, ast::Pat::Ident(ident))) => {
                 let name = ident.id.sym.to_string();
-                let id = ctx.define_head_binding(head_is_var, &name, Type::Any, ident.id.span);
+                let id = ctx.define_head_binding(kind, &name, Type::Any, ident.id.span);
                 body_stmts.push(Stmt::Let {
                     lexical: false,
                     byte_offset: for_of_stmt.span.lo.0,
@@ -972,11 +970,11 @@ pub(super) fn lower_stmt_for_of_inner(
                     init: Some(value_expr),
                 });
             }
-            Some(pat) => {
+            Some((kind, pat)) => {
                 // Pre-register leaf vars before lowering the body so the body can
                 // reference them, then emit destructuring assignments.
                 let mut var_ids = Vec::new();
-                crate::lower::collect_head_pattern_leaves(ctx, pat, head_is_var, &mut var_ids);
+                crate::lower::collect_head_pattern_leaves(ctx, pat, kind, &mut var_ids);
                 let mut var_idx = 0usize;
                 emit_for_of_pattern_binding(
                     ctx,
@@ -1583,15 +1581,11 @@ pub(super) fn lower_stmt_for_of_inner(
                     ast::Pat::Ident(ident) => {
                         let name = ident.id.sym.to_string();
                         let id = ctx.define_head_binding(
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &name,
                             elem_type.clone(),
                             ident.id.span,
                         );
-                        if var_decl.kind == ast::VarDeclKind::Const {
-                            // `for (const x of …) { x = 1; }` → TypeError.
-                            ctx.mark_local_immutable(id);
-                        }
                         vec![(name, id)]
                     }
                     ast::Pat::Array(arr_pat) => {
@@ -1611,7 +1605,7 @@ pub(super) fn lower_stmt_for_of_inner(
                                         Type::Any
                                     };
                                     let id = ctx.define_head_binding(
-                                        var_decl.kind == ast::VarDeclKind::Var,
+                                        var_decl.kind,
                                         &name,
                                         var_type,
                                         ident.id.span,
@@ -1623,7 +1617,7 @@ pub(super) fn lower_stmt_for_of_inner(
                             crate::lower::collect_head_pattern_leaves(
                                 ctx,
                                 &decl.name,
-                                var_decl.kind == ast::VarDeclKind::Var,
+                                var_decl.kind,
                                 &mut ids,
                             );
                         }
@@ -1634,7 +1628,7 @@ pub(super) fn lower_stmt_for_of_inner(
                         crate::lower::collect_head_pattern_leaves(
                             ctx,
                             &decl.name,
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &mut ids,
                         );
                         ids
@@ -1642,7 +1636,7 @@ pub(super) fn lower_stmt_for_of_inner(
                     _ => {
                         let name = get_binding_name(&decl.name)?;
                         let id = ctx.define_head_binding(
-                            var_decl.kind == ast::VarDeclKind::Var,
+                            var_decl.kind,
                             &name,
                             Type::Any,
                             decl.name.span(),

@@ -1,0 +1,1 @@
+A function declared in a catch block is there when the block starts, as in any other block, and stays inside the block in strict mode. A name that a `const` declares in a loop head can no longer be assigned when it stands in a pattern (`for (const [a] of list)`) or in a classic `for (const a = 1; ; )` (#18092).
