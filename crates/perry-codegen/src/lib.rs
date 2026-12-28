@@ -463,3 +463,8 @@ pub mod realm_manifest {
 
 /// Compiler-only cell selection and layout facts for the program realm.
 pub mod realm_plan;
+
+/// Experiment switches of the compile (never shipped): letters in `PERRY_DOE`.
+pub(crate) fn doe(letter: char) -> bool {
+    std::env::var("PERRY_DOE").is_ok_and(|v| v.contains(letter))
+}

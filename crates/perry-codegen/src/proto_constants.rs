@@ -815,6 +815,9 @@ fn emit_holder_contract(ctx: &mut crate::expr::FnCtx<'_>, recv: &str, held: &str
 /// The most classes one class-holder read dispatches over: a constructor
 /// of a class with more descendants reads through the ordinary read.
 const MAX_HOLDER_CLASSES: usize = 64;
+/// The most classes declared in other modules a constructor's run check
+/// compares its receiver with.
+const MAX_OTHER_MODULE_CLASSES: usize = 8;
 
 /// The classes `o` may be an instance of when `o.m` reads through a class
 /// family's layout ([`lower_class_holder_read`]): the leaf class `C` for
@@ -1581,6 +1584,20 @@ fn run_class(
     order_known: bool,
     class_id: u32,
 ) -> Option<RunClass> {
+    run_class_with(ctx, pick, property, pos, order_known, class_id, |keys| {
+        crate::codegen::static_prototype::add_chain(ctx, name, keys)
+    })
+}
+
+fn run_class_with(
+    ctx: &crate::expr::FnCtx<'_>,
+    pick: Pick,
+    property: &str,
+    pos: u32,
+    order_known: bool,
+    class_id: u32,
+    add_chain: impl FnOnce(&[&str]) -> Option<Vec<(u32, StaticWord)>>,
+) -> Option<RunClass> {
     let families = &ctx.program_layouts.families;
     let family = families.get(&pick.cid)?;
     // A family of the run's class or of one descending from it.
@@ -1602,7 +1619,7 @@ fn run_class(
     }
     // The properties the run may add (a private element is never one).
     let keys: Vec<&str> = family.keys.iter().filter_map(|(k, _)| k.name()).collect();
-    let chain = crate::codegen::static_prototype::add_chain(ctx, name, &keys)?;
+    let chain = add_chain(&keys)?;
     let (prev, later) = if order_known {
         (None, Vec::new())
     } else {
@@ -1681,6 +1698,38 @@ pub(crate) fn emit_family_run_proof(
             )
         })
         .collect();
+    let mut classes = classes;
+    if crate::doe('D') && names.first().and_then(|n| ctx.class_ids.get(n)) == Some(&class_id) {
+        let known: Vec<u32> = names
+            .iter()
+            .filter_map(|n| ctx.class_ids.get(n).copied())
+            .collect();
+        let mut other: Vec<u32> = ctx
+            .program_layouts
+            .descending_from(class_id)
+            .iter()
+            .map(|f| f.class_id)
+            .filter(|cid| !known.contains(cid))
+            .collect();
+        other.sort_unstable();
+        if other.len() <= MAX_OTHER_MODULE_CLASSES {
+            for (i, cid) in other.into_iter().enumerate() {
+                let pick = Pick {
+                    position: names.len() + i,
+                    cid,
+                };
+                classes.extend(run_class_with(
+                    ctx,
+                    pick,
+                    property,
+                    pos,
+                    order_known,
+                    class_id,
+                    |keys| crate::codegen::static_prototype::program_add_chain(cid, keys),
+                ));
+            }
+        }
+    }
     if classes.is_empty() {
         return None;
     }

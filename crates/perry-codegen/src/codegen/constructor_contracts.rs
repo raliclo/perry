@@ -19,11 +19,23 @@ enum Contract {
 #[derive(Default)]
 pub struct ConstructorContracts {
     contracts: BTreeMap<Symbol, Contract>,
+    new_target: BTreeMap<Symbol, NewTarget>,
+}
+
+/// Who answers whether constructing a class can read `new.target`.
+enum NewTarget {
+    Reads,
+    /// Neither its constructor nor a class above it.
+    Free,
+    /// Its constructor does not: the class above it decides.
+    Parent(Symbol),
 }
 
 /// The only graph-wide constructor data needed during parallel codegen.
 pub struct ResolvedConstructorContracts {
     abis: BTreeMap<Symbol, CtorAbi>,
+    /// Classes whose construction reads no `new.target`.
+    new_target_free: BTreeSet<Symbol>,
 }
 
 impl ConstructorContracts {
@@ -51,6 +63,26 @@ impl ConstructorContracts {
             imports.entry(imported.effective_name()).or_insert(imported);
         }
         for class in &module.classes {
+            let reads = class.native_extends.is_some()
+                || class.extends_expr.is_some()
+                || class
+                    .constructor
+                    .as_ref()
+                    .is_some_and(|c| crate::lower_call::ctor_body_uses_new_target(&c.body));
+            let above = match class.extends_name.as_deref() {
+                _ if reads => NewTarget::Reads,
+                None if class.extends.is_none() && class.extends_expr.is_none() => NewTarget::Free,
+                None => NewTarget::Reads,
+                Some(name) => match (locals.get(name), imports.get(name)) {
+                    (Some(local), _) => NewTarget::Parent((prefix.to_owned(), local.name.clone())),
+                    (None, Some(imported)) => {
+                        NewTarget::Parent((imported.source_prefix.clone(), imported.name.clone()))
+                    }
+                    (None, None) => NewTarget::Reads,
+                },
+            };
+            self.new_target
+                .insert((prefix.to_owned(), class.name.clone()), above);
             let contract = if let Some(abi) = context_free_ctor_abi(class) {
                 Contract::Params(abi)
             } else {
@@ -94,8 +126,30 @@ impl ConstructorContracts {
         for symbol in self.contracts.keys() {
             resolve(symbol, &self.contracts, &mut resolved, &mut BTreeSet::new());
         }
-        ResolvedConstructorContracts { abis: resolved }
+        let new_target_free = self
+            .new_target
+            .keys()
+            .filter(|symbol| new_target_free(symbol, &self.new_target))
+            .cloned()
+            .collect();
+        ResolvedConstructorContracts {
+            abis: resolved,
+            new_target_free,
+        }
     }
+}
+
+fn new_target_free(symbol: &Symbol, edges: &BTreeMap<Symbol, NewTarget>) -> bool {
+    let mut at = symbol;
+    // A cycle has no end: it answers like an unknown class.
+    for _ in 0..64 {
+        match edges.get(at) {
+            Some(NewTarget::Free) => return true,
+            Some(NewTarget::Parent(parent)) => at = parent,
+            Some(NewTarget::Reads) | None => return false,
+        }
+    }
+    false
 }
 
 fn resolve(
@@ -141,6 +195,10 @@ impl ResolvedConstructorContracts {
             })
             .collect();
         for imported in &mut opts.imported_classes {
+            imported.constructor_reads_new_target = !crate::doe('N')
+                || !self
+                    .new_target_free
+                    .contains(&(imported.source_prefix.clone(), imported.name.clone()));
             if let Some(abi) = self
                 .abis
                 .get(&(imported.source_prefix.clone(), imported.name.clone()))

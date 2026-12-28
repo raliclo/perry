@@ -219,7 +219,8 @@ pub(super) fn for_in_keys_of_value(
         // the layout fact alone).
         use crate::object::shapes::shapes_store::{EF_KEYS, EF_SLOTS};
         if !mask_out.is_null()
-            && receiver_record.enum_facts() & (EF_KEYS | EF_SLOTS) == EF_KEYS | EF_SLOTS
+            && receiver_record.enum_facts() & EF_KEYS != 0
+            && (receiver_record.enum_facts() & EF_SLOTS != 0 || crate::doe::on(b'F'))
             && let Some(keys) = unsafe { keys_in_place_masked(receiver, receiver_record, mask_out) }
         {
             return Some(keys);
@@ -431,7 +432,7 @@ unsafe fn keys_in_place_masked(
 ) -> Option<(*mut ArrayHeader, u64, u32)> {
     use crate::object::shapes::shapes_store::{EF_ALL_ENUM, EF_KEYS, EF_SLOTS};
     let facts = record.enum_facts();
-    if facts & (EF_KEYS | EF_SLOTS) != EF_KEYS | EF_SLOTS || !table_of_object(obj).is_null() {
+    if facts & EF_KEYS == 0 || !table_of_object(obj).is_null() {
         return None;
     }
     let word = (*obj).parent_class_id;
@@ -516,15 +517,16 @@ impl PositionalKeep {
         if !crate::value::is_string_bits(key) {
             return false;
         }
-        let entry = if (p as usize) < self.word_count {
-            *self.words.add(p as usize) as u8
+        let (entry, slot) = if (p as usize) < self.word_count {
+            let word = *self.words.add(p as usize);
+            (word as u8, ka::slot_of_word(word, p))
         } else {
-            0
+            (0, p)
         };
         entry & ka::ENTRY_NON_ENUMERABLE == 0
             && !(self.holes
                 && entry & ka::ENTRY_OPTIONAL != 0
-                && crate::object::key_view::slot_holds_hole_within(self.obj, p, self.cap))
+                && crate::object::key_view::slot_holds_hole_within(self.obj, slot, self.cap))
     }
 }
 

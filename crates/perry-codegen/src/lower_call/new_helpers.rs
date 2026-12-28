@@ -1110,7 +1110,14 @@ pub(crate) fn emit_ctor_return_override(
         let blk = ctx.block();
         let bits = blk.bitcast_double_to_i64(ctor_ret);
         let is_undef = blk.icmp_eq(crate::types::I64, &bits, crate::nanbox::TAG_UNDEFINED_I64);
-        blk.cond_br(&is_undef, &merge_label, &override_label);
+        let keeps = if crate::doe('R') {
+            let this_bits = blk.bitcast_double_to_i64(obj_box);
+            let same = blk.icmp_eq(crate::types::I64, &bits, &this_bits);
+            blk.or(crate::types::I1, &is_undef, &same)
+        } else {
+            is_undef
+        };
+        blk.cond_br(&keeps, &merge_label, &override_label);
     }
     ctx.current_block = override_idx;
     let is_derived_lit = if is_derived { "1" } else { "0" };

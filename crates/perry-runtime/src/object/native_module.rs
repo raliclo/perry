@@ -2114,3 +2114,67 @@ pub fn install_bs3_exports(database: f64, error: f64) {
         });
     }
 }
+
+thread_local! {
+    /// The layout of the Web Crypto namespace at the last complete read of
+    /// each singleton method (`randomUUID`, `getRandomValues`), 0 = none.
+    static WEB_CRYPTO_READS: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+unsafe fn web_crypto_member_index(
+    obj: *const ObjectHeader,
+    key: *const crate::StringHeader,
+) -> Option<(usize, &'static str)> {
+    let bytes = std::slice::from_raw_parts(
+        (key as *const u8).add(std::mem::size_of::<crate::StringHeader>()),
+        (*key).byte_len as usize,
+    );
+    let found = match bytes {
+        b"randomUUID" => (0, "randomUUID"),
+        b"getRandomValues" => (1, "getRandomValues"),
+        _ => return None,
+    };
+    let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    (crate::string::js_string_key_bytes(js_object_get_field(obj as *mut _, 0), &mut scratch)
+        == Some(b"crypto.webcrypto"))
+    .then_some(found)
+}
+
+/// A method of the Web Crypto namespace whose complete read, at this layout of
+/// the namespace, gave the method's one closure. An own property or accessor
+/// changes the layout; an assignment or a deletion is an override.
+pub(crate) unsafe fn web_crypto_member(
+    obj: *const ObjectHeader,
+    key: *const crate::StringHeader,
+) -> Option<f64> {
+    let stamps = WEB_CRYPTO_READS.with(|c| c.get());
+    if stamps == [0; 2] {
+        return None;
+    }
+    let (index, name) = web_crypto_member_index(obj, key)?;
+    if stamps[index] != crate::object::shapes::object_shape_stamp(obj).0
+        || stamps[index] == 0
+        || !NATIVE_NAMESPACE_PROP_OVERRIDES.with(|m| m.borrow().is_empty())
+    {
+        return None;
+    }
+    super::global_this::webcrypto_method_value(name)
+}
+
+pub(crate) unsafe fn note_web_crypto_member(
+    obj: *const ObjectHeader,
+    key: *const crate::StringHeader,
+    value: u64,
+) {
+    let Some((index, name)) = web_crypto_member_index(obj, key) else {
+        return;
+    };
+    if super::global_this::webcrypto_method_value(name).map(f64::to_bits) == Some(value) {
+        let stamp = crate::object::shapes::object_shape_stamp(obj).0;
+        WEB_CRYPTO_READS.with(|c| {
+            let mut stamps = c.get();
+            stamps[index] = stamp;
+            c.set(stamps);
+        });
+    }
+}

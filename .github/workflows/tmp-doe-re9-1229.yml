@@ -1,0 +1,97 @@
+name: tmp-doe-re9-1229
+# Temporary, fork only. #17663, #14976, #17617: five switched changes, half fraction, every runner a block.
+on:
+  push:
+    branches: ['doe/re9-1229', 'tmp/re9-1229']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_INCREMENTAL: "0"
+jobs:
+  build:
+    name: build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - &checkout
+        name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth_header" fetch -q --no-tags --force --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --force --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust toolchain
+        shell: bash
+        run: rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build (prod profile)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --profile prod -p perry -p perry-runtime-static -p perry-stdlib-static -p perry-gc-effects
+          scripts/gc_call_effects/sidecars.sh target/prod
+          mkdir kit; cp target/prod/perry target/prod/*.a kit/; cp target/prod/*.gc-effects kit/ 2>/dev/null || true
+          ls -la kit; tar -czf kit.tgz kit
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: kit-${{ matrix.os }}
+          path: kit.tgz
+          retention-days: '7'
+  bench:
+    name: bench ${{ matrix.os }} ${{ matrix.rep }}
+    needs: build
+    if: github.ref_name == 'doe/re9-1229'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, rep: 1 }
+          - { os: ubuntu-latest, rep: 2 }
+          - { os: ubuntu-latest, rep: 3 }
+          - { os: macos-15, rep: 4 }
+          - { os: macos-15, rep: 5 }
+    steps:
+      - *checkout
+      - name: HW_INFO
+        shell: bash
+        run: |
+          mkdir -p out && bash benchmarks/doe-re9/hw-info.sh out/hw-info.json && cat out/hw-info.json
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Counters (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1
+          sudo apt-get update -qq; sudo apt-get install -y -qq time valgrind "linux-tools-$(uname -r)" linux-tools-common
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-${{ matrix.os }}
+          path: dl
+      - name: Experiment
+        shell: bash
+        run: |
+          set -euo pipefail
+          tar -xzf dl/kit.tgz; chmod +x kit/perry
+          export PERRY="$PWD/kit/perry" PERRY_RUNTIME_DIR="$PWD/kit"
+          python3 benchmarks/doe-re9/run.py out "${{ matrix.rep }}" 12 2>&1 | tee out/run.log
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: result-${{ matrix.rep }}
+          path: out/
+          retention-days: '14'
