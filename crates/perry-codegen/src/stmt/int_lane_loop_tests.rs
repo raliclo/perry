@@ -18,6 +18,7 @@ const B: u32 = 2;
 const C: u32 = 3;
 const D: u32 = 4;
 const E: u32 = 5;
+const F: u32 = 6;
 
 fn param(id: u32, name: &str, ty: Type) -> Param {
     Param {
@@ -59,6 +60,17 @@ fn set(id: u32, op: BinaryOp, left: Expr, right: Expr) -> Stmt {
 
 /// `before` is run in front of the loop, whose bound is `bound`.
 fn module_ir(receiver: Type, before: Vec<Stmt>, bound: Expr, charcodes: bool) -> String {
+    nested_ir(receiver, before, bound, charcodes, 0)
+}
+
+/// [`module_ir`] with the loop inside `depth` loops that run `b` times.
+fn nested_ir(
+    receiver: Type,
+    before: Vec<Stmt>,
+    bound: Expr,
+    charcodes: bool,
+    depth: u32,
+) -> String {
     let code = Expr::Call {
         byte_end: 0,
         callee: Box::new(Expr::PropertyGet {
@@ -79,7 +91,14 @@ fn module_ir(receiver: Type, before: Vec<Stmt>, bound: Expr, charcodes: bool) ->
     module.init.push(Stmt::Expr(Expr::Call {
         byte_end: 0,
         callee: Box::new(Expr::FuncRef(1)),
-        args: vec![Expr::String("abc".to_string()), Expr::Integer(3)],
+        args: vec![
+            Expr::String("abc".to_string()),
+            // A fraction keeps the bound of the outer loops a double.
+            match depth {
+                0 => Expr::Integer(3),
+                _ => Expr::Number(2.5),
+            },
+        ],
         type_args: Vec::new(),
         byte_offset: 0,
         callee_text: None,
@@ -111,6 +130,24 @@ fn module_ir(receiver: Type, before: Vec<Stmt>, bound: Expr, charcodes: bool) ->
                     set(E, BinaryOp::BitAnd, Expr::Integer(65535), Expr::LocalGet(D)),
                 ],
             });
+            for id in F..F + depth {
+                let inner = body.pop().expect("a loop");
+                body.push(Stmt::For {
+                    init: Some(Box::new(number(id, "r", 0))),
+                    condition: Some(Expr::Compare {
+                        byte_offset: 0,
+                        op: CompareOp::Lt,
+                        left: Box::new(Expr::LocalGet(id)),
+                        right: Box::new(Expr::LocalGet(B)),
+                    }),
+                    update: Some(Expr::Update {
+                        id,
+                        op: UpdateOp::Increment,
+                        prefix: false,
+                    }),
+                    body: vec![inner],
+                });
+            }
             body.push(Stmt::Return(Some(Expr::LocalGet(E)), 0));
             body
         },
@@ -207,4 +244,23 @@ fn the_entry_test_does_not_mark_the_string_held() {
 fn a_length_alone_does_not_make_a_string_loop() {
     let ir = module_ir(Type::Any, Vec::new(), length_of_a(), false);
     assert!(!ir.contains("for.int_lane"), "{ir}");
+}
+
+/// The outer loops are lowered twice each; the copy that rarely runs holds no
+/// clone of the loop inside.
+#[test]
+fn a_nested_loop_gets_one_clone() {
+    let ir = nested_ir(Type::Any, Vec::new(), length_of_a(), true, 2);
+    let labels = |function: &str, name: &str| {
+        let lines = function.lines().filter(|line| line.starts_with(name));
+        lines.count()
+    };
+    let mut seen = 0;
+    for function in ir.split("\ndefine ") {
+        if labels(function, "for.iv.slow.preheader") > 0 {
+            seen += 1;
+            assert_eq!(labels(function, "for.int_lane.preheader"), 1, "{function}");
+        }
+    }
+    assert!(seen > 0, "premise: an outer loop in two copies\n{ir}");
 }
