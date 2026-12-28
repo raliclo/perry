@@ -9,7 +9,7 @@ here = os.path.dirname(os.path.abspath(__file__)); kit = os.path.abspath(kit); o
 MAC = sys.platform == 'darwin'
 #        program    N for time, (N1, N2) for counts
 PROG = {'u8issue': (600000, (4000, 24000)), 'u8ascii': (1000000, (4000, 24000)), 'u8owned': (1500000, (4000, 24000)),
-        'u8short': (8000000, (40000, 240000)), 'rxworker': (300000, (3000, 18000)), 'rxmain': (400000, (3000, 18000)), 'mapstore': (300, (20, 60))}
+        'u8short': (16000000, (40000, 240000)), 'rxworker': (1500000, (3000, 18000)), 'rxmain': (1500000, (3000, 18000)), 'mapstore': (300, (20, 60))}
 CT = {'charhold': 'PERRY_DOE_CHARHOLD', 'spechold': 'PERRY_DOE_SPECHOLD'}; RT = ['cursor', 'rxsite']; F = [*CT, *RT]
 subsets = lambda l: [c for n in range(len(l) + 1) for c in itertools.combinations(l, n)]
 TREAT = [c + r for c in subsets(list(CT)) for r in subsets(RT)]
