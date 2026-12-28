@@ -1,10 +1,11 @@
 //! A loop that only computes integers, cloned with every local in an `i64`.
 //!
 //! ```ts
-//! for (; c < b;) {
-//!   e ^= a.charCodeAt(c++), d = 435 * e, h += e << 8, e = 65535 & d;
-//! }
+//! for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) & 0xffffff;
 //! ```
+//!
+//! The loop itself has to bound what it writes: `& 0xffffff` does here. A sum
+//! that only grows (`h += s.charCodeAt(i)`) has no such interval, and no copy.
 //!
 //! No whole-program fact is used. [`ranges::plan`] reads this one loop and
 //! finds, for each local it writes, an interval that one iteration maps into
@@ -23,13 +24,14 @@
 
 mod ranges;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
 use perry_hir::types::Type;
 use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp};
 
-use crate::expr::{FnCtx, SlotRep, lower_expr, with_non_escaping_read};
+use crate::expr::{FnCtx, SlotRep, int64_local, lower_expr, with_non_escaping_read};
 use crate::nanbox::{POINTER_MASK_I64, double_literal};
 use crate::types::{DOUBLE, I1, I8, I32, I64};
 use ranges::{Bound, Node, Plan, Span};
@@ -47,7 +49,9 @@ fn read(ctx: &mut FnCtx<'_>, id: u32) -> Result<String> {
 
 /// Whether the clone can read `id` once before the loop.
 fn readable(ctx: &FnCtx<'_>, id: u32) -> bool {
-    (ctx.locals.contains_key(&id) || crate::expr::local_rep_is_canonical_i32(ctx, id))
+    (ctx.locals.contains_key(&id)
+        || crate::expr::local_rep_is_canonical_i32(ctx, id)
+        || int64_local::range(ctx, id).is_some())
         && !ctx.boxed_vars.contains(&id)
         && !ctx.closure_captures.contains_key(&id)
         && !ctx.repsel_closure_ref_locals.contains(&id)
@@ -62,9 +66,26 @@ fn writable(ctx: &FnCtx<'_>, id: u32, span: Span) -> bool {
         && match ctx.local_slot_reps.get(&id) {
             Some(SlotRep::I32) => span.fits_i32(),
             Some(SlotRep::U32) => span.lo >= 0 && span.hi <= i64::from(u32::MAX),
+            // The facts give the slot every value the program stores.
+            Some(SlotRep::I64) => int64_local::range(ctx, id).is_some(),
             Some(_) => false,
             None => !ctx.i32_counter_slots.contains_key(&id) || span.fits_i32(),
         }
+}
+
+thread_local! {
+    /// The copy of an outer loop that is being lowered rarely runs.
+    static IN_RARE_COPY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Run `lower`, which lowers a copy of a loop that rarely runs, without
+/// integer clones of the loops inside. Every outer loop is lowered twice, so
+/// a loop three deep would get four of them.
+pub(super) fn in_rare_copy<T>(lower: impl FnOnce() -> T) -> T {
+    let before = IN_RARE_COPY.replace(true);
+    let lowered = lower();
+    IN_RARE_COPY.set(before);
+    lowered
 }
 
 fn match_loop(
@@ -73,7 +94,8 @@ fn match_loop(
     update: Option<&Expr>,
     body: &[Stmt],
 ) -> Option<Plan> {
-    if !ctx.pending_labels.is_empty()
+    if IN_RARE_COPY.get()
+        || !ctx.pending_labels.is_empty()
         || ctx.try_depth != 0
         || ctx.is_async_fn
         || ctx.nopoll_stride.is_some()
@@ -232,6 +254,9 @@ fn emit_entry_integer(ctx: &mut FnCtx<'_>, id: u32, span: Span, ok: &mut String)
 
 /// Store the integer `value` in every slot the local has ([`writable`]).
 fn store_back(ctx: &mut FnCtx<'_>, id: u32, value: &str) {
+    if int64_local::store_int(ctx, id, I64, value) {
+        return;
+    }
     if let Some(slot) = ctx.i32_counter_slots.get(&id).cloned() {
         let low = ctx.block().trunc(I64, value, I32);
         ctx.block().store(I32, &low, &slot);

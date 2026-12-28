@@ -67,17 +67,19 @@ pub(super) fn lower(
     ctx.block().br(&merge_label);
 
     ctx.current_block = slow_idx;
-    lower_for_after_init_impl(
-        ctx,
-        init,
-        condition,
-        update,
-        body,
-        "for.iv.slow",
-        None,
-        false,
-        None,
-    )?;
+    crate::stmt::int_lane_loop::in_rare_copy(|| {
+        lower_for_after_init_impl(
+            ctx,
+            init,
+            condition,
+            update,
+            body,
+            "for.iv.slow",
+            None,
+            false,
+            None,
+        )
+    })?;
     ctx.block().br(&merge_label);
     ctx.current_block = merge_idx;
     Ok(true)

@@ -3,6 +3,10 @@
 const show = (name: string, ...values: unknown[]) =>
   console.log(name, ...values.map((v) => (Object.is(v, -0) ? "-0" : typeof v === "string" ? JSON.stringify(v) : String(v))));
 
+// Values whose type the compiler cannot see: with literals alone it picks other
+// storage for the numbers.
+const dyn = (...values: any[]): any[] => JSON.parse(JSON.stringify([values, 1]))[0];
+
 // FNV-1a in four 16-bit parts, as ETag code computes it.
 function fnv(a: any, b: any = a.length) {
   let c = 0, d = 0, e = 8997, f = 0, g = 33826, h = 0, i = 40164, j = 0, k = 52210;
@@ -41,6 +45,8 @@ function mix(s: any, x: any, y: any) {
 }
 for (const x of [0, 5, -0, 0.5, -7, 65535, 65536, 2 ** 40, NaN, Infinity, "12", undefined, null, false]) show("entry " + String(x), ...mix("some ascii text", x, 1));
 show("no turn", ...mix("", -0, "kept"));
+for (const x of dyn(0, 5, -7, 65535, 65536, 2 ** 40, 0.5, "12", null)) show("read entry " + String(x), ...mix(dyn("some ascii text")[0], x, dyn(1)[0]));
+show("literal entry", ...mix("some ascii text", 5, 1));
 
 // Values that leave int32, and values that leave the exact integers.
 function wide(s: string) {
@@ -54,13 +60,13 @@ function wide(s: string) {
   for (let i = 0; i < s.length; i++) p = p * 33 + (s.charCodeAt(i) & 15);
   return [u, m, w, p, n];
 }
-show("wide", ...wide(long));
+show("wide", ...wide(long), ...wide(dyn(long)[0]));
 function zero(s: string) {
   let z = 0, o = 0;
   for (let i = 0; i < s.length; i++) { z = -1 * (s.charCodeAt(i) & 0); o = (o + i) & 7; }
   return [z, o];
 }
-show("negative zero", ...zero("abc"));
+show("negative zero", ...zero("abc"), ...zero(dyn("abc")[0]));
 
 // The string changes in the loop, and the counter is not the tested one.
 function replaced(s: string, other: string) {
@@ -87,6 +93,7 @@ function two(s: string, t: string) {
   return [same, x];
 }
 show("two strings", ...two("abcdefgh", "abcxefgh"), ...two("abcdefgh", "abc"), ...two("abcdefgh", "\u00e9bcdefgh"));
+{ const [s, t, u] = dyn("abcdefgh", "abcxefgh", "abc"); show("two read strings", ...two(s, t), ...two(s, u), ...two(t, s)); }
 
 // Integers without a string.
 function plain(n: any) {
@@ -128,7 +135,7 @@ function growing(rounds: number) {
   }
   return [h, i, s.length];
 }
-show("growing", ...growing(300));
+show("growing", ...growing(300), ...growing(dyn(300)[0]));
 // Only a length, of an array, a string, `arguments` and an object with a getter.
 function lengths(x: any) {
   let h = 1;
@@ -154,4 +161,11 @@ function shifts(s: string) {
   }
   return [a, b, c, d];
 }
-show("shifts", ...shifts(long), ...shifts("abcdefgh"));
+show("shifts", ...shifts(long), ...shifts("abcdefgh"), ...shifts(dyn(long)[0]));
+
+// Three deep, with a bound that no int32 counter reaches.
+function nested(s: any, n: any, h: any) {
+  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let c = 0; c < s.length; c++) h = (h * 31 + s.charCodeAt(c) + b) & 0xffffff;
+  return h;
+}
+{ const [s, n, h, f] = dyn("abcdefgh", 3, 7, 2.5); show("nested", nested(s, n, h), nested(s, f, h), nested(s, n, f), nested(s + "\u00e9", n, h)); }

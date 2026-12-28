@@ -1,1 +1,1 @@
-A loop that only computes integers from `charCodeAt` and `length` of a string, such as a hash in 16-bit parts, runs on 64-bit integers when its values and strings pass one test in front of it.
+A loop that computes bounded integers from `charCodeAt` and `length` of a string, such as `h = (h * 33 + s.charCodeAt(i)) & 0xffffff`, runs on 64-bit integers when its values and strings pass one test in front of it.
