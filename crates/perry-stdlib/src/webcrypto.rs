@@ -13,6 +13,7 @@ mod encapsulation;
 mod hmac;
 mod jwk;
 mod kdf;
+mod key_der;
 mod key_object;
 mod keys;
 pub(crate) mod pq;
@@ -29,7 +30,7 @@ mod rooting_tests;
 
 // Private imports keep sibling modules able to share `pub(super)` helpers.
 pub(crate) use self::key_object::key_object_jwk;
-use self::{aes::*, hmac::*, jwk::*, key_object::*, pq::*, util::*};
+use self::{aes::*, hmac::*, jwk::*, key_der::*, key_object::*, pq::*, util::*};
 
 // Public re-exports preserve the parent module surface for FFI entry points.
 pub use self::{

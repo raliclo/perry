@@ -31,6 +31,20 @@ pub unsafe extern "C" fn js_webcrypto_import_key(
     })
 }
 
+/// Which key of an EC, Ed25519, Ed448, X25519 or X448 pair `key` is.
+unsafe fn pair_kind(format: &str, key: &perry_runtime::gc::RuntimeHandle<'_>) -> KeyKind {
+    let private = match format {
+        "pkcs8" => true,
+        "jwk" => object_field_string(key.get_nanbox_u64(), b"d").is_some(),
+        _ => false,
+    };
+    if private {
+        KeyKind::Private
+    } else {
+        KeyKind::Public
+    }
+}
+
 unsafe fn import_key(
     format_bits: f64,
     key_bits: f64,
@@ -80,6 +94,7 @@ unsafe fn import_key(
         };
         return reject_with_dom_exception("NotSupportedError", message);
     }
+    let is_pair_format = matches!(format_lower.as_str(), "raw" | "jwk" | "spki" | "pkcs8");
     let (key_algo, hash, kind) =
         if algo_upper == "HMAC" && (format_lower == "raw" || format_lower == "jwk") {
             let hash = match extract_hmac_hash(algo_bits.get_nanbox_u64()) {
@@ -136,62 +151,34 @@ unsafe fn import_key(
             );
         } else if algo_upper == "AES-OCB" && format_lower == "jwk" {
             (KeyAlgo::AesOcb, HashAlgo::Sha256, KeyKind::Secret)
-        } else if algo_upper == "ECDSA" && (format_lower == "raw" || format_lower == "jwk") {
+        } else if algo_upper == "ECDSA" && is_pair_format {
             let curve = match object_field_string(algo_bits.get_nanbox_u64(), b"namedCurve")
                 .and_then(|c| parse_ec_named_curve(&c))
             {
                 Some(curve) => curve,
                 None => return reject_with_dom_exception("OperationError", "The operation failed"),
             };
-            let kind = if format_lower == "jwk"
-                && object_field_string(key_bits.get_nanbox_u64(), b"d").is_some()
-            {
-                KeyKind::Private
-            } else {
-                KeyKind::Public
-            };
+            let kind = pair_kind(&format_lower, &key_bits);
             (ecdsa_key_algo_for_curve(curve), ec_curve_hash(curve), kind)
-        } else if algo_upper == "ECDH" && (format_lower == "raw" || format_lower == "jwk") {
+        } else if algo_upper == "ECDH" && is_pair_format {
             let curve = match object_field_string(algo_bits.get_nanbox_u64(), b"namedCurve")
                 .and_then(|c| parse_ec_named_curve(&c))
             {
                 Some(curve) => curve,
                 None => return reject_with_dom_exception("OperationError", "The operation failed"),
             };
-            let kind = if format_lower == "jwk"
-                && object_field_string(key_bits.get_nanbox_u64(), b"d").is_some()
-            {
-                KeyKind::Private
-            } else {
-                KeyKind::Public
-            };
+            let kind = pair_kind(&format_lower, &key_bits);
             (ecdh_key_algo_for_curve(curve), HashAlgo::Sha256, kind)
-        } else if (algo_upper == "ED25519" || algo_upper == "ED448")
-            && (format_lower == "raw" || format_lower == "jwk")
-        {
-            let kind = if format_lower == "jwk"
-                && object_field_string(key_bits.get_nanbox_u64(), b"d").is_some()
-            {
-                KeyKind::Private
-            } else {
-                KeyKind::Public
-            };
+        } else if (algo_upper == "ED25519" || algo_upper == "ED448") && is_pair_format {
+            let kind = pair_kind(&format_lower, &key_bits);
             let key_algo = if algo_upper == "ED448" {
                 KeyAlgo::Ed448
             } else {
                 KeyAlgo::Ed25519
             };
             (key_algo, HashAlgo::Sha256, kind)
-        } else if (algo_upper == "X25519" || algo_upper == "X448")
-            && (format_lower == "raw" || format_lower == "jwk")
-        {
-            let kind = if format_lower == "jwk"
-                && object_field_string(key_bits.get_nanbox_u64(), b"d").is_some()
-            {
-                KeyKind::Private
-            } else {
-                KeyKind::Public
-            };
+        } else if (algo_upper == "X25519" || algo_upper == "X448") && is_pair_format {
+            let kind = pair_kind(&format_lower, &key_bits);
             let key_algo = if algo_upper == "X448" {
                 KeyAlgo::X448
             } else {
@@ -324,6 +311,12 @@ unsafe fn import_key(
         akp_der_pair_from_seed(key_algo, &bytes_from_jsvalue(key_bits.get_nanbox_u64()))
             .map(|(private_der, _)| private_der)
             .unwrap_or_default()
+    } else if format_lower != "raw" && is_bare_key_algo(key_algo) {
+        let der = zeroize::Zeroizing::new(bytes_from_jsvalue(key_bits.get_nanbox_u64()));
+        match bare_key_from_der(key_algo, kind, &der) {
+            Ok(mut bytes) => std::mem::take(&mut *bytes),
+            Err(message) => return reject_with_dom_exception("DataError", message),
+        }
     } else {
         bytes_from_jsvalue(key_bits.get_nanbox_u64())
     };
@@ -461,9 +454,8 @@ unsafe fn import_key(
 
 /// `crypto.subtle.exportKey("raw" | "spki" | "pkcs8", key)` → Promise<Uint8Array>.
 ///
-/// The exported representation is the key byte buffer Perry uses
-/// internally: raw secret bytes / SEC1 public points, SPKI public DER,
-/// or PKCS#8 private DER.
+/// An RSA, ML-KEM or ML-DSA key is held as the SPKI or PKCS#8 it is exported as.
+/// Every other key is held as bare bytes, and `key_der` encodes those of a pair.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn js_webcrypto_export_key(format_bits: f64, key_bits: f64) -> *mut Promise {
     rejecting(|| export_key(format_bits, key_bits))
@@ -667,6 +659,12 @@ unsafe fn export_key(format_bits: f64, key_bits: f64) -> *mut Promise {
             return resolve_with_bits(JSValue::pointer(obj as *const u8).bits());
         }
         return reject_with_dom_exception("OperationError", "The operation failed");
+    }
+    if format_lower != "raw" && is_bare_key_algo(mat.algo) {
+        return match bare_key_to_der(mat.algo, mat.kind, &key_bytes) {
+            Some(der) => resolve_with_bytes(&der),
+            None => reject_with_dom_exception("OperationError", "The operation failed"),
+        };
     }
     resolve_with_bytes(&key_bytes)
 }

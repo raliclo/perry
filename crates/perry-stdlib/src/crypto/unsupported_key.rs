@@ -12,19 +12,19 @@ pub(super) const UNSUPPORTED_KEY_TYPE: KeyRefusal = (
     "ERR_CRYPTO_UNSUPPORTED_OPERATION",
 );
 
-const INTEGER: u8 = 0x02;
-const OCTET_STRING: u8 = 0x04;
-const OID: u8 = 0x06;
-const SEQUENCE: u8 = 0x30;
+pub(crate) const INTEGER: u8 = 0x02;
+pub(crate) const OCTET_STRING: u8 = 0x04;
+pub(crate) const OID: u8 = 0x06;
+pub(crate) const SEQUENCE: u8 = 0x30;
 
-struct Value<'a> {
-    tag: u8,
+pub(crate) struct Value<'a> {
+    pub(crate) tag: u8,
     content: &'a [u8],
-    encoded: &'a [u8],
+    pub(crate) encoded: &'a [u8],
 }
 
 /// Takes the first DER value off `input`.
-fn next<'a>(input: &mut &'a [u8]) -> Option<Value<'a>> {
+pub(crate) fn next<'a>(input: &mut &'a [u8]) -> Option<Value<'a>> {
     let all: &'a [u8] = *input;
     let (&tag, rest) = all.split_first()?;
     let (&first, rest) = rest.split_first()?;
@@ -50,14 +50,14 @@ fn next<'a>(input: &mut &'a [u8]) -> Option<Value<'a>> {
 }
 
 /// The content of the first value of `input`, taken off, when it has `tag`.
-fn take<'a>(input: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
+pub(crate) fn take<'a>(input: &mut &'a [u8], tag: u8) -> Option<&'a [u8]> {
     next(input)
         .filter(|value| value.tag == tag)
         .map(|value| value.content)
 }
 
 /// The content of the only value of `input`, when it has `tag`.
-fn only<'a>(mut input: &'a [u8], tag: u8) -> Option<&'a [u8]> {
+pub(crate) fn only<'a>(mut input: &'a [u8], tag: u8) -> Option<&'a [u8]> {
     take(&mut input, tag).filter(|_| input.is_empty())
 }
 
@@ -66,7 +66,7 @@ fn starts_with(mut content: &[u8], tags: &[u8]) -> bool {
     tags.iter().all(|&tag| take(&mut content, tag).is_some())
 }
 
-fn encode(tag: u8, parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
+pub(crate) fn encode(tag: u8, parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
     let length: usize = parts.iter().map(|part| part.len()).sum();
     let mut out = Zeroizing::new(Vec::with_capacity(length + 10));
     out.push(tag);
@@ -86,7 +86,7 @@ fn encode(tag: u8, parts: &[&[u8]]) -> Zeroizing<Vec<u8>> {
 
 /// PKCS#8 with the encoded algorithm `oid`, its encoded parameters and the
 /// content of its private key.
-fn pkcs8(oid: &[u8], params: &[u8], key: &[u8]) -> Zeroizing<Vec<u8>> {
+pub(crate) fn pkcs8(oid: &[u8], params: &[u8], key: &[u8]) -> Zeroizing<Vec<u8>> {
     let algorithm = encode(SEQUENCE, &[oid, params]);
     let key = encode(OCTET_STRING, &[key]);
     encode(SEQUENCE, &[&[INTEGER, 1, 0], &algorithm, &key])
@@ -94,14 +94,14 @@ fn pkcs8(oid: &[u8], params: &[u8], key: &[u8]) -> Zeroizing<Vec<u8>> {
 
 /// `ECPrivateKey ::= SEQUENCE { 1, privateKey, [0] parameters, [1] publicKey }`.
 /// The version can be any number, as in OpenSSL.
-struct EcKey<'a> {
+pub(crate) struct EcKey<'a> {
     version: &'a [u8],
-    secret: &'a [u8],
-    params: Option<Value<'a>>,
-    public: &'a [u8],
+    pub(crate) secret: &'a [u8],
+    pub(crate) params: Option<Value<'a>>,
+    pub(crate) public: &'a [u8],
 }
 
-fn ec_key(mut fields: &[u8]) -> Option<EcKey<'_>> {
+pub(crate) fn ec_key(mut fields: &[u8]) -> Option<EcKey<'_>> {
     let version = next(&mut fields).filter(|value| value.tag == INTEGER)?;
     let secret = next(&mut fields).filter(|value| value.tag == OCTET_STRING)?;
     let mut key = EcKey {
