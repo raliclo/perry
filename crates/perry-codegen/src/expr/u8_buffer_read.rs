@@ -314,6 +314,7 @@ pub(crate) fn emit_u8_cached_get_value(
 /// runtime store kept, never the register it passed in.
 pub(crate) fn emit_u8_cached_dyn_set(
     ctx: &mut FnCtx<'_>,
+    object: &Expr,
     obj_box: &str,
     idx_d: &str,
     val_double: &str,
@@ -323,6 +324,12 @@ pub(crate) fn emit_u8_cached_dyn_set(
     let store_idx = ctx.new_block("u8d.set.store");
     let slow_idx = ctx.new_cold_block("u8d.set.slow");
     let merge_idx = ctx.new_block("u8d.set.merge");
+    let held_end = object
+        .and_then(|o| super::ta_hold::held_store(ctx, o))
+        .map(|held| {
+            let merge = ctx.block_label(merge_idx);
+            emit_held_dyn_set(ctx, &held, obj_box, idx_d, val_double, &merge)
+        });
     let chk_label = ctx.block_label(chk_idx);
     let store_label = ctx.block_label(store_idx);
     let slow_label = ctx.block_label(slow_idx);
@@ -386,8 +393,79 @@ pub(crate) fn emit_u8_cached_dyn_set(
     let slow_end = ctx.block().label.clone();
     ctx.block().br(&merge_label);
     ctx.current_block = merge_idx;
-    ctx.block()
-        .phi(DOUBLE, &[(val_double, &store_end), (&kept, &slow_end)])
+    let mut arms = vec![(val_double, store_end.as_str()), (&kept, &slow_end)];
+    if let Some(end) = &held_end {
+        arms.push((val_double, end));
+    }
+    ctx.block().phi(DOUBLE, &arms)
+}
+
+/// The held arm of an unproven byte store (`ta_hold::held_store`): the
+/// receiver read at this site is still the binding's value, the key is an
+/// integer below the held length and the value a Number in int32 range.
+/// Leaves the current block at the miss; returns the storing block's label.
+fn emit_held_dyn_set(
+    ctx: &mut FnCtx<'_>,
+    (source, len_slot, data_slot): &(String, String, String),
+    obj_box: &str,
+    idx_d: &str,
+    val_double: &str,
+    merge_label: &str,
+) -> String {
+    let chk_idx = ctx.new_block("u8h.set.chk");
+    let store_idx = ctx.new_block("u8h.set.store");
+    let miss_idx = ctx.new_block("u8h.set.miss");
+    let chk_label = ctx.block_label(chk_idx);
+    let store_label = ctx.block_label(store_idx);
+    let miss_label = ctx.block_label(miss_idx);
+    let blk = ctx.block();
+    let now = blk.load(DOUBLE, source);
+    let now = blk.bitcast_double_to_i64(&now);
+    let bits = blk.bitcast_double_to_i64(obj_box);
+    let same = blk.icmp_eq(I64, &now, &bits);
+    let idx_ge0 = blk.fcmp("oge", idx_d, "0.0");
+    let idx_lt = blk.fcmp("olt", idx_d, "2147483648.0");
+    // Ordered comparisons: no NaN-boxed value passes them.
+    let val_lt = blk.fcmp("olt", val_double, "2147483648.0");
+    let val_gt = blk.fcmp("ogt", val_double, "-2147483648.0");
+    let g = blk.and(I1, &same, &idx_ge0);
+    let g = blk.and(I1, &g, &idx_lt);
+    let g = blk.and(I1, &g, &val_lt);
+    let g = blk.and(I1, &g, &val_gt);
+    blk.cond_br(&g, &chk_label, &miss_label);
+
+    ctx.current_block = chk_idx;
+    let blk = ctx.block();
+    let idx_i32 = blk.fptosi(DOUBLE, idx_d, I32);
+    let val_i32 = blk.fptosi(DOUBLE, val_double, I32);
+    let len = blk.load(I32, len_slot);
+    let in_bounds = blk.icmp_ult(I32, &idx_i32, &len);
+    let back = blk.sitofp(I32, &idx_i32, DOUBLE);
+    let integral = blk.fcmp("oeq", &back, idx_d);
+    let ok = blk.and(I1, &integral, &in_bounds);
+    blk.cond_br(&ok, &store_label, &miss_label);
+
+    ctx.current_block = store_idx;
+    let end = emit_held_byte(ctx, data_slot, &idx_i32, &val_i32, merge_label);
+    ctx.current_block = miss_idx;
+    end
+}
+
+fn emit_held_byte(
+    ctx: &mut FnCtx<'_>,
+    data_slot: &str,
+    idx_i32: &str,
+    val_i32: &str,
+    merge_label: &str,
+) -> String {
+    let data = ctx.block().load(I64, data_slot);
+    let ptr = emit_u8_byte_ptr(ctx, &data, idx_i32);
+    let blk = ctx.block();
+    let byte = blk.trunc(I32, val_i32, I8);
+    lane_store(blk, LaneMem::shared(), I8, &byte, &ptr);
+    let end = blk.label.clone();
+    blk.br(merge_label);
+    end
 }
 
 /// What the miss arm of [`emit_u8_cached_set_i32`] runs.
@@ -422,6 +500,25 @@ pub(crate) fn emit_u8_cached_set_i32(
     let store_idx = ctx.new_block("u8c.set.store");
     let slow_idx = ctx.new_cold_block("u8c.set.slow");
     let merge_idx = ctx.new_block("u8c.set.merge");
+    if let Some((source, len_slot, data_slot)) = super::ta_hold::held_store(ctx, object) {
+        let store_idx = ctx.new_block("u8h.set.store");
+        let miss_idx = ctx.new_block("u8h.set.miss");
+        let store_label = ctx.block_label(store_idx);
+        let miss_label = ctx.block_label(miss_idx);
+        let merge = ctx.block_label(merge_idx);
+        let blk = ctx.block();
+        let now = blk.load(DOUBLE, &source);
+        let now = blk.bitcast_double_to_i64(&now);
+        let bits = blk.bitcast_double_to_i64(obj_box);
+        let same = blk.icmp_eq(I64, &now, &bits);
+        let len = blk.load(I32, &len_slot);
+        let in_bounds = blk.icmp_ult(I32, idx_i32, &len);
+        let ok = blk.and(I1, &same, &in_bounds);
+        blk.cond_br(&ok, &store_label, &miss_label);
+        ctx.current_block = store_idx;
+        emit_held_byte(ctx, &data_slot, idx_i32, val_i32, &merge);
+        ctx.current_block = miss_idx;
+    }
     let chk_label = ctx.block_label(chk_idx);
     let store_label = ctx.block_label(store_idx);
     let slow_label = ctx.block_label(slow_idx);

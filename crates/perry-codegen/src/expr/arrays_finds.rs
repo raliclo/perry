@@ -1009,6 +1009,7 @@ pub(crate) fn lower(
                         // kept across program code, the assignment's value.
                         Ok(super::u8_buffer_read::emit_u8_cached_dyn_set(
                             ctx,
+                            Some(array),
                             &a,
                             &key,
                             &val,

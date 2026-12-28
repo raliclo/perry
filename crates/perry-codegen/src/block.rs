@@ -68,6 +68,8 @@ pub(crate) fn ta_hold_call_skips(counter: &RegCounter, callee: &str) -> bool {
         // The view hold refresh helper itself (a GC leaf that only reads;
         // its caller stores the pair it returns: `expr::ta_hold::emit_refresh`).
         || callee.starts_with(crate::expr::ta_hold::VIEW_REFRESH_PREFIX)
+        // Reads the string and writes the caller's own cursor slot; a leaf.
+        || (callee == "js_string_utf16_unit_at_cursor" && crate::expr::ta_hold::char_reads_inline())
         || (matches!(
             crate::module::helper_memory_effect(callee),
             crate::module::HelperMemoryEffect::None | crate::module::HelperMemoryEffect::ReadOnly

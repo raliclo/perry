@@ -208,6 +208,48 @@ fn sabotaged_refuse() -> bool {
     std::env::var("PERRY_TA_HOLD_SABOTAGE").as_deref() == Ok("refuse")
 }
 
+/// DOE factor `charhold`: `s.charCodeAt(i)` of a declared string is inline
+/// code (`lower_string_method/char_code_at.rs`), no call of the main path.
+pub(crate) fn char_reads_inline() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERRY_DOE_CHARHOLD").as_deref() == Ok("1"))
+}
+
+/// DOE factor `spechold`: a store into a binding declared `Uint8Array` whose
+/// receiver the facts do not prove is a hold site as well. The held pair is
+/// total (any other value has length 0), and such a site keeps its complete
+/// guarded store behind the held bounds test (`held_store`).
+fn unproven_holds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("PERRY_DOE_SPECHOLD").as_deref() == Ok("1"))
+}
+
+/// The kind the site `e` (`site`) can be held with.
+fn held_kind(ctx: &FnCtx<'_>, e: &Expr, offset: u32) -> Option<u8> {
+    super::typed_element::hold_site_kind(ctx, offset).or_else(|| {
+        (matches!(e, Expr::Uint8ArraySet { .. })
+            && unproven_holds()
+            && !ctx.disable_buffer_fast_path
+            && !super::typed_feedback_emission_enabled())
+        .then_some(1)
+    })
+}
+
+/// The live hold an unproven byte store into `object` may try first: the
+/// binding's home and its length and element base slots.
+pub(super) fn held_store(ctx: &FnCtx<'_>, object: &Expr) -> Option<(String, String, String)> {
+    let Expr::LocalGet(id) = object else {
+        return None;
+    };
+    if !unproven_holds() {
+        return None;
+    }
+    let (len_slot, data_slot) = live_slots(ctx, *id, 1)?;
+    let holds = ctx.func.reg_counter().ta_holds();
+    let hold = holds.iter().find(|h| h.len_slot == len_slot)?;
+    Some((hold.source.clone(), len_slot, data_slot))
+}
+
 /// An element site `id[..]` with its element offset.
 fn site(e: &Expr) -> Option<(u32, u32)> {
     // `id[k] = v` spelled as a reference store (an unannotated binding):
@@ -409,6 +451,19 @@ pub(crate) fn install(
                     if *entry != Some(kind) {
                         *entry = None;
                     }
+                }
+            }
+        });
+        // An unproven site adds a binding no proven site names; what it holds
+        // may be a view.
+        crate::collectors::for_each_expr_in_stmts(body, &mut |e| {
+            if let Some((id, offset)) = site(e) {
+                if super::typed_element::hold_site_kind(c, offset).is_none()
+                    && held_kind(c, e, offset).is_some()
+                    && !kinds.contains_key(&id)
+                {
+                    kinds.insert(id, Some(1));
+                    views.insert(id);
                 }
             }
         });
@@ -727,6 +782,9 @@ fn main_path_call(ctx: &FnCtx<'_>, e: &Expr) -> bool {
         // the lowering knows (DataView, Math, typed arrays); a call of a
         // method of a user object is a call.
         Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::PropertyGet {
+                object, property, ..
+            } if property == "charCodeAt" && char_reads_inline() => !string_binding(ctx, object),
             Expr::PropertyGet { object, .. } => !builtin_receiver(ctx, object),
             _ => true,
         },
@@ -743,6 +801,12 @@ fn main_path_call(ctx: &FnCtx<'_>, e: &Expr) -> bool {
         | Expr::JsCallValue { .. } => true,
         _ => element_receiver(e).is_some_and(|object| generic_receiver(ctx, e, object)),
     }
+}
+
+/// A binding declared a string.
+fn string_binding(ctx: &FnCtx<'_>, object: &Expr) -> bool {
+    matches!(object, Expr::LocalGet(id)
+        if matches!(ctx.local_type_hint(id), Some(perry_hir::types::Type::String)))
 }
 
 /// A receiver whose methods the lowering turns into inline code or runtime
@@ -1065,10 +1129,9 @@ pub(crate) fn enter_loop(ctx: &mut FnCtx<'_>, stmt: &Stmt) -> bool {
                 call = Some(format!("{e:?}").chars().take(160).collect());
             }
             if let Some((id, offset)) = site(e) {
-                if let (Some(kind), Some((held_kind, hold))) = (
-                    super::typed_element::hold_site_kind(c, offset),
-                    c.ta_held.get(&id),
-                ) {
+                if let (Some(kind), Some((held_kind, hold))) =
+                    (held_kind(c, e, offset), c.ta_held.get(&id))
+                {
                     if *held_kind == kind
                         && !candidates.iter().any(|(i, _)| *i == id)
                         && !super::ta_resolve::is_resolved(c, id)

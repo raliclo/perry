@@ -37,6 +37,20 @@ pub extern "C" fn js_string_utf16_unit_at_cursor(
     let byte_len = unsafe { (*s).byte_len };
     let bytes = unsafe { slice::from_raw_parts(string_data(s), byte_len as usize) };
     let cursor = unsafe { &mut *cursor };
+    // The next unit of a forward scan inside ASCII text: one byte, one unit.
+    if crate::doe::on(crate::doe::CURSOR)
+        && cursor.byte_len == byte_len
+        && idx == cursor.utf16 as usize + 1
+    {
+        let at = cursor.byte as usize;
+        if let Some(&[here, next]) = bytes.get(at..at + 2) {
+            if here < 0x80 && next < 0x80 {
+                cursor.byte += 1;
+                cursor.utf16 += 1;
+                return i32::from(next);
+            }
+        }
+    }
     // A backward read restarts; forward reads continue from the cursor.
     if cursor.byte_len != byte_len || idx < cursor.utf16 as usize || cursor.byte > byte_len {
         *cursor = Utf16Cursor {
