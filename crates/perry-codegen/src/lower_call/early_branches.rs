@@ -481,6 +481,8 @@ pub fn try_lower_closure_typed_local_call(
                 let blk = ctx.block();
                 unbox_to_i64(blk, &recv_box)
             };
+            // The dispatcher's TypeError names the callee when it is no function.
+            let callee_text = ctx.strings.pending_callee_text_operand();
             // A method callback parameter can be resolved once at entry when
             // its actual value is directly callable. Keep the full dispatcher
             // as a nullable-target fallback: TypeScript's function annotation
@@ -560,8 +562,12 @@ pub fn try_lower_closure_typed_local_call(
 
                 ctx.current_block = fallback_idx;
                 // A plain call: the body receives `undefined`.
-                let fallback_value =
-                    super::emit_closure_handle_call(ctx, &closure_handle, &lowered_args);
+                let fallback_value = super::emit_closure_handle_call_named(
+                    ctx,
+                    &closure_handle,
+                    &lowered_args,
+                    &callee_text,
+                );
                 let after_fallback = ctx.block().label.clone();
                 if !ctx.block().is_terminated() {
                     ctx.block().br(&merge_label);
@@ -755,8 +761,12 @@ pub fn try_lower_closure_typed_local_call(
                         &[(I64, &site_id)],
                     );
                     // Guard failed: some OTHER closure, a plain call.
-                    let fallback_value =
-                        super::emit_closure_handle_call(ctx, &closure_handle, &lowered_args);
+                    let fallback_value = super::emit_closure_handle_call_named(
+                        ctx,
+                        &closure_handle,
+                        &lowered_args,
+                        &callee_text,
+                    );
                     let after_fallback = ctx.block().label.clone();
                     if !ctx.block().is_terminated() {
                         ctx.block().br(&merge_label);
@@ -779,7 +789,12 @@ pub fn try_lower_closure_typed_local_call(
             // Generic js_closure_callN dispatch (unknown func id, rest
             // params, or arity mismatch): a plain call, the body receives
             // `undefined`.
-            let result = super::emit_closure_handle_call(ctx, &closure_handle, &lowered_args);
+            let result = super::emit_closure_handle_call_named(
+                ctx,
+                &closure_handle,
+                &lowered_args,
+                &callee_text,
+            );
             callee_group.release(ctx);
             return Ok(Some(result));
         }
