@@ -1,0 +1,136 @@
+name: TLS callbacks, one block per runner (temporary)
+
+# Temporary, fork-only: a designed experiment. No result of it is a release.
+on:
+  push:
+    branches: ['doe/tls-callbacks-1229']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  BASE: 118de14c7f3
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+        variant: [main, doe]
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+      PERRY_NO_AUTO_OPTIMIZE: '1'
+      PERRY_NO_CACHE: '1'
+    steps:
+      - name: Checkout this commit, with the crates of main for the variant main
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 20 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -4
+          if [ ${{ matrix.variant }} = main ]; then git rm -rq crates; git checkout -q "$BASE" -- crates; git diff --stat "$BASE" -- crates Cargo.lock | tail -1; fi
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry-rust-cache
+        with:
+          key: keyedcall-release
+          save: "false"
+      - name: Build Perry (release) and the server
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          mkdir -p kit; target/release/perry compile doe/server.ts -o kit/server-${{ matrix.variant }}; ls -la kit
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: kit-${{ matrix.variant }}-${{ matrix.arch }}
+          path: kit/
+          retention-days: '14'
+
+  measure:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, block: 1, what: count }
+          - { arch: arm64, block: 2, what: count }
+          - { arch: x64, block: 3, what: time }
+          - { arch: x64, block: 4, what: time }
+          - { arch: x64, block: 5, what: time }
+          - { arch: x64, block: 6, what: time }
+          - { arch: arm64, block: 7, what: time }
+          - { arch: arm64, block: 8, what: time }
+          - { arch: arm64, block: 9, what: time }
+    runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-24.04' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 240
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p out && bash doe/hw-info.sh out/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: kit-*-${{ matrix.arch }}
+          merge-multiple: true
+          path: kit
+      - name: Measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x kit/*; export FIXTURES=$PWD/tests/parity/node-suite/tls/fixtures
+          if [ ${{ matrix.what }} = count ]; then
+            sudo apt-get update -qq; sudo apt-get install -y -qq valgrind strace > /dev/null; valgrind --version; strace --version | head -1
+            python3 doe/run.py kit out/result.json --seed ${{ matrix.block }} --count
+          else
+            python3 doe/run.py kit out/result.json --seed ${{ matrix.block }} --rounds 16
+          fi
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.block }}-${{ matrix.arch }}-${{ matrix.what }}
+          path: out/
+          retention-days: '14'
+
+  analyze:
+    needs: measure
+    if: always() && needs.measure.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: block-*
+          path: all
+      - name: Effects
+        shell: bash
+        run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"

@@ -152,6 +152,11 @@ pub unsafe fn own_options(options: f64) -> f64 {
     unsafe { js_object_spread_fresh(undefined, options, 0) }
 }
 
+/// Experiment only: whether `PERRY_DOE_TLS` names the factor.
+fn doe(factor: &str) -> bool {
+    std::env::var("PERRY_DOE_TLS").is_ok_and(|on| on.split(',').any(|it| it == factor))
+}
+
 impl ServerOptions {
     /// Reads all but `alpn`, each option once. Throws what Node
     /// throws for an option of a wrong type.
@@ -179,10 +184,9 @@ impl ServerOptions {
             request_cert: is(b"requestCert", perry_ffi::JsValue::TRUE),
             accept_unauthorized: is(b"rejectUnauthorized", perry_ffi::JsValue::FALSE),
             // SAFETY: it is read before the next allocation.
-            asks_name: unsafe { asks_name(field(b"SNICallback")) },
-            asks_protocol: unsafe {
-                js_value_is_closure(field(b"ALPNCallback").to_bits() as i64) != 0
-            },
+            asks_name: doe("sni") && unsafe { asks_name(field(b"SNICallback")) },
+            asks_protocol: doe("alpn")
+                && unsafe { js_value_is_closure(field(b"ALPNCallback").to_bits() as i64) != 0 },
             handshake_timeout: handshake_timeout(field(b"handshakeTimeout")),
             client_cipher_order: unsafe { client_cipher_order(field(b"honorCipherOrder")) }
                 && context.client_cipher_order,
