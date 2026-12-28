@@ -1,0 +1,157 @@
+// Loops that compute integers from the characters of a string: a compiler that
+// keeps their numbers as integers must give the same results at every edge.
+const show = (name: string, ...values: unknown[]) =>
+  console.log(name, ...values.map((v) => (Object.is(v, -0) ? "-0" : typeof v === "string" ? JSON.stringify(v) : String(v))));
+
+// FNV-1a in four 16-bit parts, as ETag code computes it.
+function fnv(a: any, b: any = a.length) {
+  let c = 0, d = 0, e = 8997, f = 0, g = 33826, h = 0, i = 40164, j = 0, k = 52210;
+  for (; c < b; )
+    (e ^= a.charCodeAt(c++)), (d = 435 * e), (f = 435 * g), (h = 435 * i), (j = 435 * k), (h += e << 8), (j += g << 8), (f += d >>> 16), (e = 65535 & d), (h += f >>> 16), (g = 65535 & f), (k = (j + (h >>> 16)) & 65535), (i = 65535 & h);
+  return (15 & k) * 281474976710656 + 4294967296 * i + 65536 * g + (e ^ (k >> 4));
+}
+const long = "<li class=\"row\">Item</li>".repeat(40);
+const rope = (n: number) => { let s = ""; for (let i = 0; i < n; i++) s += "part " + i + ";"; return s; };
+const strings: [string, any][] = [
+  ["empty", ""], ["one", "a"], ["short", "abcde"], ["six", "abcdef"], ["long", long], ["built", rope(60)],
+  ["slice", long.slice(3, 90)], ["latin1", "caf\u00e9 ".repeat(9)], ["two-byte", "\u6f22\u5b57".repeat(9)],
+  ["pair", "a\u{1f600}b".repeat(9)], ["lone high", "ascii text " + "\ud83d"], ["lone low", "\ude00" + " ascii text"], ["nul", "\0".repeat(9)],
+];
+for (const [name, s] of strings) show("fnv " + name, fnv(s));
+
+// The bound is past the end, not a whole number, not a number, or negative.
+for (const b of [0, 1, 7, 8, 9, 40, 2.5, -1, -0, NaN, "8", "x", null, undefined, true]) show("bound " + String(b), fnv("eight ch", b));
+show("array", fnv(["a", "b"].join("") + long));
+try { show("no string", fnv([1, 2, 3])); } catch (e) { show("no string", (e as Error).constructor.name); }
+let reads = 0;
+show("own method", fnv({ charCodeAt(i: number) { reads++; return i * 70000.5; }, length: 5 }), reads);
+
+// The index: from a start that may be negative, a fraction, NaN or past the end.
+function from(s: any, start: any, end: any) {
+  let x = 1;
+  for (let i = start; i < end; i++) x = (x * 31 + s.charCodeAt(i)) & 0xffffff;
+  return x;
+}
+for (const start of [0, 3, -2, 0.5, -0, NaN, 100, "2", 2 ** 31, 2 ** 53]) show("start " + String(start), from(long, start, 12));
+
+// The numbers when the loop starts: fractions, -0, NaN, other types.
+function mix(s: any, x: any, y: any) {
+  for (let i = 0; i < s.length; i++) { y = 435 * x; x = (x ^ s.charCodeAt(i)) & 65535; }
+  return [x, y];
+}
+for (const x of [0, 5, -0, 0.5, -7, 65535, 65536, 2 ** 40, NaN, Infinity, "12", undefined, null, false]) show("entry " + String(x), ...mix("some ascii text", x, 1));
+show("no turn", ...mix("", -0, "kept"));
+
+// Values that leave int32, and values that leave the exact integers.
+function wide(s: string) {
+  let u = 0, m = 7, w = 0, p = 1, n = 0;
+  for (let i = 0; i < s.length; i++) {
+    u = (u * 33 + s.charCodeAt(i)) >>> 0;
+    m = Math.imul(m ^ s.charCodeAt(i), 16777619);
+    w = (u * 1048575 + m) | 0;
+    n = ~w >> 3;
+  }
+  for (let i = 0; i < s.length; i++) p = p * 33 + (s.charCodeAt(i) & 15);
+  return [u, m, w, p, n];
+}
+show("wide", ...wide(long));
+function zero(s: string) {
+  let z = 0, o = 0;
+  for (let i = 0; i < s.length; i++) { z = -1 * (s.charCodeAt(i) & 0); o = (o + i) & 7; }
+  return [z, o];
+}
+show("negative zero", ...zero("abc"));
+
+// The string changes in the loop, and the counter is not the tested one.
+function replaced(s: string, other: string) {
+  let x = 0;
+  for (let i = 0; i < 9; i++) { x = (x * 3 + s.charCodeAt(i)) & 0xffff; if (i === 4) s = other; }
+  return x;
+}
+show("replaced", replaced("abcdefghijkl", "\u6f22"), replaced("abcdefghijkl", "zyxwvutsrqpo"));
+function pairs(s: string) {
+  let x = 0;
+  for (let i = 0; i < s.length; ) x = (x * 5 + s.charCodeAt(i++) + (s.charCodeAt(i++) | 0)) & 0xffff;
+  return x;
+}
+show("pairs", pairs("abcd"), pairs("abcde"), pairs(long));
+function longer(s: string) {
+  let x = 0;
+  for (let i = 0; i < s.length + 2; i++) x = (x * 5 + (s.charCodeAt(i) | 0)) & 0xffff;
+  return x;
+}
+show("past the end", longer("abcdefgh"));
+function two(s: string, t: string) {
+  let same = 0, x = 0;
+  for (let i = 0; i < s.length; i++) { if (s.charCodeAt(i) === t.charCodeAt(i)) same = (same + 1) & 255; else x = (x + i) & 255; }
+  return [same, x];
+}
+show("two strings", ...two("abcdefgh", "abcxefgh"), ...two("abcdefgh", "abc"), ...two("abcdefgh", "\u00e9bcdefgh"));
+
+// Integers without a string.
+function plain(n: any) {
+  let e = 8997, d = 0, f = 0, g = 33826;
+  for (let c = 0; c < n; c++) (e ^= c & 255), (d = 435 * e), (f = 435 * g), (f += d >>> 16), (e = 65535 & d), (g = 65535 & f);
+  return [d, e, f, g];
+}
+for (const n of [0, 1, 1000, 10.5, -3, NaN, "12"]) show("plain " + String(n), ...plain(n));
+
+// A replaced method is called. Perry refuses to replace a built-in member
+// (TypeError); then the loops must still answer with the original method.
+const original = String.prototype.charCodeAt;
+const both = (s: any, t: any) => [fnv(s), from(t, 0, 12)].join();
+const before = both("abcdefgh", long);
+// The same characters plus one, through an own method.
+const plusOne = (s: string) => ({ length: s.length, charCodeAt: (i: number) => original.call(s, i) + 1 });
+const changed = both(plusOne("abcdefgh"), plusOne(long));
+let wanted = changed;
+try {
+  String.prototype.charCodeAt = function (i: number) { return original.call(this, i) + 1; };
+} catch (e) {
+  wanted = e instanceof TypeError ? before : "a TypeError";
+}
+show("replaced method", both("abcdefgh", long) === wanted, changed !== before);
+if (wanted === changed) String.prototype.charCodeAt = original;
+show("restored method", fnv("abcdefgh"), from(long, 0, 12));
+// A String object can have its own method everywhere.
+const wrapped: any = new String("abcdefgh");
+show("String object", fnv(wrapped));
+wrapped.charCodeAt = (i: number) => i;
+show("String object, own method", fnv(wrapped));
+
+// Each round appends to the string and reads only what is new.
+function growing(rounds: number) {
+  let s = "", h = 7, i = 0;
+  for (let r = 0; r < rounds; r++) {
+    s += "part " + (r & 7) + ";";
+    for (; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) & 0xffffff;
+  }
+  return [h, i, s.length];
+}
+show("growing", ...growing(300));
+// Only a length, of an array, a string, `arguments` and an object with a getter.
+function lengths(x: any) {
+  let h = 1;
+  for (let i = 0; i < x.length; i++) h = (h * 31 + i) & 0xffff;
+  return h;
+}
+let asked = 0;
+show("lengths", lengths([1, 2, 3]), lengths("abcdefgh"), lengths({ get length() { asked++; return 4; } }), asked);
+function given(..._: any[]) {
+  let h = 1;
+  for (let i = 0; i < arguments.length; i++) h = (h * 31 + i) & 0xffff;
+  return h;
+}
+show("arguments", given(), given(1, 2, 3));
+// Shifts by the counter and by more than 31, a uint32, and unlike branches.
+function shifts(s: string) {
+  let a = 1, b = 0, c = 0, d = 0;
+  for (let i = 0; i < s.length; i++) {
+    a = (a << i) ^ s.charCodeAt(i);
+    b = (b + (a >>> 0)) >>> (33 & i);
+    c = (a >> 35) - (b & 7);
+    if (c < 0 && s.charCodeAt(i) > 100) d = c * 3; else if (!(c === 0)) d = ~c;
+  }
+  return [a, b, c, d];
+}
+show("shifts", ...shifts(long), ...shifts("abcdefgh"));
