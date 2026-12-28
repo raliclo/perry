@@ -66,3 +66,38 @@ fn a_changed_payload_length_or_a_missing_unit_restarts_or_declines() {
         assert_eq!(js_string_utf16_unit_at_cursor(s_ptr, -1, &mut cursor), -1);
     });
 }
+
+/// The step inside ASCII text leaves the same cursor as the decoding walk,
+/// and declines at a non-ASCII unit on either side.
+#[test]
+fn a_run_of_ascii_moves_the_cursor_one_byte_a_unit() {
+    let text = "abé cd😀ef";
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_string_ptr(js_string_from_str(text));
+    let mut cursor = Utf16Cursor {
+        byte_len: 0,
+        byte: 0,
+        utf16: 0,
+    };
+    let units: Vec<i32> = text.encode_utf16().map(i32::from).collect();
+    // The start of the code point that holds each unit: its byte and unit.
+    let mut starts = Vec::new();
+    let mut unit = 0;
+    for (byte, c) in text.char_indices() {
+        for _ in 0..c.len_utf16() {
+            starts.push((byte as u32, unit));
+        }
+        unit += c.len_utf16() as u32;
+    }
+    s.with_const_ptr(|s_ptr: *const StringHeader| {
+        for (i, &want) in units.iter().enumerate() {
+            assert_eq!(
+                js_string_utf16_unit_at_cursor(s_ptr, i as i32, &mut cursor),
+                want
+            );
+            assert_eq!((cursor.byte, cursor.utf16), starts[i], "unit {i}");
+        }
+        let end = units.len() as i32;
+        assert_eq!(js_string_utf16_unit_at_cursor(s_ptr, end, &mut cursor), -1);
+    });
+}
