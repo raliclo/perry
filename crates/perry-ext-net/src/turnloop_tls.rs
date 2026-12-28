@@ -194,6 +194,14 @@ impl TlsSession {
         Ok(session)
     }
 
+    /// The session of a connection whose `ALPNCallback` chose `protocol`, or
+    /// refused all with `None`.
+    pub fn speaking(accepted: &Arc<Accepted>, protocol: Option<Vec<u8>>) -> Result<Self, String> {
+        let mut session = Self::server_over(accepted.speaking(protocol))?;
+        session.accepted = Some(accepted.clone());
+        Ok(session)
+    }
+
     /// A server session that vouches for no client.
     pub(crate) fn server_over(mut config: Arc<rustls::ServerConfig>) -> Result<Self, String> {
         let exporter = Exporter::server(&mut config);
@@ -274,8 +282,8 @@ impl TlsSession {
         })
     }
 
-    pub(crate) fn accepted(&self) -> Option<&Accepted> {
-        self.accepted.as_deref()
+    pub(crate) fn accepted(&self) -> Option<&Arc<Accepted>> {
+        self.accepted.as_ref()
     }
 
     pub fn is_client(&self) -> bool {

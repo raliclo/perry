@@ -488,62 +488,8 @@ fn a_client_of_another_version_gets_its_own_code() {
     }
 }
 
-/// The certificate that the client on `port` is served.
-fn served_on(tls: &Arc<ServerTls>, port: u16) -> Result<Vec<u8>, rustls::Error> {
-    let mapped = |port| SocketAddr::from((std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped(), port));
-    let connection = tls.accept_between(Some(mapped(443)), Some(mapped(port)));
-    let accepted = connection.1.clone();
-    handshake(connection, &client(&[], VERSIONS[1]), "a.test")?;
-    Ok(accepted.certificate())
-}
-
 fn der(name: &str) -> Vec<u8> {
     chain(&[name])[0].to_vec()
-}
-
-#[test]
-fn a_choice_serves_one_connection() {
-    let _serial = crate::test_serial();
-    let server = || {
-        ServerTls::new(ServerOptions {
-            request_cert: false,
-            ..options(&[])
-        })
-        .unwrap()
-    };
-    let (tls, other) = (server(), server());
-    let address = |port| SocketAddr::from(([127, 0, 0, 1], port));
-    let choose = |port| {
-        let choice = Choice::new(tls.clone(), "a.test".into());
-        choice.connected(address(port), address(443));
-        choice
-    };
-    let api = || ServerOptions {
-        cert: vec![fixture("api-local-cert")],
-        ..options(&[])
-    };
-    let first = choose(1);
-    first.set_context(api()).unwrap();
-    let gone = choose(2);
-    gone.set_context(api()).unwrap();
-    drop(gone);
-    let failed = choose(3);
-    failed.fail("selection failed".into());
-    let unanswered = choose(4);
-
-    for (tls, port, expected) in [
-        (&other, 1, "localhost-cert"),
-        (&tls, 2, "localhost-cert"),
-        (&tls, 1, "api-local-cert"),
-        (&tls, 1, "localhost-cert"),
-        (&tls, 4, "localhost-cert"),
-    ] {
-        assert_eq!(served_on(tls, port).unwrap(), der(expected), "{port}");
-    }
-    assert!(served_on(&tls, 3).is_err());
-    for taken in [first, unanswered] {
-        assert!(Choice::find(taken.id()).is_none());
-    }
 }
 
 /// The first flight of a client that asks for `name`.
@@ -569,14 +515,19 @@ fn a_handshake_waits_for_the_name_and_its_answer() {
     assert!(asking(false).is_none());
 
     let mut client = asking(true).unwrap();
-    let hello = hello("a.test");
+    let hello = hello("A.test");
     let (last, rest) = hello.split_last().unwrap();
     for byte in rest {
         assert_eq!(client.receive(&[*byte]), Asked::Wait);
     }
-    assert_eq!(client.receive(&[*last]), Asked::Name("a.test".into()));
+    assert_eq!(
+        client.receive(&[*last]),
+        Asked::Ask(Question::Name("A.test".into()))
+    );
     assert_eq!(client.receive(b"early"), Asked::Wait);
-    assert_eq!(client.sent(), [&hello[..], b"early"].concat());
+    assert!(client.owes_name());
+    let sent = [&hello[..], b"early"].concat();
+    assert_eq!(client.next(), Asked::Start(sent));
 
     // One without a name, and one that speaks no TLS.
     for sent in [self::hello("127.0.0.1"), b"GET / HTTP/1.1\r\n".to_vec()] {
@@ -594,7 +545,7 @@ fn a_client_that_does_not_wait_for_its_answer_is_bounded() {
     for _ in 0..2 {
         assert_eq!(client.receive(&megabyte), Asked::Wait);
     }
-    assert_eq!(client.sent().len(), megabyte.len());
+    assert!(matches!(client.next(), Asked::Start(sent) if sent.len() == megabyte.len()));
 }
 
 #[test]
@@ -620,6 +571,93 @@ fn the_answered_context_serves_and_judges() {
             let client = client(&["cause-leaf"], version);
             let verdict = handshake(connection, &client, "localhost").unwrap().1;
             assert_eq!(verdict, expected);
+            assert_eq!(accepted.certificate(), der(served));
+        }
+    }
+}
+
+#[test]
+fn both_callbacks_are_asked_in_the_order_of_openssl() {
+    let _serial = crate::test_serial();
+    let tls = ServerTls::new(ServerOptions {
+        asks_name: true,
+        asks_protocol: true,
+        ..options(&[])
+    })
+    .unwrap();
+    let offered = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let by_name = Asked::Ask(Question::Name("a.test".into()));
+    let by_protocol = Asked::Ask(Question::Protocol(Some("a.test".into()), offered.clone()));
+    for (version, first, second) in [
+        (VERSIONS[0], &by_name, &by_protocol),
+        (VERSIONS[1], &by_protocol, &by_name),
+    ] {
+        let mut config = (*client(&[], version)).clone();
+        config.alpn_protocols = offered.clone();
+        let name = ServerName::try_from("a.test").unwrap();
+        let mut client = ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        let mut asking = Asking::of(&tls).unwrap();
+        assert_eq!(asking.receive(&hello), *first);
+        assert_eq!(asking.owes_name(), first == &by_name);
+        assert_eq!(asking.next(), *second);
+        assert_eq!(asking.owes_name(), second == &by_name);
+        assert_eq!(asking.next(), Asked::Start(hello.clone()));
+
+        let mut asking = Asking::of(&tls).unwrap();
+        asking.receive(&hello);
+        asking.refused();
+        assert_eq!(asking.next(), Asked::Start(hello));
+    }
+}
+
+#[test]
+fn the_answered_protocol_is_the_one_spoken() {
+    let _serial = crate::test_serial();
+    let tls = ServerTls::new(options(&[])).unwrap();
+    let mut config = (*client(&["cause-leaf"], VERSIONS[1])).clone();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"x".to_vec()];
+    let config = Arc::new(config);
+    let speak = |protocol: Option<&[u8]>| {
+        let config = config.clone();
+        let mut client = ClientConnection::new(config, "a.test".try_into().unwrap()).unwrap();
+        let mut hello = Vec::new();
+        client.write_tls(&mut hello).unwrap();
+        let spoken = tls.accept().1.speaking(protocol.map(<[u8]>::to_vec));
+        let mut server = ServerConnection::new(spoken).unwrap();
+        server.read_tls(&mut hello.as_slice()).unwrap();
+        server.process_new_packets()?;
+        Ok(server.alpn_protocol().map(<[u8]>::to_vec))
+    };
+    assert_eq!(speak(Some(b"x")), Ok(Some(b"x".to_vec())));
+    assert_eq!(speak(None), Err(rustls::Error::NoApplicationProtocol));
+}
+
+#[test]
+fn a_key_cert_of_a_callback_serves_but_does_not_judge() {
+    let _serial = crate::test_serial();
+    let api = || ServerOptions {
+        cert: vec![fixture("api-local-cert")],
+        ..options(&["cause-ca"])
+    };
+    let refused = untrusted(UNKNOWN, true);
+    // The context of a name comes after `setKeyCert` in TLS 1.3 only.
+    for (named, expected) in [
+        (false, ["api-local-cert"; 2]),
+        (true, ["api-local-cert", "localhost-cert"]),
+    ] {
+        let tls = ServerTls::new(options(&["trust-ca"])).unwrap();
+        if named {
+            tls.add_context("*".into(), options(&["trust-ca"])).unwrap();
+        }
+        for (version, served) in VERSIONS.into_iter().zip(expected) {
+            let connection = tls.accept();
+            let accepted = connection.1.clone();
+            accepted.set_key_cert(api()).unwrap();
+            let client = client(&["cause-leaf"], version);
+            let verdict = handshake(connection, &client, "localhost").unwrap().1;
+            assert_eq!(verdict, refused);
             assert_eq!(accepted.certificate(), der(served));
         }
     }

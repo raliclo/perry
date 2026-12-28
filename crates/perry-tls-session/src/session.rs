@@ -242,8 +242,8 @@ impl TlsSession {
         self.exporter.export(suite, length, label, context)
     }
 
-    /// The SNI host name the client sent, normalised as rustls normalises it
-    /// (lower-cased, trailing dot removed; an IP literal is not a name). Always
+    /// The SNI host name the client sent, in its own case (trailing dot
+    /// removed; an IP literal is not a name). Always
     /// `None` on a client session.
     pub fn server_name(&self) -> Option<&str> {
         self.sni.name()
@@ -597,7 +597,7 @@ fn flush_scratch(b: &mut Buffers) {
     b.scratch_len = 0;
 }
 
-mod sni;
+pub(crate) mod sni;
 
 #[cfg(test)]
 pub(crate) mod tests;
