@@ -858,7 +858,7 @@ pub(crate) fn apply_field_initializers_recursive(
             .classes
             .get(&class_name_in_chain)
             .is_some_and(|class| class.is_imported_stub())
-            && (ctx.imported_class_ctors.contains_key(&class_name_in_chain)
+            && ((!crate::doe('C') && ctx.imported_class_ctors.contains_key(&class_name_in_chain))
                 || ctx
                     .class_ids
                     .get(&class_name_in_chain)

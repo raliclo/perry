@@ -1,0 +1,84 @@
+# Temporary, fork-only: a 2^2 experiment and a probe (layout slots of symbol-keyed fields), every runner a block. Never part of a pull request.
+name: doe-re11-1229
+'on':
+  push:
+    branches:
+    - doe/re11-1229
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    name: build-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - if: runner.os == 'Linux'
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+    - uses: ./.github/actions/setup-llvm23
+    - run: |
+        cargo build-perry --locked --release
+        scripts/gc_call_effects/sidecars.sh target/release
+    - name: Pack
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir kit; find target/release -maxdepth 1 -type f ! -name '*.d' -exec basename {} \; > "$RUNNER_TEMP/files.txt"
+        tar -C target/release -czf kit/perry.tgz -T "$RUNNER_TEMP/files.txt"; ls -l kit
+    - uses: actions/upload-artifact@v4
+      with:
+        name: kit-${{ matrix.os }}
+        path: kit/perry.tgz
+        if-no-files-found: error
+        retention-days: 5
+  bench:
+    name: block-${{ matrix.b.n }}-${{ matrix.b.os }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.b.os }}
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        b:
+        - {n: 1, os: ubuntu-24.04}
+        - {n: 2, os: ubuntu-24.04}
+        - {n: 3, os: ubuntu-24.04}
+        - {n: 4, os: ubuntu-24.04}
+        - {n: 5, os: ubuntu-24.04-arm}
+        - {n: 6, os: macos-15}
+        - {n: 7, os: macos-15}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: HW_INFO
+      run: mkdir -p out && bash doe/hw-info.sh out/hw-info.json
+    - uses: ./.github/actions/setup-llvm23
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 26.12.1
+    - if: runner.os == 'Linux'
+      run: sudo apt-get install -y -q valgrind
+    - uses: actions/download-artifact@v4
+      with:
+        name: kit-${{ matrix.b.os }}
+        path: dl
+    - run: mkdir kit && tar -C kit -xzf dl/perry.tgz && (cd doe && npm ci --silent) && python3 -u doe/run.py kit out 15 $((1229 + ${{ matrix.b.n }})) 2>&1 | tee out/run.log; exit ${PIPESTATUS[0]}
+      shell: bash
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: block-${{ matrix.b.n }}-${{ matrix.b.os }}
+        path: out/*.*
+        retention-days: 14
