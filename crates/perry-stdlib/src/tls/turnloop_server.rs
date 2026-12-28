@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use perry_ext_net::listen_args::{self, ListenTarget};
-use perry_ext_net::{Accepted, PeerIssuers, ServerTls};
+use perry_ext_net::{Accepted, Asked, Asking, PeerIssuers, ServerOptions, ServerTls};
 use perry_ffi::agent_post::{self, AgentJob};
 use perry_runtime::agent::current_agent;
 use perry_runtime::turnloop_net as tl;
@@ -114,6 +114,10 @@ struct Conn {
     server_id: i64,
     session: TlsSession,
     phase: Phase,
+    /// Holds what the client sends until `SNICallback` answered.
+    asking: Option<Box<Asking>>,
+    /// The name it was asked about.
+    asked_name: Option<String>,
     accepted: Arc<Accepted>,
     allow_half_open: bool,
     local_addr: Option<SocketAddr>,
@@ -347,12 +351,13 @@ fn on_accept(server_id: i64, socket_id: i64) {
         acceptors.borrow().get(&server_id).map(|acceptor| {
             (
                 acceptor.tls.accept_between(local_addr, peer_addr),
+                Asking::of(&acceptor.tls),
                 acceptor.allow_half_open,
                 acceptor.tls.handshake_timeout(),
             )
         })
     });
-    let Some(((config, accepted), allow_half_open, handshake_timeout)) = acceptor else {
+    let Some(((config, accepted), asking, allow_half_open, handshake_timeout)) = acceptor else {
         // The listener closed between the accept and its completion.
         let _ = tl::close(conn_id);
         tls_server_connection_finished(server_id);
@@ -367,6 +372,7 @@ fn on_accept(server_id: i64, socket_id: i64) {
                 local_addr,
                 peer_addr,
                 allow_half_open,
+                None,
                 Failure::handshake(error.to_string()),
             );
             let _ = tl::close(conn_id);
@@ -380,6 +386,8 @@ fn on_accept(server_id: i64, socket_id: i64) {
                 server_id,
                 session,
                 phase: Phase::Handshaking,
+                asking,
+                asked_name: None,
                 accepted,
                 allow_half_open,
                 local_addr,
@@ -517,6 +525,7 @@ fn handshake_failed_record(
     local_addr: Option<SocketAddr>,
     peer_addr: Option<SocketAddr>,
     allow_half_open: bool,
+    servername: Option<String>,
     failure: Failure,
 ) {
     sockets().lock().unwrap().insert(
@@ -534,7 +543,7 @@ fn handshake_failed_record(
             authorization_error: failure.authorization_error.map(str::to_string),
             protocol: None,
             alpn_protocol: None,
-            servername: None,
+            servername,
             peer_certificate: Vec::new(),
             peer_issuers: PeerIssuers::default(),
             own_certificate: Vec::new(),
@@ -596,6 +605,7 @@ fn refuse(socket_id: i64, conn: &mut Conn, failure: Failure) {
         conn.local_addr,
         conn.peer_addr,
         conn.allow_half_open,
+        conn.asked_name.take(),
         failure,
     );
 }
@@ -726,6 +736,26 @@ fn established(socket_id: i64, conn: &mut Conn) {
     pump_and_flush(socket_id, conn);
 }
 
+/// Ciphertext of the client: the session takes it, unless the program has to
+/// choose the context first.
+fn receive(socket_id: i64, conn: &mut Conn, bytes: &[u8]) {
+    match conn.asking.as_mut().map(|asking| asking.receive(bytes)) {
+        None => conn.session.receive(bytes),
+        Some(Asked::Wait) => return,
+        Some(Asked::Name(name)) => {
+            conn.accepted.asked(&name);
+            conn.asked_name = Some(name.clone());
+            let ask = PendingTlsEvent::ServerAsksName(conn.server_id, socket_id, name);
+            return push_tls_event(ask);
+        }
+        Some(Asked::Start(bytes)) => {
+            conn.asking = None;
+            conn.session.receive(&bytes);
+        }
+    }
+    advance(socket_id, conn);
+}
+
 /// Advance the session after new ciphertext (or none): flush, finish the
 /// handshake, deliver plaintext, and notice failure or the peer's close.
 fn advance(socket_id: i64, conn: &mut Conn) {
@@ -770,6 +800,36 @@ fn on_eof(socket_id: i64, conn: &mut Conn) {
 }
 
 // ── JS-side commands ────────────────────────────────────────────────────────
+
+/// What `SNICallback` chose for a client, or why it refuses it. Without an
+/// effect once the client was answered or is gone.
+pub(super) fn answer_name(socket_id: i64, answer: Result<Option<ServerOptions>, String>) {
+    on_loop(move || {
+        with_conn(socket_id, |conn| {
+            if conn.phase != Phase::Handshaking {
+                return;
+            }
+            let Some(mut asking) = conn.asking.take() else {
+                return;
+            };
+            let accepted = &conn.accepted;
+            let answer = answer.and_then(|it| accepted.answer(it).map_err(|(_, message)| message));
+            if let Err(message) = answer {
+                let failure = Failure {
+                    message,
+                    code: None,
+                    authorization_error: None,
+                };
+                refuse(socket_id, conn, failure);
+                // Without an alert, as in Node.
+                let _ = tl::close(tl_id(socket_id));
+                return;
+            }
+            conn.session.receive(&asking.sent());
+            advance(socket_id, conn);
+        });
+    });
+}
 
 /// Run the `'secureConnection'` listeners of a socket. What they send leaves
 /// after them, as in Node: a `destroy()` among them drops it. Sent at once, it
@@ -915,8 +975,7 @@ extern "C" fn sink(completion: *const tl::NetCompletion) {
                 if conn.phase == Phase::Ended {
                     return;
                 }
-                conn.session.receive(bytes);
-                advance(handle, conn);
+                receive(handle, conn, bytes);
             });
         }
         tl::NET_EOF => {

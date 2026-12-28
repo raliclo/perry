@@ -546,6 +546,85 @@ fn a_choice_serves_one_connection() {
     }
 }
 
+/// The first flight of a client that asks for `name`.
+fn hello(name: &str) -> Vec<u8> {
+    let name = ServerName::try_from(name.to_owned()).unwrap();
+    let mut client = ClientConnection::new(client(&[], VERSIONS[1]), name).unwrap();
+    let mut wire = Vec::new();
+    client.write_tls(&mut wire).unwrap();
+    wire
+}
+
+fn asking(asks_name: bool) -> Option<Box<Asking>> {
+    let tls = ServerTls::new(ServerOptions {
+        asks_name,
+        ..options(&[])
+    });
+    Asking::of(&tls.unwrap())
+}
+
+#[test]
+fn a_handshake_waits_for_the_name_and_its_answer() {
+    let _serial = crate::test_serial();
+    assert!(asking(false).is_none());
+
+    let mut client = asking(true).unwrap();
+    let hello = hello("a.test");
+    let (last, rest) = hello.split_last().unwrap();
+    for byte in rest {
+        assert_eq!(client.receive(&[*byte]), Asked::Wait);
+    }
+    assert_eq!(client.receive(&[*last]), Asked::Name("a.test".into()));
+    assert_eq!(client.receive(b"early"), Asked::Wait);
+    assert_eq!(client.sent(), [&hello[..], b"early"].concat());
+
+    // One without a name, and one that speaks no TLS.
+    for sent in [self::hello("127.0.0.1"), b"GET / HTTP/1.1\r\n".to_vec()] {
+        let mut client = asking(true).unwrap();
+        assert_eq!(client.receive(&sent), Asked::Start(sent.clone()));
+    }
+}
+
+#[test]
+fn a_client_that_does_not_wait_for_its_answer_is_bounded() {
+    let _serial = crate::test_serial();
+    let mut client = asking(true).unwrap();
+    client.receive(&hello("a.test"));
+    let megabyte = vec![0; 1024 * 1024];
+    for _ in 0..2 {
+        assert_eq!(client.receive(&megabyte), Asked::Wait);
+    }
+    assert_eq!(client.sent().len(), megabyte.len());
+}
+
+#[test]
+fn the_answered_context_serves_and_judges() {
+    let _serial = crate::test_serial();
+    let tls = ServerTls::new(options(&["trust-ca"])).unwrap();
+    // `addContext` does not count beside an answer.
+    tls.add_context("*".into(), options(&["cause-ca"])).unwrap();
+    let context = ServerOptions {
+        cert: vec![fixture("api-local-cert")],
+        ..options(&["cause-ca"])
+    };
+    let refused = untrusted(UNKNOWN, true);
+    for (answer, served, expected) in [
+        (Some(context), "api-local-cert", TRUSTED),
+        (Some(ServerOptions::default()), "localhost-cert", refused),
+        (None, "localhost-cert", refused),
+    ] {
+        for version in VERSIONS {
+            let connection = tls.accept();
+            let accepted = connection.1.clone();
+            accepted.answer(answer.clone()).unwrap();
+            let client = client(&["cause-leaf"], version);
+            let verdict = handshake(connection, &client, "localhost").unwrap().1;
+            assert_eq!(verdict, expected);
+            assert_eq!(accepted.certificate(), der(served));
+        }
+    }
+}
+
 #[test]
 fn set_key_cert_needs_a_pair() {
     let _serial = crate::test_serial();
