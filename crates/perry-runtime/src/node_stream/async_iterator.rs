@@ -3,31 +3,32 @@ use crate::gc::{RuntimeHandle, RuntimeHandleScope};
 use crate::iter_result::iterator_result;
 
 const READABLE_ITERATOR_SHAPE_ID: u32 = 0x7FFF_FF60;
-const READABLE_ITERATOR_STREAM_KEY: &[u8] = b"__perryReadableIteratorStream";
+const READABLE_ITERATOR_STREAM_KEY: IteratorKey = IteratorKey(Slot::WritableWrite);
 /// Set when a pull came after `destroy()`.
-const READABLE_ITERATOR_LATE_KEY: &[u8] = b"__perryReadableIteratorLate";
-const READABLE_ITERATOR_INDEX_KEY: &[u8] = b"__perryReadableIteratorIndex";
+const READABLE_ITERATOR_LATE_KEY: IteratorKey = IteratorKey(Slot::FinishEmitted);
+const READABLE_ITERATOR_INDEX_KEY: IteratorKey = IteratorKey(Slot::WritableWritev);
 /// The answer of the last call that was queued behind another one.
-const READABLE_ITERATOR_TAIL_KEY: &[u8] = b"__perryReadableIteratorTail";
-const READABLE_ITERATOR_DONE_KEY: &[u8] = b"__perryReadableIteratorDone";
-const READABLE_ITERATOR_DESTROY_ON_RETURN_KEY: &[u8] = b"__perryReadableIteratorDestroyOnReturn";
+const READABLE_ITERATOR_TAIL_KEY: IteratorKey = IteratorKey(Slot::WritableFinal);
+const READABLE_ITERATOR_DONE_KEY: IteratorKey = IteratorKey(Slot::WritableBuffered);
+const READABLE_ITERATOR_DESTROY_ON_RETURN_KEY: IteratorKey = IteratorKey(Slot::WritableWriting);
 // True-async iterator state (replaces the old block-draining snapshot model).
 // The iterator attaches PERSISTENT `data`/`end`/`error` listeners on the stream
 // and buffers delivered chunks into this iterator-local queue; `next()` pulls
 // from the queue or returns a pending promise resolved by the next event. This
 // suspends on the event loop instead of synchronously spinning macrotasks, so
 // it neither re-enters unrelated work nor prematurely ends a live stream.
-const READABLE_ITERATOR_QUEUE_KEY: &[u8] = b"__perryReadableIteratorQueue";
-const READABLE_ITERATOR_PENDING_KEY: &[u8] = b"__perryReadableIteratorPending";
-const READABLE_ITERATOR_ENDED_KEY: &[u8] = b"__perryReadableIteratorEnded";
-const READABLE_ITERATOR_ERROR_KEY: &[u8] = b"__perryReadableIteratorError";
-const READABLE_ITERATOR_ATTACHED_KEY: &[u8] = b"__perryReadableIteratorAttached";
+const READABLE_ITERATOR_QUEUE_KEY: IteratorKey = IteratorKey(Slot::WritableSync);
+const READABLE_ITERATOR_PENDING_KEY: IteratorKey = IteratorKey(Slot::WritableBufferProcessing);
+const READABLE_ITERATOR_ENDED_KEY: IteratorKey = IteratorKey(Slot::WritableOption);
+const READABLE_ITERATOR_ERROR_KEY: IteratorKey = IteratorKey(Slot::WritableWriteCallback);
+const READABLE_ITERATOR_ATTACHED_KEY: IteratorKey =
+    IteratorKey(Slot::WritablePendingFinishCallback);
 /// See [`left_by_loop`].
 const READABLE_LEFT_KEY: &[u8] = b"__perryReadableLeftByLoop";
 /// The iterator feeds a stage of `pipeline()` or `compose()`.
-const READABLE_ITERATOR_STAGE_KEY: &[u8] = b"__perryReadableIteratorStage";
+const READABLE_ITERATOR_STAGE_KEY: IteratorKey = IteratorKey(Slot::WritableFinalInvoked);
 /// The listener [`hold_error_listener`] gave the iterated stream.
-const READABLE_ITERATOR_HOLDS_ERROR_KEY: &[u8] = b"__perryReadableIteratorHoldsError";
+const READABLE_ITERATOR_HOLDS_ERROR_KEY: IteratorKey = IteratorKey(Slot::TransformCallback);
 /// Marks a readable that is NOT a node:stream Readable — an `fs` read stream or a
 /// child's `stdout`/`stderr`. Those keep their own listener registry and stay
 /// paused until `resume()` is called on the object itself, so the iterator has to
@@ -41,10 +42,35 @@ const FOREIGN_READABLE_KEY: &[u8] = b"__perryForeignReadable";
 /// does) would never be called. With this flag the iterator attaches and
 /// detaches through `stream.on(...)` / `stream.off(...)` instead.
 const METHOD_LISTENER_READABLE_KEY: &[u8] = b"__perryMethodListenerReadable";
-const READABLE_ITERATOR_DATA_CB_KEY: &[u8] = b"__perryReadableIteratorDataCb";
-const READABLE_ITERATOR_END_CB_KEY: &[u8] = b"__perryReadableIteratorEndCb";
-const READABLE_ITERATOR_CLOSE_CB_KEY: &[u8] = b"__perryReadableIteratorCloseCb";
-const READABLE_ITERATOR_ERROR_CB_KEY: &[u8] = b"__perryReadableIteratorErrorCb";
+const READABLE_ITERATOR_DATA_CB_KEY: IteratorKey = IteratorKey(Slot::TransformFlush);
+const READABLE_ITERATOR_END_CB_KEY: IteratorKey = IteratorKey(Slot::TransformEndPending);
+const READABLE_ITERATOR_CLOSE_CB_KEY: IteratorKey = IteratorKey(Slot::FinishScheduled);
+const READABLE_ITERATOR_ERROR_CB_KEY: IteratorKey = IteratorKey(Slot::WritableNeedDrain);
+
+/// A key of the iterator's private state: a word of a stream record
+/// ([`super::state_record`]) that the iterator carries. The words chosen mean
+/// nothing on an object that is no stream.
+#[derive(Clone, Copy)]
+struct IteratorKey(Slot);
+
+impl StateKey for IteratorKey {
+    /// A stream's record is none: `next` can be called on a stream, whose
+    /// words mean something else.
+    fn read(self, iterator: f64) -> Option<f64> {
+        let [word, readable, writable] =
+            read_slots(iterator, [self.0, READABLE_FLAG_KEY, WRITABLE_FLAG_KEY]);
+        (word.to_bits() != TAG_UNDEFINED
+            && readable.to_bits() == TAG_UNDEFINED
+            && writable.to_bits() == TAG_UNDEFINED)
+            .then_some(word)
+    }
+
+    fn write(self, iterator: f64, value: f64) {
+        if !is_classic_stream_instance_value(iterator) {
+            write_slot(iterator, self.0, value);
+        }
+    }
+}
 
 fn readable_iterator_done() -> f64 {
     resolved_promise(iterator_result(f64::from_bits(TAG_UNDEFINED), true))
@@ -175,7 +201,7 @@ fn emit_read_chunk(stream: &RuntimeHandle<'_>, chunk: &RuntimeHandle<'_>) {
 
 /// The loop is over, and its stream stays: whoever listens gets the rest.
 fn leave_source(iterator: f64) {
-    let stream = crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY);
+    let stream = READABLE_ITERATOR_STREAM_KEY;
     let Some(stream) = get_hidden_value(iterator, stream) else {
         return;
     };
@@ -330,7 +356,7 @@ fn last_answer(iterator: f64, stream: f64) -> Option<f64> {
     if has_truthy_hidden(stream, Slot::IteratorCallsQueued)
         || !super::state_record::has_record(stream)
     {
-        let tail = crate::runtime_state_key!(READABLE_ITERATOR_TAIL_KEY);
+        let tail = READABLE_ITERATOR_TAIL_KEY;
         if let Some(tail) = get_hidden_value(iterator, tail).filter(|tail| is_waiting(*tail)) {
             return Some(tail);
         }
@@ -345,7 +371,7 @@ fn queue_behind(iterator: f64, last: f64, call: *const crate::closure::JsFunctio
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
     let last = scope.root_nanbox_f64(last);
-    let stream = crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY);
+    let stream = READABLE_ITERATOR_STREAM_KEY;
     if let Some(stream) = get_hidden_value(iterator.get_nanbox_f64(), stream) {
         set_hidden_value(stream, Slot::IteratorCallsQueued, f64::from_bits(TAG_TRUE));
     }
@@ -355,7 +381,7 @@ fn queue_behind(iterator: f64, last: f64, call: *const crate::closure::JsFunctio
     crate::promise::js_promise_attach_handlers(promise_ptr(last.get_nanbox_f64()), call(), call());
     set_hidden_value(
         iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_TAIL_KEY),
+        READABLE_ITERATOR_TAIL_KEY,
         then.get_nanbox_f64(),
     );
     then.get_nanbox_f64()
@@ -372,7 +398,7 @@ fn answer_turn(closure: *const ClosureHeader, answer: f64) -> f64 {
         js_closure_get_capture_f64(closure, i)
     };
     let answer = scope.root_nanbox_f64(answer);
-    let stream = crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY);
+    let stream = READABLE_ITERATOR_STREAM_KEY;
     let read = get_hidden_value(capture(0), stream)
         .and_then(read_record)
         .filter(|read| {
@@ -422,46 +448,33 @@ fn destroy_on_return_from_options(opts: f64) -> bool {
 }
 
 fn iterator_destroys_on_return(iterator: f64) -> bool {
-    get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_DESTROY_ON_RETURN_KEY),
-    )
-    .is_none_or(|value| crate::value::js_is_truthy(value) != 0)
+    get_hidden_value(iterator, READABLE_ITERATOR_DESTROY_ON_RETURN_KEY)
+        .is_none_or(|value| crate::value::js_is_truthy(value) != 0)
 }
 
 fn iterator_has_yielded(iterator: f64) -> bool {
-    get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_INDEX_KEY),
-    )
-    .and_then(jsvalue_as_f64)
-    .is_some_and(|index| index > 0.0)
+    get_hidden_value(iterator, READABLE_ITERATOR_INDEX_KEY)
+        .and_then(jsvalue_as_f64)
+        .is_some_and(|index| index > 0.0)
 }
 
 /// Record that a chunk has been handed to the consumer (drives
 /// `iterator_has_yielded`, which gates `return()`'s destroyOnReturn teardown).
 fn note_yield(iterator: f64) {
     if !iterator_has_yielded(iterator) {
-        set_hidden_value(
-            iterator,
-            crate::runtime_state_key!(READABLE_ITERATOR_INDEX_KEY),
-            1.0,
-        );
+        set_hidden_value(iterator, READABLE_ITERATOR_INDEX_KEY, 1.0);
     }
 }
 
 fn iterator_is_done(iterator: f64) -> bool {
-    get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_DONE_KEY),
-    )
-    .is_some_and(|v| crate::value::js_is_truthy(v) != 0)
+    get_hidden_value(iterator, READABLE_ITERATOR_DONE_KEY)
+        .is_some_and(|v| crate::value::js_is_truthy(v) != 0)
 }
 
 fn iterator_mark_done(iterator: f64) {
     set_hidden_value(
         iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_DONE_KEY),
+        READABLE_ITERATOR_DONE_KEY,
         f64::from_bits(TAG_TRUE),
     );
 }
@@ -469,26 +482,20 @@ fn iterator_mark_done(iterator: f64) {
 // ── iterator-local queue / pending-slot / state accessors ──────────────────
 
 fn iterator_enqueue(iterator: f64, chunk: f64) {
-    let existing = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_QUEUE_KEY),
-    )
-    .filter(|v| is_array_like_value(*v))
-    .unwrap_or_else(|| box_pointer(crate::array::js_array_alloc(0) as *const u8));
+    let existing = get_hidden_value(iterator, READABLE_ITERATOR_QUEUE_KEY)
+        .filter(|v| is_array_like_value(*v))
+        .unwrap_or_else(|| box_pointer(crate::array::js_array_alloc(0) as *const u8));
     let arr = raw_ptr_from_value(existing) as *mut crate::array::ArrayHeader;
     let arr = crate::array::js_array_push_f64(arr, chunk);
     set_hidden_value(
         iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_QUEUE_KEY),
+        READABLE_ITERATOR_QUEUE_KEY,
         box_pointer(arr as *const u8),
     );
 }
 
 fn iterator_dequeue(iterator: f64) -> Option<f64> {
-    let value = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_QUEUE_KEY),
-    )?;
+    let value = get_hidden_value(iterator, READABLE_ITERATOR_QUEUE_KEY)?;
     if !is_array_like_value(value) {
         return None;
     }
@@ -511,17 +518,14 @@ fn iterator_dequeue(iterator: f64) -> Option<f64> {
 
 /// Append a pending pull to the back of the FIFO queue.
 fn iterator_push_pending(iterator: f64, promise: *mut crate::promise::Promise) {
-    let existing = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_PENDING_KEY),
-    )
-    .filter(|v| is_array_like_value(*v))
-    .unwrap_or_else(|| box_pointer(crate::array::js_array_alloc(0) as *const u8));
+    let existing = get_hidden_value(iterator, READABLE_ITERATOR_PENDING_KEY)
+        .filter(|v| is_array_like_value(*v))
+        .unwrap_or_else(|| box_pointer(crate::array::js_array_alloc(0) as *const u8));
     let arr = raw_ptr_from_value(existing) as *mut crate::array::ArrayHeader;
     let arr = crate::array::js_array_push_f64(arr, box_pointer(promise as *const u8));
     set_hidden_value(
         iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_PENDING_KEY),
+        READABLE_ITERATOR_PENDING_KEY,
         box_pointer(arr as *const u8),
     );
 }
@@ -529,10 +533,7 @@ fn iterator_push_pending(iterator: f64, promise: *mut crate::promise::Promise) {
 /// Take the oldest pending pull off the front of the FIFO queue, or `None`
 /// when no `next()` is currently awaiting.
 fn iterator_shift_pending(iterator: f64) -> Option<*mut crate::promise::Promise> {
-    let value = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_PENDING_KEY),
-    )?;
+    let value = get_hidden_value(iterator, READABLE_ITERATOR_PENDING_KEY)?;
     if !is_array_like_value(value) {
         return None;
     }
@@ -547,15 +548,12 @@ fn iterator_shift_pending(iterator: f64) -> Option<*mut crate::promise::Promise>
 
 /// Whether any `next()` is currently awaiting a chunk.
 fn iterator_has_pending(iterator: f64) -> bool {
-    get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_PENDING_KEY),
-    )
-    .filter(|v| is_array_like_value(*v))
-    .is_some_and(|v| {
-        let arr = raw_ptr_from_value(v) as *mut crate::array::ArrayHeader;
-        crate::array::js_array_length(arr) != 0
-    })
+    get_hidden_value(iterator, READABLE_ITERATOR_PENDING_KEY)
+        .filter(|v| is_array_like_value(*v))
+        .is_some_and(|v| {
+            let arr = raw_ptr_from_value(v) as *mut crate::array::ArrayHeader;
+            crate::array::js_array_length(arr) != 0
+        })
 }
 
 /// Resolve every outstanding pending pull with `{done:true}` (used on `end` and
@@ -578,41 +576,30 @@ fn iterator_reject_all_pending(iterator: f64, reason: f64) {
 }
 
 fn iterator_stream_ended(iterator: f64) -> bool {
-    has_truthy_hidden(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_ENDED_KEY),
-    )
+    has_truthy_hidden(iterator, READABLE_ITERATOR_ENDED_KEY)
 }
 
 fn iterator_set_stream_ended(iterator: f64) {
     set_hidden_value(
         iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_ENDED_KEY),
+        READABLE_ITERATOR_ENDED_KEY,
         f64::from_bits(TAG_TRUE),
     );
 }
 
 /// `destroy()` came before 'end'. node's iterator takes no chunk from such a
 /// stream, not even a buffered one: it waits for 'error' or 'close'. Asked for
-/// every chunk, so the stream's flag goes first: it is a slot of its record,
-/// and what the iterator keeps is looked up by name.
+/// every chunk, so the stream's flag goes first.
 fn iterator_source_was_cut(iterator: f64, stream: f64) -> bool {
     stream_destroyed(stream) && !iterator_stream_ended(iterator)
 }
 
 fn iterator_stored_error(iterator: f64) -> Option<f64> {
-    get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_ERROR_KEY),
-    )
+    get_hidden_value(iterator, READABLE_ITERATOR_ERROR_KEY)
 }
 
 fn iterator_set_error(iterator: f64, err: f64) {
-    set_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_ERROR_KEY),
-        err,
-    );
+    set_hidden_value(iterator, READABLE_ITERATOR_ERROR_KEY, err);
 }
 
 // ── persistent stream-event listeners feeding the iterator ─────────────────
@@ -740,10 +727,8 @@ fn resolve_pull(pending: *mut crate::promise::Promise, chunk: f64) {
 /// `destroy()`, node's loop goes on with what that holds, so the pulls that
 /// wait get it first, the oldest one the first chunk.
 fn hand_out_rest_to_pulls(iterator: &RuntimeHandle<'_>) {
-    let Some(stream) = get_hidden_value(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    ) else {
+    let Some(stream) = get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY)
+    else {
         return;
     };
     follow_replaced_state(stream);
@@ -784,10 +769,7 @@ extern "C" fn ns_readable_iter_on_data(
     if iterator_is_done(iterator) {
         return f64::from_bits(TAG_UNDEFINED);
     }
-    let stream = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    );
+    let stream = get_hidden_value(iterator, READABLE_ITERATOR_STREAM_KEY);
     if stream.is_some_and(|stream| {
         iterator_source_was_cut(iterator, stream) && !read_more::has_rest(stream)
     }) {
@@ -872,7 +854,7 @@ fn had_ended_when_closed(iterator: f64, stream: f64) -> bool {
     if readable_chunks_nonempty(stream) {
         return false;
     }
-    let late = crate::runtime_state_key!(READABLE_ITERATOR_LATE_KEY);
+    let late = READABLE_ITERATOR_LATE_KEY;
     let from_array = get_hidden_value(stream, Slot::ReadableLivePush)
         .is_some_and(|live| live.to_bits() == TAG_FALSE);
     has_truthy_hidden(stream, hidden_ended_key())
@@ -896,10 +878,7 @@ extern "C" fn ns_readable_iter_on_close(
         && !iterator_stream_ended(iterator.get_nanbox_f64())
         && iterator_stored_error(iterator.get_nanbox_f64()).is_none()
     {
-        let stream = get_hidden_value(
-            iterator.get_nanbox_f64(),
-            crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-        );
+        let stream = get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY);
         let errored = stream.and_then(errored_value);
         if errored.is_none()
             && iterator_has_pending(iterator.get_nanbox_f64())
@@ -935,7 +914,7 @@ fn attach_iterator_listener(
     stream: f64,
     event: &[u8],
     info: *const crate::closure::JsFunctionInfo,
-    store_key: &'static [u8],
+    store_key: IteratorKey,
 ) {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
@@ -943,8 +922,7 @@ fn attach_iterator_listener(
     let cb = js_closure_alloc(info, 1);
     js_closure_set_capture_f64(cb, 0, iterator.get_nanbox_f64());
     let cb = scope.root_nanbox_f64(box_pointer(cb as *const u8));
-    let key = hidden_key(store_key);
-    set_hidden_value(iterator.get_nanbox_f64(), key, cb.get_nanbox_f64());
+    set_hidden_value(iterator.get_nanbox_f64(), store_key, cb.get_nanbox_f64());
     if uses_method_listeners(stream.get_nanbox_f64()) {
         call_stream_listener_method(
             stream.get_nanbox_f64(),
@@ -992,7 +970,7 @@ fn gives_text(stream: f64) -> bool {
 }
 
 fn iterator_reads_text(iterator: f64) -> bool {
-    let attached = crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY);
+    let attached = READABLE_ITERATOR_ATTACHED_KEY;
     get_hidden_value(iterator, attached).is_some_and(|v| v.to_bits() == READS_TEXT.to_bits())
 }
 
@@ -1003,7 +981,7 @@ extern "C" fn ns_readable_iter_on_readable(
 ) -> f64 {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator_from_listener(closure));
-    let key = crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY);
+    let key = READABLE_ITERATOR_STREAM_KEY;
     let Some(stream) = get_hidden_value(iterator.get_nanbox_f64(), key) else {
         return f64::from_bits(TAG_UNDEFINED);
     };
@@ -1036,15 +1014,12 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
     let stream = scope.root_nanbox_f64(stream);
-    if has_truthy_hidden(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY),
-    ) {
+    if has_truthy_hidden(iterator.get_nanbox_f64(), READABLE_ITERATOR_ATTACHED_KEY) {
         return;
     }
     set_hidden_value(
         iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY),
+        READABLE_ITERATOR_ATTACHED_KEY,
         f64::from_bits(TAG_TRUE),
     );
 
@@ -1052,7 +1027,7 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     if gives_text(stream.get_nanbox_f64()) {
         set_hidden_value(
             iterator.get_nanbox_f64(),
-            crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY),
+            READABLE_ITERATOR_ATTACHED_KEY,
             READS_TEXT,
         );
         attach_iterator_listener(
@@ -1156,7 +1131,7 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
             } else if readable_side_flag(stream.get_nanbox_f64(), Slot::Closed) {
                 // `_destroy` is done and may have dropped the error: settle as
                 // on 'close', after the 'error' that is queued if it did not.
-                let on_close = crate::runtime_state_key!(READABLE_ITERATOR_CLOSE_CB_KEY);
+                let on_close = READABLE_ITERATOR_CLOSE_CB_KEY;
                 if let Some(listener) = get_hidden_value(iterator.get_nanbox_f64(), on_close) {
                     crate::builtins::js_queue_microtask(raw_ptr_from_value(listener) as i64);
                 }
@@ -1195,20 +1170,11 @@ fn iterator_ensure_attached(iterator: f64, stream: f64) {
     resume_iterator_source(stream.get_nanbox_f64());
 }
 
-fn remove_iterator_listener(
-    iterator: f64,
-    stream: f64,
-    event: &[u8],
-    store_key: crate::runtime_state_key::NamedStateKey,
-) {
+fn remove_iterator_listener(iterator: f64, stream: f64, event: &[u8], store_key: IteratorKey) {
     if let Some(cb_value) = get_hidden_value(iterator, store_key) {
         if uses_method_listeners(stream) {
             call_stream_listener_method(stream, crate::runtime_state_key!(b"off"), event, cb_value);
-            set_hidden_value(
-                iterator,
-                hidden_key(store_key.bytes),
-                f64::from_bits(TAG_UNDEFINED),
-            );
+            set_hidden_value(iterator, store_key, f64::from_bits(TAG_UNDEFINED));
             return;
         }
         let scope = RuntimeHandleScope::new();
@@ -1219,7 +1185,7 @@ fn remove_iterator_listener(
         remove_stream_listener_for_event(stream.get_nanbox_f64(), event, cb_value.get_nanbox_f64());
         set_hidden_value(
             iterator.get_nanbox_f64(),
-            hidden_key(store_key.bytes),
+            store_key,
             f64::from_bits(TAG_UNDEFINED),
         );
     }
@@ -1232,36 +1198,18 @@ fn remove_chunk_listener(iterator: f64, stream: f64) {
     } else {
         b"data"
     };
-    let key = crate::runtime_state_key!(READABLE_ITERATOR_DATA_CB_KEY);
+    let key = READABLE_ITERATOR_DATA_CB_KEY;
     remove_iterator_listener(iterator, stream, event, key);
 }
 
 fn iterator_remove_listeners(iterator: f64) {
-    let Some(stream) = get_hidden_value(
-        iterator,
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    ) else {
+    let Some(stream) = get_hidden_value(iterator, READABLE_ITERATOR_STREAM_KEY) else {
         return;
     };
     remove_chunk_listener(iterator, stream);
-    remove_iterator_listener(
-        iterator,
-        stream,
-        b"end",
-        crate::runtime_state_key!(READABLE_ITERATOR_END_CB_KEY),
-    );
-    remove_iterator_listener(
-        iterator,
-        stream,
-        b"error",
-        crate::runtime_state_key!(READABLE_ITERATOR_ERROR_CB_KEY),
-    );
-    remove_iterator_listener(
-        iterator,
-        stream,
-        b"close",
-        crate::runtime_state_key!(READABLE_ITERATOR_CLOSE_CB_KEY),
-    );
+    remove_iterator_listener(iterator, stream, b"end", READABLE_ITERATOR_END_CB_KEY);
+    remove_iterator_listener(iterator, stream, b"error", READABLE_ITERATOR_ERROR_CB_KEY);
+    remove_iterator_listener(iterator, stream, b"close", READABLE_ITERATOR_CLOSE_CB_KEY);
 }
 
 /// Run microtasks until the promise a source's `return()` gave settles.
@@ -1371,10 +1319,7 @@ extern "C" fn ns_readable_iterator_next(
 ) -> f64 {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(this_value(closure, this));
-    let stream = get_hidden_value(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    );
+    let stream = get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY);
     let last = stream.and_then(|stream| {
         last_answer(iterator.get_nanbox_f64(), stream).or_else(|| {
             // Behind all that another iterator asked for before.
@@ -1400,7 +1345,7 @@ extern "C" fn next_in_turn(
     let scope = RuntimeHandleScope::new();
     let turn = scope.root_nanbox_f64(box_pointer(closure as *const u8));
     let iterator = js_closure_get_capture_f64(closure, 0);
-    let stream = crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY);
+    let stream = READABLE_ITERATOR_STREAM_KEY;
     let answer = next_now(iterator, get_hidden_value(iterator, stream));
     answer_turn(
         raw_ptr_from_value(turn.get_nanbox_f64()) as *const ClosureHeader,
@@ -1430,10 +1375,7 @@ fn next_now(iterator: f64, stream: Option<f64>) -> f64 {
         || constructors::reads_a_source(stream.get_nanbox_f64())
             && (!has_writable_side(stream.get_nanbox_f64())
                 || writable_side_ended(stream.get_nanbox_f64()))
-            && !has_truthy_hidden(
-                iterator.get_nanbox_f64(),
-                crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY),
-            )
+            && !has_truthy_hidden(iterator.get_nanbox_f64(), READABLE_ITERATOR_ATTACHED_KEY)
     {
         return next_of_source(&iterator, &stream, reads);
     }
@@ -1547,7 +1489,7 @@ fn next_of_source(iterator: &RuntimeHandle<'_>, stream: &RuntimeHandle<'_>, read
     if !reads {
         // This path attaches no listeners, and a source that fails destroys the
         // stream with its error.
-        let held = crate::runtime_state_key!(READABLE_ITERATOR_HOLDS_ERROR_KEY);
+        let held = READABLE_ITERATOR_HOLDS_ERROR_KEY;
         if !has_truthy_hidden(iterator.get_nanbox_f64(), held) {
             let listener = hold_error_listener(stream.get_nanbox_f64());
             set_hidden_value(iterator.get_nanbox_f64(), held, listener);
@@ -1614,7 +1556,7 @@ fn wait_for_chunk(iterator: &RuntimeHandle<'_>, stream: &RuntimeHandle<'_>, cut:
     let first = !iterator_has_pending(iterator.get_nanbox_f64());
     promise.with_mut_ptr(|p| iterator_push_pending(iterator.get_nanbox_f64(), p));
     if cut && first {
-        let late = crate::runtime_state_key!(READABLE_ITERATOR_LATE_KEY);
+        let late = READABLE_ITERATOR_LATE_KEY;
         set_hidden_value(iterator.get_nanbox_f64(), late, f64::from_bits(TAG_TRUE));
     } else if !cut && !iterator_reads_text(iterator.get_nanbox_f64()) {
         resume_iterator_source(stream.get_nanbox_f64());
@@ -1651,17 +1593,14 @@ extern "C" fn ns_readable_iterator_return(
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(this_value(closure, this));
     // It waits for the calls before it, and for the pulls of the listeners.
-    let stream = get_hidden_value(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    );
+    let stream = get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY);
     let last = stream
         .and_then(|stream| last_answer(iterator.get_nanbox_f64(), stream))
         .or_else(|| {
             if !iterator_has_pending(iterator.get_nanbox_f64()) {
                 return None;
             }
-            let pending = crate::runtime_state_key!(READABLE_ITERATOR_PENDING_KEY);
+            let pending = READABLE_ITERATOR_PENDING_KEY;
             let queue = get_hidden_value(iterator.get_nanbox_f64(), pending)?;
             let queue = raw_ptr_from_value(queue) as *mut crate::array::ArrayHeader;
             let count = crate::array::js_array_length(queue);
@@ -1678,27 +1617,23 @@ fn return_now(iterator: f64) -> f64 {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
     let already_done = iterator_is_done(iterator.get_nanbox_f64());
-    let attached = has_truthy_hidden(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_ATTACHED_KEY),
-    );
+    let attached = has_truthy_hidden(iterator.get_nanbox_f64(), READABLE_ITERATOR_ATTACHED_KEY);
     let aborting =
         !already_done && attached && iterator_destroys_on_return(iterator.get_nanbox_f64());
     iterator_mark_done(iterator.get_nanbox_f64());
     if aborting {
         // Keep the existing error/close listeners until destroy completes.
         // An iterator's own AbortError is handled during generator cleanup.
-        if let Some(stream) = get_hidden_value(
-            iterator.get_nanbox_f64(),
-            crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-        ) {
+        if let Some(stream) =
+            get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY)
+        {
             let stream = scope.root_nanbox_f64(stream);
             remove_chunk_listener(iterator.get_nanbox_f64(), stream.get_nanbox_f64());
             remove_iterator_listener(
                 iterator.get_nanbox_f64(),
                 stream.get_nanbox_f64(),
                 b"end",
-                crate::runtime_state_key!(READABLE_ITERATOR_END_CB_KEY),
+                READABLE_ITERATOR_END_CB_KEY,
             );
         }
     } else {
@@ -1709,14 +1644,13 @@ fn return_now(iterator: f64) -> f64 {
         && (iterator_has_yielded(iterator.get_nanbox_f64()) || attached)
         && iterator_destroys_on_return(iterator.get_nanbox_f64())
     {
-        if let Some(stream) = get_hidden_value(
-            iterator.get_nanbox_f64(),
-            crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-        ) {
+        if let Some(stream) =
+            get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY)
+        {
             let stream = scope.root_nanbox_f64(stream);
             let reason = scope.root_nanbox_f64(f64::from_bits(TAG_UNDEFINED));
             // A stage may leave its input early: that is no error of the pipeline.
-            let stage = crate::runtime_state_key!(READABLE_ITERATOR_STAGE_KEY);
+            let stage = READABLE_ITERATOR_STAGE_KEY;
             if !is_finished(stream.get_nanbox_f64())
                 && !has_truthy_hidden(iterator.get_nanbox_f64(), stage)
             {
@@ -1724,7 +1658,7 @@ fn return_now(iterator: f64) -> f64 {
                 let left = crate::runtime_state_key!(READABLE_LEFT_KEY);
                 set_hidden_value(stream.get_nanbox_f64(), left, f64::from_bits(TAG_TRUE));
             }
-            let held = crate::runtime_state_key!(READABLE_ITERATOR_HOLDS_ERROR_KEY);
+            let held = READABLE_ITERATOR_HOLDS_ERROR_KEY;
             if !aborting && !has_truthy_hidden(iterator.get_nanbox_f64(), held) {
                 // `_destroy` can fail, which only the loop could have heard.
                 hold_error_listener(stream.get_nanbox_f64());
@@ -1816,13 +1750,10 @@ fn install_async_iterator_symbol(target: f64, info: *const crate::closure::JsFun
     });
 }
 
-fn set_rooted_iterator_value(iterator: &RuntimeHandle<'_>, key_bytes: &'static [u8], value: f64) {
+fn set_rooted_iterator_value(iterator: &RuntimeHandle<'_>, key: IteratorKey, value: f64) {
     let scope = RuntimeHandleScope::new();
     let value = scope.root_nanbox_f64(value);
-    let key = scope.root_string_ptr(hidden_key(key_bytes));
-    key.with_mut_ptr(|key| {
-        set_hidden_value(iterator.get_nanbox_f64(), key, value.get_nanbox_f64())
-    });
+    set_hidden_value(iterator.get_nanbox_f64(), key, value.get_nanbox_f64());
 }
 
 pub(super) fn build_readable_async_iterator(stream: f64, destroy_on_return: bool) -> f64 {
@@ -1897,7 +1828,7 @@ pub(crate) fn held_readable_iterator(stream: f64) -> Option<f64> {
     hold_error_listener(stream.get_nanbox_f64());
     let iterator = build_readable_async_iterator(stream.get_nanbox_f64(), true);
     let iterator = scope.root_nanbox_f64(iterator);
-    let stage = crate::runtime_state_key!(READABLE_ITERATOR_STAGE_KEY);
+    let stage = READABLE_ITERATOR_STAGE_KEY;
     set_hidden_value(iterator.get_nanbox_f64(), stage, f64::from_bits(TAG_TRUE));
     Some(iterator.get_nanbox_f64())
 }
@@ -1923,11 +1854,8 @@ pub(super) fn hold_error_listener(stream: f64) -> f64 {
 fn release_error_listener(iterator: f64) {
     let scope = RuntimeHandleScope::new();
     let iterator = scope.root_nanbox_f64(iterator);
-    let held = crate::runtime_state_key!(READABLE_ITERATOR_HOLDS_ERROR_KEY);
-    let stream = get_hidden_value(
-        iterator.get_nanbox_f64(),
-        crate::runtime_state_key!(READABLE_ITERATOR_STREAM_KEY),
-    );
+    let held = READABLE_ITERATOR_HOLDS_ERROR_KEY;
+    let stream = get_hidden_value(iterator.get_nanbox_f64(), READABLE_ITERATOR_STREAM_KEY);
     // The 'error' of a stream that has failed is still to come.
     let stream = stream.filter(|stream| errored_value(*stream).is_none());
     if let Some(stream) = stream.filter(|_| has_truthy_hidden(iterator.get_nanbox_f64(), held)) {
