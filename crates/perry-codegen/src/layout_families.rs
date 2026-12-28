@@ -2124,7 +2124,7 @@ pub type Colours = Table<String, (u32, u32), 4>;
 
 impl ProgramLayouts {
     /// The families whose parent chain reaches `class_id`, by class id.
-    pub(crate) fn descending_from(&self, class_id: u32) -> Vec<&FamilyLayout> {
+    pub fn descending_from(&self, class_id: u32) -> Vec<&FamilyLayout> {
         let found = self.find_descending(class_id);
         crate::read_log::note(|| Query::Descending(class_id), || hash_of(&found));
         found

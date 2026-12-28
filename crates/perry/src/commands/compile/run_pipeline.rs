@@ -994,6 +994,22 @@ fn compile_target(
                     opts.static_shape_ids.extend(finals.iter().cloned());
                 }
             }
+            if std::env::var("PERRY_DOE").is_ok_and(|v| v.contains('D')) {
+                for cid in class_ids.iter() {
+                    let below = opts.program_layouts.descending_from(*cid);
+                    if below.len() > 9 {
+                        continue;
+                    }
+                    let finals = below
+                        .iter()
+                        .filter_map(|family| class_final_shapes.get(&family.class_id))
+                        .flatten()
+                        .filter(|(shape, _)| {
+                            matches!(shape.proto, perry_codegen::BirthProto::Prototype(..))
+                        });
+                    opts.static_shape_ids.extend(finals.cloned());
+                }
+            }
             opts.static_shape_ids.sort();
             opts.static_shape_ids.dedup();
             opts.program_class_shape_ids =

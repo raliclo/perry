@@ -19,16 +19,19 @@ enum Contract {
 #[derive(Default)]
 pub struct ConstructorContracts {
     contracts: BTreeMap<Symbol, Contract>,
-    new_target: BTreeMap<Symbol, NewTarget>,
+    /// By class id: what decides whether its construction reads `new.target`.
+    new_target: BTreeMap<u32, (Symbol, NewTarget)>,
 }
 
 /// Who answers whether constructing a class can read `new.target`.
+#[derive(Clone, Copy, PartialEq)]
 enum NewTarget {
+    /// Its own constructor may.
     Reads,
-    /// Neither its constructor nor a class above it.
+    /// Its constructor does not, and it extends nothing.
     Free,
-    /// Its constructor does not: the class above it decides.
-    Parent(Symbol),
+    /// Its constructor does not: the class it extends decides.
+    Parent,
 }
 
 /// The only graph-wide constructor data needed during parallel codegen.
@@ -64,25 +67,20 @@ impl ConstructorContracts {
         }
         for class in &module.classes {
             let reads = class.native_extends.is_some()
-                || class.extends_expr.is_some()
                 || class
                     .constructor
                     .as_ref()
                     .is_some_and(|c| crate::lower_call::ctor_body_uses_new_target(&c.body));
-            let above = match class.extends_name.as_deref() {
-                _ if reads => NewTarget::Reads,
-                None if class.extends.is_none() && class.extends_expr.is_none() => NewTarget::Free,
-                None => NewTarget::Reads,
-                Some(name) => match (locals.get(name), imports.get(name)) {
-                    (Some(local), _) => NewTarget::Parent((prefix.to_owned(), local.name.clone())),
-                    (None, Some(imported)) => {
-                        NewTarget::Parent((imported.source_prefix.clone(), imported.name.clone()))
-                    }
-                    (None, None) => NewTarget::Reads,
-                },
+            let derived = class.extends.is_some()
+                || class.extends_name.is_some()
+                || class.extends_expr.is_some();
+            let answer = match (reads, derived) {
+                (true, _) => NewTarget::Reads,
+                (false, false) => NewTarget::Free,
+                (false, true) => NewTarget::Parent,
             };
-            self.new_target
-                .insert((prefix.to_owned(), class.name.clone()), above);
+            let symbol = (prefix.to_owned(), class.name.clone());
+            self.new_target.insert(class.id, (symbol, answer));
             let contract = if let Some(abi) = context_free_ctor_abi(class) {
                 Contract::Params(abi)
             } else {
@@ -121,16 +119,23 @@ impl ConstructorContracts {
     }
 
     /// Consume and drop the unresolved edges before any codegen options are built.
-    pub fn resolve(self) -> ResolvedConstructorContracts {
+    /// `unrelinked` holds the classes whose parent the program never replaces,
+    /// and that parent (`ProgramFacts::super_unrelinked`).
+    pub fn resolve(
+        self,
+        unrelinked: Option<&BTreeMap<u32, Option<u32>>>,
+    ) -> ResolvedConstructorContracts {
+        let none = BTreeMap::new();
+        let unrelinked = unrelinked.unwrap_or(&none);
         let mut resolved = BTreeMap::new();
         for symbol in self.contracts.keys() {
             resolve(symbol, &self.contracts, &mut resolved, &mut BTreeSet::new());
         }
         let new_target_free = self
             .new_target
-            .keys()
-            .filter(|symbol| new_target_free(symbol, &self.new_target))
-            .cloned()
+            .iter()
+            .filter(|(id, _)| new_target_free(**id, &self.new_target, unrelinked))
+            .map(|(_, (symbol, _))| symbol.clone())
             .collect();
         ResolvedConstructorContracts {
             abis: resolved,
@@ -139,14 +144,23 @@ impl ConstructorContracts {
     }
 }
 
-fn new_target_free(symbol: &Symbol, edges: &BTreeMap<Symbol, NewTarget>) -> bool {
-    let mut at = symbol;
+/// Whether no constructor that runs for `new` of class `id` reads
+/// `new.target`. The class above a class is the one the whole program proves
+/// its `extends` value is, for good; without that proof the answer is no.
+fn new_target_free(
+    mut id: u32,
+    classes: &BTreeMap<u32, (Symbol, NewTarget)>,
+    unrelinked: &BTreeMap<u32, Option<u32>>,
+) -> bool {
     // A cycle has no end: it answers like an unknown class.
     for _ in 0..64 {
-        match edges.get(at) {
-            Some(NewTarget::Free) => return true,
-            Some(NewTarget::Parent(parent)) => at = parent,
-            Some(NewTarget::Reads) | None => return false,
+        match classes.get(&id) {
+            Some((_, NewTarget::Free)) => return true,
+            Some((_, NewTarget::Parent)) => match unrelinked.get(&id) {
+                Some(Some(parent)) => id = *parent,
+                _ => return false,
+            },
+            Some((_, NewTarget::Reads)) | None => return false,
         }
     }
     false

@@ -52,7 +52,7 @@ for k in range(ROUNDS):
 if VG:
     for t in T:
         for s, v, n in CASES:
-            for q in ({max(1, int(n / 40)), max(2, int(n / 20))}): emit("count.jsonl", run(t, s, v, q, True))
+            for q in ({1} if n == 1 else {max(1, int(n / 40)), max(2, int(n / 20))}): emit("count.jsonl", run(t, s, v, q, True))
 bad = 0; want = {}
 rows = [json.loads(l) for l in open(OUT + "/rounds.jsonl")]
 for r in rows:

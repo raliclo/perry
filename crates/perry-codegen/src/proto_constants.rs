@@ -1699,6 +1699,9 @@ pub(crate) fn emit_family_run_proof(
         })
         .collect();
     let mut classes = classes;
+    if crate::doe('Z') {
+        eprintln!("doe D: names {names:?} class {class_id} {}", classes.len());
+    }
     if crate::doe('D') && names.first().and_then(|n| ctx.class_ids.get(n)) == Some(&class_id) {
         let known: Vec<u32> = names
             .iter()
@@ -1712,6 +1715,26 @@ pub(crate) fn emit_family_run_proof(
             .filter(|cid| !known.contains(cid))
             .collect();
         other.sort_unstable();
+        if crate::doe('Z') {
+            let family = |c: &u32| {
+                ctx.program_layouts
+                    .families
+                    .get(c)
+                    .map(|f| f.parent_class_id)
+            };
+            eprintln!(
+                "doe D: class {class_id} known {known:?} other {other:?} {property}@{pos} {:?}",
+                other
+                    .iter()
+                    .map(|c| (
+                        family(c),
+                        crate::codegen::static_shape_ids::static_prototype_layout(*c).is_some(),
+                        crate::codegen::static_prototype::program_add_chain(*c, &[property])
+                            .map(|c| c.len())
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
         if other.len() <= MAX_OTHER_MODULE_CLASSES {
             for (i, cid) in other.into_iter().enumerate() {
                 let pick = Pick {
