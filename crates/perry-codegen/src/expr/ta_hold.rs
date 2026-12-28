@@ -26,6 +26,14 @@
 //! A `const` local (VIEWHOLD1 Q4: `const buf = out.buf`) is a body local
 //! written outside loops only, so R-TA-HOLD-LOCAL holds it already.
 //!
+//! **Unproven stores.** A store into a binding declared `Uint8Array` whose
+//! receiver the facts do not prove (`new Uint8Array(buffer, at, n)` of a
+//! buffer from elsewhere) is a site too, as a view hold (`held_kind`). The
+//! declaration proves nothing, so the store tries the held pair first
+//! (`held_store`: the receiver is the binding's value, the index is below the
+//! held length; any value but a `Uint8Array` has length 0, **Total** below)
+//! and keeps its complete guarded store behind that test.
+//!
 //! **Which bodies.** Plain functions, methods and closures. Never a body
 //! that can be suspended and resumed in the middle of a loop: async and
 //! generator bodies, their state-machine closures (generator wrappers,
@@ -51,7 +59,8 @@
 //!   element access whose receiver has neither a typed-array kind nor a
 //!   static type (the generic `[[Get]]`/`[[Set]]` helper call). A method call
 //!   the lowering turns into inline code (`view.getUint32(..)`,
-//!   `Math.imul(..)`) is not a call. A refresh after each such call would
+//!   `Math.imul(..)`, `charCodeAt` of a binding declared `string`) is not a
+//!   call. A refresh after each such call would
 //!   cost more than the header loads it saves;
 //! - a hold is served once one iteration reaches one of its sites: with no
 //!   call on the main path (above) nothing refreshes it, so the entry
@@ -206,6 +215,29 @@ pub(crate) fn sabotaged_norefresh() -> bool {
 /// Control: every region is given back as if its proof had failed.
 fn sabotaged_refuse() -> bool {
     std::env::var("PERRY_TA_HOLD_SABOTAGE").as_deref() == Ok("refuse")
+}
+
+/// The kind the site `e` (`site`) can be held with: the proven one, or for a
+/// store into a declared `Uint8Array` the declared one (**Unproven stores**).
+fn held_kind(ctx: &FnCtx<'_>, e: &Expr, offset: u32) -> Option<u8> {
+    super::typed_element::hold_site_kind(ctx, offset).or_else(|| {
+        (matches!(e, Expr::Uint8ArraySet { .. })
+            && !ctx.disable_buffer_fast_path
+            && !super::typed_feedback_emission_enabled())
+        .then_some(1)
+    })
+}
+
+/// The live hold an unproven byte store into `object` may try first: the
+/// binding's home and its length and element base slots.
+pub(super) fn held_store(ctx: &FnCtx<'_>, object: &Expr) -> Option<(String, String, String)> {
+    let Expr::LocalGet(id) = object else {
+        return None;
+    };
+    let (len_slot, data_slot) = live_slots(ctx, *id, 1)?;
+    let holds = ctx.func.reg_counter().ta_holds();
+    let hold = holds.iter().find(|h| h.len_slot == len_slot)?;
+    Some((hold.source.clone(), len_slot, data_slot))
 }
 
 /// An element site `id[..]` with its element offset.
@@ -409,6 +441,19 @@ pub(crate) fn install(
                     if *entry != Some(kind) {
                         *entry = None;
                     }
+                }
+            }
+        });
+        // An unproven site adds a binding no proven site names; what it holds
+        // may be a view.
+        crate::collectors::for_each_expr_in_stmts(body, &mut |e| {
+            if let Some((id, offset)) = site(e) {
+                if super::typed_element::hold_site_kind(c, offset).is_none()
+                    && held_kind(c, e, offset).is_some()
+                    && !kinds.contains_key(&id)
+                {
+                    kinds.insert(id, Some(1));
+                    views.insert(id);
                 }
             }
         });
@@ -727,6 +772,9 @@ fn main_path_call(ctx: &FnCtx<'_>, e: &Expr) -> bool {
         // the lowering knows (DataView, Math, typed arrays); a call of a
         // method of a user object is a call.
         Expr::Call { callee, .. } => match callee.as_ref() {
+            Expr::PropertyGet {
+                object, property, ..
+            } if property == "charCodeAt" => !string_binding(ctx, object),
             Expr::PropertyGet { object, .. } => !builtin_receiver(ctx, object),
             _ => true,
         },
@@ -743,6 +791,12 @@ fn main_path_call(ctx: &FnCtx<'_>, e: &Expr) -> bool {
         | Expr::JsCallValue { .. } => true,
         _ => element_receiver(e).is_some_and(|object| generic_receiver(ctx, e, object)),
     }
+}
+
+/// A binding declared a string.
+fn string_binding(ctx: &FnCtx<'_>, object: &Expr) -> bool {
+    matches!(object, Expr::LocalGet(id)
+        if matches!(ctx.local_type_hint(id), Some(perry_hir::types::Type::String)))
 }
 
 /// A receiver whose methods the lowering turns into inline code or runtime
@@ -1065,10 +1119,9 @@ pub(crate) fn enter_loop(ctx: &mut FnCtx<'_>, stmt: &Stmt) -> bool {
                 call = Some(format!("{e:?}").chars().take(160).collect());
             }
             if let Some((id, offset)) = site(e) {
-                if let (Some(kind), Some((held_kind, hold))) = (
-                    super::typed_element::hold_site_kind(c, offset),
-                    c.ta_held.get(&id),
-                ) {
+                if let (Some(kind), Some((held_kind, hold))) =
+                    (held_kind(c, e, offset), c.ta_held.get(&id))
+                {
                     if *held_kind == kind
                         && !candidates.iter().any(|(i, _)| *i == id)
                         && !super::ta_resolve::is_resolved(c, id)

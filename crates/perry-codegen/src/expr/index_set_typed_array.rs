@@ -115,7 +115,7 @@ pub(super) fn lower_inline_dyn_typed_array_set(
     let array_end = ctx.block().label.clone();
     ctx.block().br(&done_label);
     ctx.current_block = slow_idx;
-    let kept = emit_dyn_index_set_runtime(ctx, obj_box, idx_d, val_double, strict);
+    let kept = emit_dyn_index_set_runtime(ctx, None, obj_box, idx_d, val_double, strict);
     let slow_end = ctx.block().label.clone();
     ctx.block().br(&done_label);
     ctx.current_block = done_idx;
@@ -143,7 +143,12 @@ pub(super) fn lower_dynamic_byte_store(
             return Ok(vals[2].clone());
         }
         Ok(emit_dyn_index_set_runtime(
-            ctx, &vals[0], &vals[1], &vals[2], strict,
+            ctx,
+            Some(object),
+            &vals[0],
+            &vals[1],
+            &vals[2],
+            strict,
         ))
     })
 }
@@ -153,12 +158,13 @@ pub(super) fn lower_dynamic_byte_store(
 /// `Uint8Array` (#10515, [`super::u8_buffer_read::emit_u8_cached_dyn_set`]).
 fn emit_dyn_index_set_runtime(
     ctx: &mut FnCtx<'_>,
+    object: Option<&perry_hir::Expr>,
     obj_box: &str,
     idx_d: &str,
     val_double: &str,
     strict: bool,
 ) -> String {
-    super::u8_buffer_read::emit_u8_cached_dyn_set(ctx, obj_box, idx_d, val_double, |ctx| {
+    super::u8_buffer_read::emit_u8_cached_dyn_set(ctx, object, obj_box, idx_d, val_double, |ctx| {
         emit_dyn_index_set_full(ctx, obj_box, idx_d, val_double, strict)
     })
 }
@@ -234,7 +240,7 @@ impl OwnDecline {
         // ---- slow: preserve the source function's assignment strictness ----
         let merge_label = ctx.block_label(self.merge_idx);
         ctx.current_block = self.slow_idx;
-        let kept = emit_dyn_index_set_runtime(ctx, obj_box, idx_d, val_double, strict);
+        let kept = emit_dyn_index_set_runtime(ctx, None, obj_box, idx_d, val_double, strict);
         let slow_end = ctx.block().label.clone();
         let done_idx = ctx.new_block("tav.set.done");
         let done_label = ctx.block_label(done_idx);

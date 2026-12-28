@@ -1009,6 +1009,7 @@ pub(crate) fn lower(
                         // kept across program code, the assignment's value.
                         Ok(super::u8_buffer_read::emit_u8_cached_dyn_set(
                             ctx,
+                            Some(array),
                             &a,
                             &key,
                             &val,
@@ -1549,6 +1550,10 @@ pub(crate) fn lower(
         _ => unreachable!("expr/mod.rs dispatched a variant not handled by this submodule"),
     }
 }
+
+#[cfg(test)]
+#[path = "declared_u8_hold_tests.rs"]
+mod declared_u8_hold_tests;
 
 #[cfg(test)]
 #[path = "uint8array_set_tonumber_tests.rs"]
