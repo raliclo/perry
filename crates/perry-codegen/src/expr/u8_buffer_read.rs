@@ -314,7 +314,7 @@ pub(crate) fn emit_u8_cached_get_value(
 /// runtime store kept, never the register it passed in.
 pub(crate) fn emit_u8_cached_dyn_set(
     ctx: &mut FnCtx<'_>,
-    object: &Expr,
+    object: Option<&Expr>,
     obj_box: &str,
     idx_d: &str,
     val_double: &str,

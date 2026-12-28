@@ -158,7 +158,7 @@ pub(super) fn lower_dynamic_byte_store(
 /// `Uint8Array` (#10515, [`super::u8_buffer_read::emit_u8_cached_dyn_set`]).
 fn emit_dyn_index_set_runtime(
     ctx: &mut FnCtx<'_>,
-    object: &perry_hir::Expr,
+    object: Option<&perry_hir::Expr>,
     obj_box: &str,
     idx_d: &str,
     val_double: &str,
