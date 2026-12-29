@@ -250,13 +250,17 @@ pub(super) unsafe fn der_input_pem(
             }
         })
     };
+    let refusal = match pem {
+        Some(_) => None,
+        None if encrypted => Some(BAD_DECRYPT),
+        None => Some(
+            pem::encode_string(labels[0], pem::LineEnding::LF, &der)
+                .map_or(UNSUPPORTED_KEY, |pem| key_refusal(&Zeroizing::new(pem))),
+        ),
+    };
     drop(der);
-    if pem.is_none() {
-        throw_key_refusal(if encrypted {
-            BAD_DECRYPT
-        } else {
-            UNSUPPORTED_KEY
-        });
+    if let Some(refusal) = refusal {
+        throw_key_refusal(refusal);
     }
     pem.map(private_pem_or_surrogate)
 }

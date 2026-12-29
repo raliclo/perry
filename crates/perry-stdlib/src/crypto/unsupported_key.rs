@@ -290,6 +290,7 @@ pub(crate) fn unsupported_key_type(pem: &str) -> Option<&'static str> {
 /// Why no key could be read from `pem`.
 pub(super) fn key_refusal(pem: &str) -> KeyRefusal {
     match unsupported_private_key(pem) {
+        _ if is_mismatched_pq_pem(pem) => INVALID_KEY,
         Some(_) => UNSUPPORTED_KEY_TYPE,
         None => UNSUPPORTED_KEY,
     }

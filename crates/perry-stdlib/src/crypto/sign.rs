@@ -478,9 +478,10 @@ pub unsafe extern "C-unwind" fn js_crypto_create_private_key_value(key_bits: f64
         None => match unsupported_private_key(&pem) {
             Some(key) => (key, ASYM_UNSUPPORTED),
             None => {
+                let refusal = key_refusal(&pem);
                 // The text may be a secret of another kind.
                 drop(pem);
-                throw_key_refusal(UNSUPPORTED_KEY)
+                throw_key_refusal(refusal)
             }
         },
     };

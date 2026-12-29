@@ -468,8 +468,8 @@ pub(super) fn rsa_public_key_to_pem(public_key: &RsaPublicKey) -> Option<String>
 }
 
 pub(crate) use crate::webcrypto::pq::{
-    PqAlgorithm, pq_decapsulate, pq_encapsulate, pq_private_key_from_pem, pq_private_pem,
-    pq_public_key_from_pem, pq_public_pem, pq_sign, pq_verify,
+    PqAlgorithm, is_mismatched_pq_pem, pq_decapsulate, pq_encapsulate, pq_private_key_from_pem,
+    pq_private_pem, pq_public_key_from_pem, pq_public_pem, pq_sign, pq_verify,
 };
 
 pub(super) const ED25519_PRIVATE_PREFIX: &str = "PERRY-ED25519-PRIVATE:";
@@ -1464,6 +1464,11 @@ pub(super) type KeyRefusal = (&'static str, &'static str);
 pub(super) const UNSUPPORTED_KEY: KeyRefusal = (
     "error:1E08010C:DECODER routines::unsupported",
     "ERR_OSSL_UNSUPPORTED",
+);
+/// The two halves of the key contradict each other.
+pub(super) const INVALID_KEY: KeyRefusal = (
+    "error:1C80009E:Provider routines::invalid key",
+    "ERR_OSSL_INVALID_KEY",
 );
 pub(super) const BAD_DECRYPT: KeyRefusal = (
     "error:1C800064:Provider routines::bad decrypt",

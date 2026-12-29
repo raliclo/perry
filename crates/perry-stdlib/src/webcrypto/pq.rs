@@ -218,13 +218,10 @@ fn akp_expanded_from_seed(algo: KeyAlgo, seed: &[u8]) -> Option<Zeroizing<Vec<u8
     Some(Zeroizing::new(expanded))
 }
 
-/// The seed-only PKCS#8 of a private key that has the seed, or the seed and
-/// the expanded key (RFC 9935, RFC 9881). `None` when the two do not match.
-pub(super) fn akp_seed_only_der(algo: KeyAlgo, der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+/// The seed and the expanded key of the private key `der` of `algo` that holds
+/// both (RFC 9935, RFC 9881).
+fn akp_seed_and_expanded(algo: KeyAlgo, der: &[u8]) -> Option<(&[u8], &[u8])> {
     use pkcs8::der::{Decode as _, Reader as _, SliceReader, asn1::OctetStringRef};
-    if akp_private_seed_and_public_from_der(algo, der).is_some() {
-        return Some(Zeroizing::new(der.to_vec()));
-    }
     let info = pkcs8::PrivateKeyInfoRef::from_der(der).ok()?;
     let mut both = SliceReader::new(info.private_key.as_bytes()).ok()?;
     let (seed, expanded) = both
@@ -241,8 +238,25 @@ pub(super) fn akp_seed_only_der(algo: KeyAlgo, der: &[u8]) -> Option<Zeroizing<V
         .ok()?
         .algorithm
         == info.algorithm;
-    let matches = akp_expanded_from_seed(algo, seed.as_bytes())?.as_slice() == expanded.as_bytes();
-    (same_algorithm && matches).then_some(seed_only)
+    same_algorithm.then_some((seed.as_bytes(), expanded.as_bytes()))
+}
+
+/// The first DER value of `bytes`. Node ignores what follows a key.
+fn first_der_value(bytes: &[u8]) -> Option<&[u8]> {
+    use pkcs8::der::{Reader as _, SliceReader};
+    SliceReader::new(bytes).ok()?.tlv_bytes().ok()
+}
+
+/// The seed-only PKCS#8 of a private key that has the seed, or the seed and
+/// the expanded key. `None` when the two do not match.
+pub(super) fn akp_seed_only_der(algo: KeyAlgo, der: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let der = first_der_value(der)?;
+    if akp_private_seed_and_public_from_der(algo, der).is_some() {
+        return Some(Zeroizing::new(der.to_vec()));
+    }
+    let (seed, expanded) = akp_seed_and_expanded(algo, der)?;
+    let matches = akp_expanded_from_seed(algo, seed)?.as_slice() == expanded;
+    matches.then(|| akp_der_pair_from_seed(algo, seed).map(|pair| Zeroizing::new(pair.0)))?
 }
 
 pub(super) fn akp_public_der_from_bytes(algo: KeyAlgo, public_bytes: &[u8]) -> Option<Vec<u8>> {
@@ -374,6 +388,22 @@ pub(crate) fn pq_private_key_from_pem(pem: &str) -> Option<(PqAlgorithm, Zeroizi
     PQ_ALGORITHMS
         .into_iter()
         .find_map(|algo| Some((PqAlgorithm(algo), akp_seed_only_der(algo, &der)?)))
+}
+
+/// Whether `pem` is an ML-KEM / ML-DSA `PRIVATE KEY` whose expanded key has the
+/// right length and is not the one of its seed.
+pub(crate) fn is_mismatched_pq_pem(pem: &str) -> bool {
+    let Some(der) = pem_decode("PRIVATE KEY", pem).map(Zeroizing::new) else {
+        return false;
+    };
+    let mismatched = |algo| {
+        let (seed, expanded) = akp_seed_and_expanded(algo, first_der_value(&der)?)?;
+        let own = akp_expanded_from_seed(algo, seed)?;
+        Some(own.len() == expanded.len() && own.as_slice() != expanded)
+    };
+    PQ_ALGORITHMS
+        .into_iter()
+        .any(|algo| mismatched(algo) == Some(true))
 }
 
 /// The one text of the ML-KEM / ML-DSA private key in `pem`.
@@ -508,15 +538,22 @@ mod tests {
             };
             let der = with(&seed, &expanded);
             assert_eq!(*akp_seed_only_der(algo, &der).unwrap(), seed_only);
+            for der in [&seed_only, &der] {
+                let longer = [der.as_slice(), &[0, 1, 2]].concat();
+                assert_eq!(*akp_seed_only_der(algo, &longer).unwrap(), seed_only);
+            }
             let pem = pem_encode("PRIVATE KEY", &der);
             assert_eq!(*pq_private_key_from_pem(&pem).unwrap().1, seed_only);
+            assert!(!is_mismatched_pq_pem(&pem));
             for other in PQ_ALGORITHMS {
                 assert_eq!(akp_seed_only_der(other, &der).is_some(), other == algo);
             }
             for at in [0, expanded.len() / 2, expanded.len() - 1] {
                 let mut wrong = expanded.to_vec();
                 wrong[at] ^= 1;
-                assert!(akp_seed_only_der(algo, &with(&seed, &wrong)).is_none());
+                let der = with(&seed, &wrong);
+                assert!(akp_seed_only_der(algo, &der).is_none());
+                assert!(is_mismatched_pq_pem(&pem_encode("PRIVATE KEY", &der)));
             }
             let mut wrong = seed.clone();
             wrong[0] ^= 1;
