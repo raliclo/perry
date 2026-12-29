@@ -227,6 +227,15 @@ pub(super) fn bare_key_from_der(
             INVALID
         });
     }
+    // The curve that an EC key names itself counts, as in OpenSSL.
+    let own_params = Some(key)
+        .filter(|_| kind == KeyKind::Private && !params.is_empty())
+        .and_then(|key| ec_key(only(key, SEQUENCE)?)?.params);
+    if own_params
+        .is_some_and(|own| own.encoded != params && is_on_other_curve(own.encoded, kind, key))
+    {
+        return Err("Named curve mismatch");
+    }
     let bytes = match (ec_curve_for_key_algo(algo), kind) {
         (Some(curve), _) => ec_bytes(curve, params, kind, key),
         (None, KeyKind::Private) => only(key, OCTET_STRING).map(|key| Zeroizing::new(key.to_vec())),
