@@ -31,6 +31,8 @@ static TLS_PROTOTYPE_INITIALIZED: AtomicBool = AtomicBool::new(false);
 // any thread that ever created a TLS server leaked a stale root into every
 // other thread's collections (#11417 follow-up).
 thread_local! {
+    /// How many contexts this thread made. A server and its contexts stay on it.
+    static CONTEXTS_MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static ROOT_CERTS_CACHE: AtomicU64 = const { AtomicU64::new(0) };
     static DEFAULT_CA_CACHE: DefaultCaCache = const {
         DefaultCaCache { array: AtomicU64::new(0), generation: AtomicU64::new(0) }
@@ -1199,8 +1201,7 @@ pub extern "C" fn js_tls_secure_context_new(options: f64) -> f64 {
     let fields = context_options::SECURE_CONTEXT_FIELDS
         .into_iter()
         .chain(context_options::SETTLED_FIELDS);
-    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let id = MADE.fetch_add(1, Ordering::Relaxed);
+    let id = next_context_id();
     for name in fields.chain([VERSION_MASK, CONTEXT_ID]) {
         let value = match name {
             VERSION_MASK => Some(f64::from(versions)),
@@ -1222,6 +1223,10 @@ const VERSION_MASK: &str = "versionMask";
 
 /// The field that numbers what stands in for Node's native contexts.
 const CONTEXT_ID: &str = "contextId";
+
+fn next_context_id() -> u64 {
+    CONTEXTS_MADE.with(|made| made.replace(made.get() + 1))
+}
 
 /// What an answer of `SNICallback` stands for, as Node reads it: its `context`,
 /// or else itself. Undefined when that is no native context.

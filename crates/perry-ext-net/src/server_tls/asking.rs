@@ -288,8 +288,9 @@ impl ServerTls {
         id: u64,
         read: impl FnOnce() -> ServerOptions,
     ) -> Result<Selected, OptionError> {
-        if let Some(kept) = self.selected.lock().unwrap().get(&id) {
-            return Ok(kept.clone());
+        let kept = |(of, kept): &(u64, Selected)| (*of == id).then(|| kept.clone());
+        if let Some(kept) = self.selected.lock().unwrap().iter().find_map(kept) {
+            return Ok(kept);
         }
         // Without the lock: reading runs JS and can throw.
         let context = self.context(ServerOptions {
@@ -301,7 +302,7 @@ impl ServerTls {
         if kept.len() >= KEPT {
             kept.clear();
         }
-        kept.insert(id, context.clone());
+        kept.push((id, context.clone()));
         Ok(context)
     }
 }
