@@ -1,4 +1,4 @@
-# Temporary, fork-only experiment: main against main with the draft of one property lookup, and a list of the slow property reads.
+# Temporary, fork-only experiment: a full factorial of three switched factors for slow property reads.
 name: tmp-doe-reads-1230
 'on':
   push:
@@ -43,15 +43,14 @@ jobs:
   count-programs:
     name: count-programs-${{ matrix.leg.name }}
     needs: next-app
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.leg.name == 'arm' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
         leg:
-        - { name: base, sha: 46713a58eb1378da179d9604594a2b0d07b1bd2e }
-        - { name: lookup, sha: 4e6f3ebdc6321994767ad1ef2fdfa29b4a4631f7 }
-        - { name: reads, sha: 391c5ba602b2dcfc54f6b63333d6ece4d5ab11d9 }
+        - { name: x64, sha: 4b29db5f5029fb078c64871cd6eef6d8428d2d34 }
+        - { name: arm, sha: 4b29db5f5029fb078c64871cd6eef6d8428d2d34 }
     env:
       PERRY_NO_AUTO_OPTIMIZE: '1'
       PERRY_NO_CACHE: '1'
@@ -106,7 +105,7 @@ jobs:
         name: reads-cost-${{ matrix.leg.name }}
         path: ${{ runner.temp }}/out
         retention-days: 7
-  counts-lookup:
+  counts-x64:
     needs: count-programs
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
@@ -123,22 +122,119 @@ jobs:
         node-version-file: .node-version
     - uses: actions/download-artifact@v4
       with:
-        name: count-base
-        path: dl/base
-    - uses: actions/download-artifact@v4
-      with:
-        name: count-lookup
-        path: dl/lookup
+        name: count-x64
+        path: dl/x64
     - shell: bash
       run: |
         set -euo pipefail
-        for l in base lookup; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        for l in x64; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
         sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
-        python3 .tmp-doe-reads/counts.py art "$RUNNER_TEMP/out/counts.json" next,http,unit base=base lookup=lookup | tee "$RUNNER_TEMP/out/counts.txt"
+        python3 .tmp-doe-reads/counts.py art "$RUNNER_TEMP/out/counts.json" next,http,unit off=x64:off absent=x64:absent getters=x64:getters proxy=x64:proxy absent+getters=x64:absent+getters absent+proxy=x64:absent+proxy getters+proxy=x64:getters+proxy absent+getters+proxy=x64:absent+getters+proxy | tee "$RUNNER_TEMP/out/counts.txt"
     - uses: actions/upload-artifact@v4
       if: always()
       with:
-        name: reads-counts-lookup
+        name: reads-counts-x64
+        path: ${{ runner.temp }}/out
+        retention-days: 14
+  counts-arm:
+    needs: count-programs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-doe-reads "$RUNNER_TEMP/kitdir" && bash .tmp-doe-reads/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - uses: actions/download-artifact@v4
+      with:
+        name: count-arm
+        path: dl/arm
+    - shell: bash
+      run: |
+        set -euo pipefail
+        for l in arm; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
+        python3 .tmp-doe-reads/counts.py art "$RUNNER_TEMP/out/counts.json" next,http,unit off=arm:off absent=arm:absent getters=arm:getters proxy=arm:proxy absent+getters=arm:absent+getters absent+proxy=arm:absent+proxy getters+proxy=arm:getters+proxy absent+getters+proxy=arm:absent+getters+proxy | tee "$RUNNER_TEMP/out/counts.txt"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: reads-counts-arm
+        path: ${{ runner.temp }}/out
+        retention-days: 14
+  bench-x64:
+    needs: count-programs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-doe-reads "$RUNNER_TEMP/kitdir" && bash .tmp-doe-reads/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - uses: actions/download-artifact@v4
+      with:
+        name: count-x64
+        path: dl/x64
+    - shell: bash
+      run: |
+        set -euo pipefail
+        for l in x64; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
+        python3 .tmp-doe-reads/bench.py art "$RUNNER_TEMP/out/bench.json" x64 12 | tee "$RUNNER_TEMP/out/bench.txt"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: reads-bench-x64-${{ matrix.block }}
+        path: ${{ runner.temp }}/out
+        retention-days: 14
+  bench-arm:
+    needs: count-programs
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 1
+    - name: HW_INFO
+      run: mkdir -p "$RUNNER_TEMP/out" && cp -r .tmp-doe-reads "$RUNNER_TEMP/kitdir" && bash .tmp-doe-reads/hw-info.sh "$RUNNER_TEMP/out/hw-info.json"
+    - uses: ./.github/actions/perry/actions/setup-node
+      with:
+        node-version-file: .node-version
+    - uses: actions/download-artifact@v4
+      with:
+        name: count-arm
+        path: dl/arm
+    - shell: bash
+      run: |
+        set -euo pipefail
+        for l in arm; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
+        python3 .tmp-doe-reads/bench.py art "$RUNNER_TEMP/out/bench.json" arm 12 | tee "$RUNNER_TEMP/out/bench.txt"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: reads-bench-arm-${{ matrix.block }}
         path: ${{ runner.temp }}/out
         retention-days: 14
   trace:
@@ -158,14 +254,14 @@ jobs:
         node-version-file: .node-version
     - uses: actions/download-artifact@v4
       with:
-        name: count-reads
-        path: dl/reads
+        name: count-x64
+        path: dl/x64
     - shell: bash
       run: |
         set -euo pipefail
-        for l in reads; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
+        for l in x64; do mkdir -p art/$l; tar -C art/$l -I zstd -xf dl/$l/apps.tar.zst; rm dl/$l/apps.tar.zst; done
         sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
-        python3 .tmp-doe-reads/trace.py art/reads "$RUNNER_TEMP/out/trace.tsv" | tee "$RUNNER_TEMP/out/trace.txt"
+        python3 .tmp-doe-reads/trace.py art/x64 "$RUNNER_TEMP/out/trace.tsv" | tee "$RUNNER_TEMP/out/trace.txt"
     - uses: actions/upload-artifact@v4
       if: always()
       with:

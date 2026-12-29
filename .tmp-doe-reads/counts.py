@@ -32,18 +32,20 @@ def requests(path, n):
     c.close(); return crc
 def session(cmd, folder, loads, switches=""):
     env = {**os.environ, "NODE_ENV": "production", "HOSTNAME": "127.0.0.1", "PORT": str(PORT), "PERRY_GC_IDLE_RECLAIM": "0", "PERRY_DOE_READS": switches}
-    p = subprocess.Popen(cmd, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    log = os.path.join(os.environ["RUNNER_TEMP"], "stderr.txt"); text = lambda: open(log, errors="replace").read()  # a file: a full pipe would stop the server
+    p = subprocess.Popen(cmd, cwd=folder, env=env, stdout=subprocess.DEVNULL, stderr=open(log, "w"))
     end = time.time() + 900
     while True:
         try: requests(loads[0][0].replace("#", "0"), 1); break
         except OSError:
             if p.poll() is not None or time.time() > end:
-                p.kill(); raise RuntimeError(f"{cmd[-1]} does not answer: {p.communicate()[1][-800:]}")
+                p.kill(); raise RuntimeError(f"{cmd[-1]} does not answer: {text()[-800:]}")
             time.sleep(0.2)
     try: crcs = [requests(path, n) for path, n in loads]
     finally: p.send_signal(signal.SIGTERM)
-    try: return crcs, p.communicate(timeout=300)[1]
-    except subprocess.TimeoutExpired: p.kill(); return crcs, p.communicate()[1]
+    try: p.wait(300)
+    except subprocess.TimeoutExpired: p.kill(); p.wait()
+    return crcs, text()
 def instructions(leg, switches, kind, more):
     out = os.path.join(ART, "callgrind.out"); prog = program(leg, kind)
     loads = [(path, warm + (n if load == more else 0)) for load, (path, warm, n) in PROGRAMS[kind].items()]

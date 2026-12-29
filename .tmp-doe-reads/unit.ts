@@ -4,7 +4,9 @@ import { createServer, get } from "node:http";
 const which = process.argv[2] ?? "all";
 const N = Number(process.argv[3] ?? 200000);
 const run: Record<string, (n: number) => unknown> = {};
-const any = (v: any): any => v;
+// The receiver comes out of an array, so that the compiler does not know its type.
+const held: any[] = [];
+const any = (v: any): any => { held.push(v); return held.pop(); };
 run.none = (n) => { let s = 0; for (let i = 0; i < n; i++) s += i & 3; return s; };
 run.data = (n) => { const o = any({ a: 1, b: 2 }); let s = 0; for (let i = 0; i < n; i++) s += o.b; return s; };
 run.urlPathname = (n) => { const u = any(new URL("http://h.example:81/a/b?c=1#d")); let s = 0; for (let i = 0; i < n; i++) s += u.pathname.length; return s; };
