@@ -65,7 +65,7 @@ fn define(child: &perry_ffi::TransientRootedNanbox, name: &str, value: f64) {
 
 const SNI_CALLBACK: &str = "sniCallback";
 
-/// The `SNICallback` of an HTTPS server.
+/// The `SNICallback` of an HTTPS server that asks one.
 pub(in crate::server) fn sni_callback(owner: f64) -> f64 {
     net::record_get(child(owner), SNI_CALLBACK)
 }
@@ -138,8 +138,9 @@ fn init(owner: f64, first: f64, second: f64, secure: bool) {
                     crate::server::https_server::configure(options.value(), |name, value| {
                         owner.set(name, value)
                     });
+                let asks = tls.config.asks();
                 state.tls = Some(Box::new(tls));
-                scope.root_nanbox(sni_callback)
+                asks.then(|| scope.root_nanbox(sni_callback))
             });
             let child =
                 scope.root_nanbox(unsafe { js_node_http_server_state_create(owner.value()) });
@@ -174,7 +175,7 @@ fn init(owner: f64, first: f64, second: f64, secure: bool) {
             {
                 install_finish_listener(&child);
             }
-            if let Some(callback) = sni_callback {
+            if let Some(callback) = sni_callback.flatten() {
                 define(&child, SNI_CALLBACK, callback.get());
             }
             if !net::init_http_server(owner.value()) {

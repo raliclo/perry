@@ -117,7 +117,7 @@ pub extern "C" fn js_node_https_server_new(first: f64, second: f64) -> f64 {
 /// Only native data lives in the payload. JS options and listeners are
 /// ordinary, traced properties of the public server.
 pub(super) struct HttpsTls {
-    config: Arc<ServerTls>,
+    pub(super) config: Arc<ServerTls>,
     certificate_cn: Option<String>,
 }
 
@@ -214,7 +214,9 @@ pub(super) unsafe extern "C" fn handshake(
     net::once(socket.get(), "error", object::value(on_error as i64));
     let on_secure = perry_ffi::alloc_closure(perry_ffi::js_function_info!(secure, 0), 0);
     net::once(socket.get(), "secure", object::value(on_secure as i64));
-    net::set_sni_callback(socket.get(), object::sni_callback(server.get()));
+    if config.asks() {
+        net::set_sni_callback(socket.get(), object::sni_callback(server.get()));
+    }
     if let Err(message) = net::install_server_tls(socket.get(), &config) {
         net::destroy_error(socket.get(), "ERR_TLS_HANDSHAKE_FAILED", &message);
     }

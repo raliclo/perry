@@ -100,7 +100,7 @@ pub enum Asked {
 
 impl Asking {
     pub fn of(tls: &ServerTls) -> Option<Box<Self>> {
-        tls.asks_name.then(|| {
+        tls.asks().then(|| {
             Box::new(Self {
                 hello: Some(Hello::default()),
                 sent: Vec::new(),
@@ -174,6 +174,11 @@ pub struct Selected(Option<Arc<Context>>);
 const KEPT: usize = 256;
 
 impl ServerTls {
+    /// Whether the program has to be asked about a client.
+    pub fn asks(&self) -> bool {
+        self.asks_name
+    }
+
     /// The context a program gave to the callback of `SNICallback`. Err has
     /// Node's text for a value that is none.
     ///
