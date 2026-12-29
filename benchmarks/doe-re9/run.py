@@ -6,7 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); OUT = os.path.abspath(sys.arg
 os.makedirs(OUT, exist_ok=True); PERRY = os.environ["PERRY"]; MAC = sys.platform == "darwin"
 SCALE = float(os.environ.get("SCALE", "1"))
 CASES = [("classes", "lp", 4e6), ("classes", "ip", 4e6), ("classes", "ld", 4e6), ("classes", "id", 4e6), ("classes", "i4", 1.5e6), ("classes", "i8", 6e5),
-         ("keys", "forin", 40), ("keys", "keys", 80), ("uuid", "read_only", 4e5), ("uuid", "uuid_v4", 3e5), ("dynamic", "all", 1), ("light", "all", 5000), ("never", "all", 6000)]
+         ("keys", "forin", 40), ("keys", "keys", 80), ("uuid", "read_only", 4e5), ("uuid", "uuid_v4", 3e5), ("override", "read_other", 3e5), ("dynamic", "all", 1), ("light", "all", 5000), ("never", "all", 6000)]
 rng = random.Random(SEED)
 def emit(name, rec):
     with open(f"{OUT}/{name}", "a") as f: f.write(json.dumps(rec) + "\n")

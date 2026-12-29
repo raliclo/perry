@@ -2116,65 +2116,80 @@ pub fn install_bs3_exports(database: f64, error: f64) {
 }
 
 thread_local! {
-    /// The layout of the Web Crypto namespace at the last complete read of
-    /// each singleton method (`randomUUID`, `getRandomValues`), 0 = none.
-    static WEB_CRYPTO_READS: std::cell::Cell<[u32; 2]> = const { std::cell::Cell::new([0; 2]) };
+    /// Per singleton method of the Web Crypto namespace (`randomUUID`,
+    /// `getRandomValues`): the layout of the namespace at the last complete
+    /// read, 0 = none, and whether that read gave the method's closure.
+    static WEB_CRYPTO_READS: std::cell::Cell<[(u32, bool); 2]> =
+        const { std::cell::Cell::new([(0, false); 2]) };
 }
 
-unsafe fn web_crypto_member_index(
+/// What a read of the Web Crypto namespace can use of the last complete read.
+pub(crate) enum WebCryptoRead {
+    /// The method's one closure.
+    Method(f64),
+    /// A singleton method not read at this layout yet: the complete read
+    /// reports to [`note_web_crypto_read`].
+    Unread(usize, &'static str),
+    /// Another object or member, an overridden one, or one that an own
+    /// property of the namespace answers.
+    Complete,
+}
+
+/// The read of `key` on the native module namespace `obj` (#17617). An own
+/// property or accessor changes the layout of the namespace; an assignment or
+/// a deletion is an override of that member, and an override of any other
+/// member leaves the read as it is.
+pub(crate) unsafe fn web_crypto_read(
     obj: *const ObjectHeader,
     key: *const crate::StringHeader,
-) -> Option<(usize, &'static str)> {
-    let bytes = std::slice::from_raw_parts(
-        (key as *const u8).add(std::mem::size_of::<crate::StringHeader>()),
-        (*key).byte_len as usize,
-    );
-    let found = match bytes {
-        b"randomUUID" => (0, "randomUUID"),
-        b"getRandomValues" => (1, "getRandomValues"),
-        _ => return None,
-    };
+) -> WebCryptoRead {
     let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
-    (crate::string::js_string_key_bytes(js_object_get_field(obj as *mut _, 0), &mut scratch)
-        == Some(b"crypto.webcrypto"))
-    .then_some(found)
-}
-
-/// A method of the Web Crypto namespace whose complete read, at this layout of
-/// the namespace, gave the method's one closure. An own property or accessor
-/// changes the layout; an assignment or a deletion is an override.
-pub(crate) unsafe fn web_crypto_member(
-    obj: *const ObjectHeader,
-    key: *const crate::StringHeader,
-) -> Option<f64> {
-    let stamps = WEB_CRYPTO_READS.with(|c| c.get());
-    if stamps == [0; 2] {
-        return None;
+    let key = JSValue::from_bits(crate::value::nanbox_string_key(key).to_bits());
+    let (index, name) = match crate::string::js_string_key_bytes(key, &mut scratch) {
+        Some(b"randomUUID") => (0, "randomUUID"),
+        Some(b"getRandomValues") => (1, "getRandomValues"),
+        _ => return WebCryptoRead::Complete,
+    };
+    let layout = crate::object::shapes::object_shape_stamp(obj).0;
+    let (read_layout, method) = WEB_CRYPTO_READS.with(|c| c.get())[index];
+    let known = layout != 0 && layout == read_layout;
+    // An override is not undone while a program runs, and another layout is
+    // read again. A namespace of another module with this layout is never
+    // answered here, so taking its complete read is right too.
+    if known && !method {
+        return WebCryptoRead::Complete;
     }
-    let (index, name) = web_crypto_member_index(obj, key)?;
-    if stamps[index] != crate::object::shapes::object_shape_stamp(obj).0
-        || stamps[index] == 0
-        || !NATIVE_NAMESPACE_PROP_OVERRIDES.with(|m| m.borrow().is_empty())
-    {
-        return None;
+    let module = js_object_get_field(obj as *mut _, 0);
+    if crate::string::js_string_key_bytes(module, &mut scratch) != Some(b"crypto.webcrypto") {
+        return WebCryptoRead::Complete;
+    }
+    if native_namespace_prop_override_bits("crypto.webcrypto", name).is_some() {
+        set_web_crypto_read(index, layout, false);
+        return WebCryptoRead::Complete;
+    }
+    if !known {
+        return WebCryptoRead::Unread(index, name);
     }
     super::global_this::webcrypto_method_value(name)
+        .map_or(WebCryptoRead::Complete, WebCryptoRead::Method)
 }
 
-pub(crate) unsafe fn note_web_crypto_member(
+fn set_web_crypto_read(index: usize, layout: u32, method: bool) {
+    WEB_CRYPTO_READS.with(|c| {
+        let mut reads = c.get();
+        reads[index] = (layout, method);
+        c.set(reads);
+    });
+}
+
+/// Record what the complete read of an [`WebCryptoRead::Unread`] member gave.
+pub(crate) unsafe fn note_web_crypto_read(
     obj: *const ObjectHeader,
-    key: *const crate::StringHeader,
+    index: usize,
+    name: &'static str,
     value: u64,
 ) {
-    let Some((index, name)) = web_crypto_member_index(obj, key) else {
-        return;
-    };
-    if super::global_this::webcrypto_method_value(name).map(f64::to_bits) == Some(value) {
-        let stamp = crate::object::shapes::object_shape_stamp(obj).0;
-        WEB_CRYPTO_READS.with(|c| {
-            let mut stamps = c.get();
-            stamps[index] = stamp;
-            c.set(stamps);
-        });
-    }
+    let method = super::global_this::webcrypto_method_value(name).map(f64::to_bits) == Some(value);
+    let layout = crate::object::shapes::object_shape_stamp(obj).0;
+    set_web_crypto_read(index, layout, method);
 }
