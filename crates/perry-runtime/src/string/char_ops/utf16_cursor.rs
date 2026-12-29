@@ -48,6 +48,19 @@ pub extern "C" fn js_string_utf16_unit_at_cursor(
     let mut byte = cursor.byte as usize;
     let mut utf16 = cursor.utf16 as usize;
     while byte < bytes.len() {
+        // One byte, one unit. `wtf8_step` makes the same test first, so other
+        // text pays nothing for it.
+        let ascii = bytes[byte];
+        if ascii < 0x80 {
+            if utf16 >= idx {
+                cursor.byte = byte as u32;
+                cursor.utf16 = utf16 as u32;
+                return i32::from(ascii);
+            }
+            byte += 1;
+            utf16 += 1;
+            continue;
+        }
         let (advance, units, cp) = wtf8_step(bytes, byte);
         if units > 0 && utf16 + units > idx {
             cursor.byte = byte as u32;
