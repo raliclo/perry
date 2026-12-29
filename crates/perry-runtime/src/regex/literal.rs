@@ -56,16 +56,14 @@ fn scan_agent_data(visitor: &mut crate::gc::RuntimeRootVisitor<'_>) {
 #[cold]
 #[inline(never)]
 fn agent_miss(
-    site: &LiteralSite,
+    site_number: &AtomicU64,
     pattern: *const StringHeader,
     flags: *const StringHeader,
 ) -> *mut RegExpHeader {
-    let mut number = site.number.load(Ordering::Relaxed);
+    let mut number = site_number.load(Ordering::Relaxed);
     if number == 0 {
         let fresh = SITES.fetch_add(1, Ordering::Relaxed) + 1;
-        number = match site
-            .number
-            .compare_exchange(0, fresh, Ordering::Relaxed, Ordering::Relaxed)
+        number = match site_number.compare_exchange(0, fresh, Ordering::Relaxed, Ordering::Relaxed)
         {
             Ok(_) => fresh,
             Err(other) => other,
@@ -126,7 +124,8 @@ fn literal_cold(site: *mut LiteralSite, word: *mut u64) -> *mut RegExpHeader {
     pattern.with_const_ptr(|pattern| {
         flags.with_const_ptr(|flags| {
             if crate::agent::current_agent() != crate::agent::PRIMARY_AGENT {
-                return agent_miss(unsafe { &*site }, pattern, flags);
+                // Only the number: the primary agent may write `data` now.
+                return agent_miss(unsafe { &(*site).number }, pattern, flags);
             }
             from_parts(pattern, flags, word as i64)
         })
