@@ -289,8 +289,9 @@ impl ServerTls {
         read: impl FnOnce() -> ServerOptions,
     ) -> Result<Selected, OptionError> {
         static KEEP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| doe("keep"));
-        if let Some(kept) = self.selected.lock().unwrap().get(&id).filter(|_| *KEEP) {
-            return Ok(kept.clone());
+        let kept = |(of, kept): &(u64, Selected)| (*of == id).then(|| kept.clone());
+        if let Some(kept) = self.selected.lock().unwrap().iter().find_map(kept) {
+            return Ok(kept);
         }
         // Without the lock: reading runs JS and can throw.
         let context = self.context(ServerOptions {
@@ -298,11 +299,14 @@ impl ServerTls {
             ..read()
         })?;
         let context = Selected(context.selected_by_name().map(Arc::new));
+        if !*KEEP {
+            return Ok(context);
+        }
         let mut kept = self.selected.lock().unwrap();
         if kept.len() >= KEPT {
             kept.clear();
         }
-        kept.insert(id, context.clone());
+        kept.push((id, context.clone()));
         Ok(context)
     }
 }

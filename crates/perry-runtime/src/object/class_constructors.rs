@@ -148,7 +148,7 @@ pub(crate) fn capture_owner_for_template(start: f64, class_id: u32) -> Option<f6
             if object.is_null() {
                 return None;
             }
-            let cid = super::js_object_get_class_id(object);
+            let cid = crate::object::object_member_class_id(object);
             if cid == class_id {
                 return Some(current);
             }
@@ -697,7 +697,7 @@ pub unsafe extern "C-unwind" fn js_super_construct_apply(
             let parent_ptr = crate::value::JSValue::from_bits(parent_value.to_bits())
                 .as_pointer::<ObjectHeader>();
             if !parent_ptr.is_null() {
-                let parent_cid = super::js_object_get_class_id(parent_ptr);
+                let parent_cid = crate::object::object_member_class_id(parent_ptr);
                 if parent_cid != 0 {
                     return replay_class_object_super_constructor(
                         parent_value,
@@ -1327,7 +1327,7 @@ pub(crate) fn pinned_class_object_for_ancestor(start: f64, target_cid: u32) -> O
         if object.is_null() {
             return None;
         }
-        if super::js_object_get_class_id(object) == target_cid {
+        if crate::object::object_member_class_id(object) == target_cid {
             return Some(current);
         }
         current = super::class_registry::class_object_pinned_parent(object)?;
@@ -1396,32 +1396,31 @@ pub(crate) unsafe fn construct_class_object_resolved(
     // The construction boundary owns roots for this exact evaluation and
     // receiver, and has installed its heritage pin and private brand. A
     // validated own entry needs no replay setup or duplicate brand lookup.
-    if let Some((ctor_ptr, total_params, 0)) = entry {
-        if lookup_class_constructor_flags(class_cid) == (false, false, None) {
-            return call_class_object_constructor_entry(
-                classobj_value,
-                inst,
-                args_ptr,
-                args_len,
-                ctor_ptr,
-                total_params,
-            );
-        }
+    if let Some((ctor_ptr, total_params, 0)) = entry
+        && lookup_class_constructor_flags(class_cid) == (false, false, None)
+    {
+        return call_class_object_constructor_entry(
+            classobj_value,
+            inst,
+            args_ptr,
+            args_len,
+            ctor_ptr,
+            total_params,
+        );
     }
-    if let (Some(entry), Some(capture_slot)) = (entry, capture_slot) {
-        if lookup_class_constructor_flags(class_cid) == (false, false, None) {
-            if let Some(result) = call_class_object_captured_entry(
-                classobj_value,
-                class_cid,
-                inst,
-                args_ptr,
-                args_len,
-                entry,
-                capture_slot,
-            ) {
-                return result;
-            }
-        }
+    if let (Some(entry), Some(capture_slot)) = (entry, capture_slot)
+        && lookup_class_constructor_flags(class_cid) == (false, false, None)
+        && let Some(result) = call_class_object_captured_entry(
+            classobj_value,
+            class_cid,
+            inst,
+            args_ptr,
+            args_len,
+            entry,
+            capture_slot,
+        )
+    {
+        return result;
     }
     replay_class_object_constructor_impl(
         classobj_value,
@@ -1535,22 +1534,22 @@ unsafe fn replay_class_object_constructor_impl(
         });
     }
 
-    if ctor_cid == class_cid && lookup_class_constructor_flags(ctor_cid) == (false, false, None) {
-        if let Some(capture_slot) = capture_slot {
-            if let Some(result) = inst_handle.with_mut_ptr::<ObjectHeader, _>(|inst| {
-                call_class_object_captured_entry(
-                    classobj_handle.get_nanbox_f64(),
-                    class_cid,
-                    inst,
-                    args_ptr,
-                    args_len,
-                    (ctor_ptr, total_params, sig_caps),
-                    capture_slot,
-                )
-            }) {
-                return result;
-            }
-        }
+    if ctor_cid == class_cid
+        && lookup_class_constructor_flags(ctor_cid) == (false, false, None)
+        && let Some(capture_slot) = capture_slot
+        && let Some(result) = inst_handle.with_mut_ptr::<ObjectHeader, _>(|inst| {
+            call_class_object_captured_entry(
+                classobj_handle.get_nanbox_f64(),
+                class_cid,
+                inst,
+                args_ptr,
+                args_len,
+                (ctor_ptr, total_params, sig_caps),
+                capture_slot,
+            )
+        })
+    {
+        return result;
     }
 
     // Read the snapshotted captures (an own array, in capture-param order).

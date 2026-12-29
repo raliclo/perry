@@ -9,7 +9,7 @@ permissions:
   actions: read
 env:
   CARGO_TERM_COLOR: never
-  BASE: f363b9273f4
+  BASE: 6976a5762ba
 jobs:
   build:
     strategy:
@@ -33,7 +33,7 @@ jobs:
           set -euo pipefail
           git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 20 origin "$GITHUB_SHA" && break; sleep 20; done
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 80 origin "$GITHUB_SHA" && break; sleep 20; done
           git checkout -q --detach FETCH_HEAD; git log --oneline -4
           if [ ${{ matrix.variant }} = main ]; then git rm -rq crates; git checkout -q "$BASE" -- crates; git diff --stat "$BASE" -- crates Cargo.lock | tail -1; fi
       - name: Rust

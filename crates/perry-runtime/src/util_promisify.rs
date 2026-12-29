@@ -135,6 +135,30 @@ fn mark_promisified(promisified: f64) -> f64 {
     promisified.get_nanbox_f64()
 }
 
+/// Give a builtin its promise form as Node does: a constant, non-enumerable
+/// `util.promisify.custom`.
+pub(crate) fn define_promisify_custom(function: f64, promise_form: f64) {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let function = scope.root_nanbox_f64(function);
+    let promise_form = scope.root_nanbox_f64(promise_form);
+    let custom = scope.root_nanbox_f64(promisify_custom_symbol());
+    let descriptor = crate::object::object_ops::DescView::data(
+        &scope,
+        promise_form.get_nanbox_f64(),
+        false,
+        false,
+        false,
+    );
+    unsafe {
+        crate::object::object_ops::define_own_property_decoded(
+            &scope,
+            &function,
+            &custom,
+            &descriptor,
+        );
+    }
+}
+
 fn deprecate_info() -> *const crate::closure::JsFunctionInfo {
     crate::fn_info!(deprecate_outer_thunk, 1; with_rest(0))
 }
@@ -189,10 +213,10 @@ pub extern "C" fn js_util_promisify(fn_value: f64) -> f64 {
     // off to the child_process-specific wrapper.
     if let Some((module, method)) =
         unsafe { crate::object::bound_native_callable_module_and_method(fn_value) }
+        && module == "child_process"
+        && (method == "exec" || method == "execFile")
     {
-        if module == "child_process" && (method == "exec" || method == "execFile") {
-            return crate::child_process::make_promisified_child_process(&method);
-        }
+        return crate::child_process::make_promisified_child_process(&method);
     }
 
     register_thunks_once();

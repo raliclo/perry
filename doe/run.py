@@ -25,10 +25,10 @@ resident set. Time: CPU time of all threads of the server (schedstat), in
 rounds, each with every arm of a mode in a new random order. Before anything is
 measured, what each arm serves is compared with what it has to serve.
 """
-import argparse, json, os, random, re, subprocess, sys
+import argparse, json, os, random, re, subprocess, sys, time
 
 ap = argparse.ArgumentParser()
-ap.add_argument("bin"); ap.add_argument("out"); ap.add_argument("--rounds", type=int, default=16); ap.add_argument("--seed", type=int, default=1)
+ap.add_argument("bin"); ap.add_argument("out"); ap.add_argument("--rounds", type=int, default=16); ap.add_argument("--minutes", type=float, default=190); ap.add_argument("--seed", type=int, default=1)
 ap.add_argument("--count", action="store_true"); ap.add_argument("--quick", action="store_true")
 a = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__)); BIN = os.path.abspath(a.bin)
@@ -115,6 +115,10 @@ def per_unit(meter, arm, mode, path):
     n = PATHS[path][0]; return (total(*meter, arm, mode, path, WARM + n) - total(*meter, arm, mode, path, WARM)) / n
 
 
+def save():
+    json.dump({"seed": a.seed, "counts": counts, "times": times}, open(a.out, "w"), indent=1)
+
+
 check()
 counts, times = [], []
 if a.count:
@@ -124,7 +128,10 @@ if a.count:
         row = {"mode": mode, "arm": arm, "path": path, "again": again, "instructions": per_unit(INSTRUCTIONS, arm, mode, path), "calls": per_unit(CALLS, arm, mode, path)}
         counts.append(row); print(row, flush=True)
 else:
+    end = time.monotonic() + 60 * a.minutes; longest = 0
     for r in range(a.rounds):
+        begun = time.monotonic()
+        if begun + longest > end: print("::notice::out of time"); break
         for mode in rng.sample(MODES, len(MODES)):
             for arm in rng.sample(ARMS, len(ARMS)):
                 s = Server(arm, mode)
@@ -132,5 +139,7 @@ else:
                     n = PATHS[path][1]; s.load(path, max(10, n // 5)); t = s.cpu(); s.load(path, n)
                     times.append({"round": r, "mode": mode, "arm": arm, "path": path, "ns": (s.cpu() - t) / n})
                 times.append({"round": r, "mode": mode, "arm": arm, "path": "peak", "ns": s.peak()}); s.stop()
-        print(f"round {r + 1} of {a.rounds}", flush=True)
-json.dump({"seed": a.seed, "counts": counts, "times": times}, open(a.out, "w"), indent=1)
+        # Kept after each round: a job that is stopped loses only the last one.
+        save(); longest = max(longest, time.monotonic() - begun)
+        print(f"round {r + 1} of {a.rounds}, {longest / 60:.1f} min", flush=True)
+save()
