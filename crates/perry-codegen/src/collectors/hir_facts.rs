@@ -1423,7 +1423,7 @@ fn is_fresh_uint8array_length_expr(
         // Rejecting the product cost the whole buffer-view tier for the
         // receiver: no view means no inline element load, so every read paid a
         // `js_uint8array_index_get_value` call —
-        // `benchmarks/suite/bench_int_arithmetic.ts` allocates exactly this way
+        // `benchmarks/language/int-arithmetic.ts` allocates exactly this way
         // and spent 54 calls per pixel because of it.
         e if super::spec_abi_sites::operator_result_is_never_object(e) => true,
         _ => is_fresh_uint8array_length_literal(expr),
@@ -2126,10 +2126,10 @@ impl ArrayFactCollector<'_> {
     }
 
     fn update_array_kind_for_local(&mut self, id: u32, observed: ArrayKindFact) {
-        if let Some(root) = self.tracked_array_root(id) {
-            if let Some(kind) = self.local_kinds.get_mut(&root) {
-                *kind = meet_array_kind(*kind, observed);
-            }
+        if let Some(root) = self.tracked_array_root(id)
+            && let Some(kind) = self.local_kinds.get_mut(&root)
+        {
+            *kind = meet_array_kind(*kind, observed);
         }
         if let Some(kind) = self.local_kinds.get_mut(&id) {
             *kind = meet_array_kind(*kind, observed);

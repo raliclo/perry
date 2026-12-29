@@ -342,7 +342,7 @@ fn static_template_brand(obj: f64, declaring_class_id: u32) -> bool {
         return false;
     }
     let object = JSValue::from_bits(obj.to_bits()).as_pointer::<ObjectHeader>();
-    !object.is_null() && js_object_get_class_id(object) == declaring_class_id
+    !object.is_null() && crate::object::object_member_class_id(object) == declaring_class_id
 }
 
 /// If the lexical class evaluation can be recovered from `brand_owner`,
@@ -600,10 +600,10 @@ pub extern "C" fn js_private_lexical_brand_capture(receiver: f64, is_static: i32
     // Static dispatch keeps its lexical owner separately from explicit this.
     // Prefer it only for static members: an instance generator created from a
     // static method must retain the instance method's own lexical environment.
-    if is_static != 0 {
-        if let Some(owner) = super::super::static_private_owner_current() {
-            return owner;
-        }
+    if is_static != 0
+        && let Some(owner) = super::super::static_private_owner_current()
+    {
+        return owner;
     }
     PRIVATE_LEXICAL_BRAND_STACK
         .with(|stack| stack.borrow().last().copied())

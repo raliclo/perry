@@ -344,10 +344,10 @@ pub(crate) fn class_prototype_object(class_id: u32) -> *mut ObjectHeader {
     // about whether the specialization is `Gen`.
     let class_id = crate::object::class_generic_origin(class_id).unwrap_or(class_id);
     CLASS_PROTOTYPE_OBJECTS.with(|table| {
-        if let Ok(read) = table.read() {
-            if let Some(map) = read.as_ref() {
-                return map.get(&class_id).copied().unwrap_or(0) as *mut ObjectHeader;
-            }
+        if let Ok(read) = table.read()
+            && let Some(map) = read.as_ref()
+        {
+            return map.get(&class_id).copied().unwrap_or(0) as *mut ObjectHeader;
         }
         std::ptr::null_mut()
     })
@@ -548,6 +548,8 @@ unsafe fn relinked_decl_prototype_field(
     let link = f64::from_bits(bits);
     if crate::proxy_hooks::proxy_is_proxy(link) != 0 {
         let key_val = f64::from_bits(crate::value::js_nanbox_string(key as i64).to_bits());
+        // The handler's getter and the trap are entered with no receiver armed.
+        let receiver = super::super::field_get_set::accessor_receiver_or(receiver);
         let v = crate::proxy_hooks::proxy_get_with_receiver(link, key_val, receiver);
         return RelinkedRead::Answered(JSValue::from_bits(v.to_bits()));
     }
@@ -619,41 +621,37 @@ unsafe fn resolve_proto_chain_field_inner(
         let receiver_value = JSValue::from_bits(receiver.to_bits());
         if receiver_value.is_pointer() {
             let receiver_obj = receiver_value.as_pointer::<ObjectHeader>();
-            if !receiver_obj.is_null() {
-                if let Some(pin) = instance_pinned_constructing_class(receiver_obj) {
-                    // A factory-created class can be evaluated again after
-                    // this instance was built. Its template class id then
-                    // points at the later evaluation. Resolve through this
-                    // instance's pinned class object and its own prototype.
-                    let scope = crate::gc::RuntimeHandleScope::new();
-                    let receiver = scope.root_nanbox_f64(receiver);
-                    let pin = scope.root_nanbox_f64(pin);
-                    let key = scope.root_string_ptr(key as *mut crate::StringHeader);
-                    let pin_obj = JSValue::from_bits(pin.get_nanbox_f64().to_bits())
-                        .as_pointer::<ObjectHeader>();
-                    // A declared class that extends an evaluation is pinned to
-                    // that ancestor: its own members come first, on the
-                    // declared prototype, whose link names the evaluation.
-                    let own = super::super::class_generic_origin(class_id).unwrap_or(class_id);
-                    let proto_value = if js_object_get_class_id(pin_obj) == own {
-                        super::super::field_get_set::class_object_prototype_value(pin_obj)
-                    } else {
-                        JSValue::from_bits(super::class_decl_prototype_value(class_id).to_bits())
-                    };
-                    let proto = JSValue::from_bits(proto_value.bits()).as_pointer::<ObjectHeader>();
-                    if !proto.is_null() {
-                        let proto = scope.root_raw_mut_ptr(proto as *mut ObjectHeader);
-                        if let Some(value) = proto.with_mut_ptr::<ObjectHeader, _>(|proto| {
-                            key.with_const_ptr::<crate::StringHeader, _>(|key| {
-                                evaluated_parent_instance_field(
-                                    proto,
-                                    key,
-                                    receiver.get_nanbox_f64(),
-                                )
-                            })
-                        }) {
-                            return Some(value);
-                        }
+            if !receiver_obj.is_null()
+                && let Some(pin) = instance_pinned_constructing_class(receiver_obj)
+            {
+                // A factory-created class can be evaluated again after
+                // this instance was built. Its template class id then
+                // points at the later evaluation. Resolve through this
+                // instance's pinned class object and its own prototype.
+                let scope = crate::gc::RuntimeHandleScope::new();
+                let receiver = scope.root_nanbox_f64(receiver);
+                let pin = scope.root_nanbox_f64(pin);
+                let key = scope.root_string_ptr(key as *mut crate::StringHeader);
+                let pin_obj =
+                    JSValue::from_bits(pin.get_nanbox_f64().to_bits()).as_pointer::<ObjectHeader>();
+                // A declared class that extends an evaluation is pinned to
+                // that ancestor: its own members come first, on the
+                // declared prototype, whose link names the evaluation.
+                let own = super::super::class_generic_origin(class_id).unwrap_or(class_id);
+                let proto_value = if crate::object::object_member_class_id(pin_obj) == own {
+                    super::super::field_get_set::class_object_prototype_value(pin_obj)
+                } else {
+                    JSValue::from_bits(super::class_decl_prototype_value(class_id).to_bits())
+                };
+                let proto = JSValue::from_bits(proto_value.bits()).as_pointer::<ObjectHeader>();
+                if !proto.is_null() {
+                    let proto = scope.root_raw_mut_ptr(proto as *mut ObjectHeader);
+                    if let Some(value) = proto.with_mut_ptr::<ObjectHeader, _>(|proto| {
+                        key.with_const_ptr::<crate::StringHeader, _>(|key| {
+                            evaluated_parent_instance_field(proto, key, receiver.get_nanbox_f64())
+                        })
+                    }) {
+                        return Some(value);
                     }
                 }
             }
@@ -701,33 +699,33 @@ unsafe fn resolve_proto_chain_field_inner(
             class_decl_prototype_object(cid)
         };
         if !decl_proto.is_null() {
-            if let Some(receiver) = receiver {
-                if let Some(value) = inherited_proto_accessor_value(decl_proto, key, receiver) {
-                    return Some(value);
-                }
+            if let Some(receiver) = receiver
+                && let Some(value) = inherited_proto_accessor_value(decl_proto, key, receiver)
+            {
+                return Some(value);
             }
             // #6945: own data property written onto the reflective prototype
             // (computed / dynamic-key set) — never re-enter by-name get.
             if let Some(value) =
                 unsafe { super::super::field_get_set::own_data_field_by_name(decl_proto, key) }
+                && !value.is_undefined()
             {
-                if !value.is_undefined() {
-                    // Declared methods are mirrored onto the template's shared
-                    // reflective prototype. For a ClassExprFresh instance,
-                    // substitute the method closure owned by this particular
-                    // class evaluation; otherwise separate factory calls share
-                    // a lexical private brand and cross-calls incorrectly pass.
-                    if let Some(receiver) = receiver {
-                        let key_ptr = crate::string::string_data(key);
-                        let key_len = (*key).byte_len as usize;
-                        if let Ok(name) =
-                            std::str::from_utf8(std::slice::from_raw_parts(key_ptr, key_len))
-                        {
-                            let name = name.to_string();
-                            let scope = crate::gc::RuntimeHandleScope::new();
-                            let value = scope.root_nanbox_u64(value.bits());
-                            let receiver = scope.root_nanbox_u64(receiver.to_bits());
-                            if super::super::native_module::class_has_own_method(cid, &name)
+                // Declared methods are mirrored onto the template's shared
+                // reflective prototype. For a ClassExprFresh instance,
+                // substitute the method closure owned by this particular
+                // class evaluation; otherwise separate factory calls share
+                // a lexical private brand and cross-calls incorrectly pass.
+                if let Some(receiver) = receiver {
+                    let key_ptr = crate::string::string_data(key);
+                    let key_len = (*key).byte_len as usize;
+                    if let Ok(name) =
+                        std::str::from_utf8(std::slice::from_raw_parts(key_ptr, key_len))
+                    {
+                        let name = name.to_string();
+                        let scope = crate::gc::RuntimeHandleScope::new();
+                        let value = scope.root_nanbox_u64(value.bits());
+                        let receiver = scope.root_nanbox_u64(receiver.to_bits());
+                        if super::super::native_module::class_has_own_method(cid, &name)
                                 && value.get_nanbox_u64()
                                     == super::super::native_module::class_prototype_method_value_for_name(
                                         cid, &name,
@@ -741,7 +739,7 @@ unsafe fn resolve_proto_chain_field_inner(
                                     let brand_obj = crate::value::JSValue::from_bits(brand.to_bits())
                                         .as_pointer::<ObjectHeader>();
                                     if !brand_obj.is_null()
-                                        && js_object_get_class_id(brand_obj) == cid
+                                        && crate::object::object_member_class_id(brand_obj) == cid
                                     {
                                         let method = super::super::native_module::class_evaluation_method_value_for_name(
                                             cid, &name, brand,
@@ -750,11 +748,10 @@ unsafe fn resolve_proto_chain_field_inner(
                                     }
                                 }
                             }
-                            return Some(JSValue::from_bits(value.get_nanbox_u64()));
-                        }
+                        return Some(JSValue::from_bits(value.get_nanbox_u64()));
                     }
-                    return Some(value);
                 }
+                return Some(value);
             }
         }
         // `Object.setPrototypeOf(C.prototype, X)` relinks the declared
@@ -768,30 +765,29 @@ unsafe fn resolve_proto_chain_field_inner(
             }
         }
         let mut proto_obj = class_prototype_object(cid);
-        if let Some(receiver) = receiver {
-            if let Some(parent_class) = declared_parent_class_object(cid, proto_obj) {
-                // #10890: for a DECLARED class id this entry is the parent
-                // CLASS OBJECT (#1788), which is on the constructor's static
-                // chain and never on an instance's. Reading it for an instance
-                // returned the parent's statics, and `name` returned the
-                // class binding's own name (Effect's `out` / `Base`) instead
-                // of the `name` written to that class's `prototype`. An
-                // instance read goes to that evaluation's prototype object.
-                if let Some(evaluated) =
-                    super::super::field_get_set::class_object_materialized_prototype(parent_class)
-                {
-                    if let Some(value) = evaluated_parent_instance_field(evaluated, key, receiver) {
-                        return Some(value);
-                    }
-                }
-                proto_obj = std::ptr::null_mut();
+        if let Some(receiver) = receiver
+            && let Some(parent_class) = declared_parent_class_object(cid, proto_obj)
+        {
+            // #10890: for a DECLARED class id this entry is the parent
+            // CLASS OBJECT (#1788), which is on the constructor's static
+            // chain and never on an instance's. Reading it for an instance
+            // returned the parent's statics, and `name` returned the
+            // class binding's own name (Effect's `out` / `Base`) instead
+            // of the `name` written to that class's `prototype`. An
+            // instance read goes to that evaluation's prototype object.
+            if let Some(evaluated) =
+                super::super::field_get_set::class_object_materialized_prototype(parent_class)
+                && let Some(value) = evaluated_parent_instance_field(evaluated, key, receiver)
+            {
+                return Some(value);
             }
+            proto_obj = std::ptr::null_mut();
         }
         if !proto_obj.is_null() {
-            if let Some(receiver) = receiver {
-                if let Some(value) = inherited_proto_accessor_value(proto_obj, key, receiver) {
-                    return Some(value);
-                }
+            if let Some(receiver) = receiver
+                && let Some(value) = inherited_proto_accessor_value(proto_obj, key, receiver)
+            {
+                return Some(value);
             }
             let field_val = if let Some(receiver) = receiver {
                 // The recursive `get_field(proto_obj, key)` re-derives a class
@@ -809,13 +805,13 @@ unsafe fn resolve_proto_chain_field_inner(
             if !field_val.is_undefined() && !field_val.is_null() {
                 return Some(field_val);
             }
-            if field_val.is_undefined() {
-                if let Some(read_miss) = read_miss.as_deref_mut() {
-                    // The read can collect; re-read the address it now names.
-                    let proto_now = class_prototype_object(cid);
-                    if proto_now == proto_obj {
-                        *read_miss = JSValue::pointer(proto_now as *const u8).bits();
-                    }
+            if field_val.is_undefined()
+                && let Some(read_miss) = read_miss.as_deref_mut()
+            {
+                // The read can collect; re-read the address it now names.
+                let proto_now = class_prototype_object(cid);
+                if proto_now == proto_obj {
+                    *read_miss = JSValue::pointer(proto_now as *const u8).bits();
                 }
             }
         }
@@ -938,7 +934,7 @@ pub(crate) unsafe fn object_proto_chain_symbol_slot(
     obj: *const ObjectHeader,
     sym_f64: f64,
 ) -> Option<crate::symbol::OwnSymbolSlot> {
-    let class_id = crate::object::js_object_get_class_id(obj);
+    let class_id = crate::object::object_member_class_id(obj);
     if class_id == 0 {
         return None;
     }
@@ -961,19 +957,17 @@ unsafe fn proto_chain_symbol_slot_inner(
         visited[depth] = cid;
         let mut proto_obj = class_prototype_object(cid);
         let mut next_cid: u32 = 0;
-        if instance {
-            if let Some(parent_class) = declared_parent_class_object(cid, proto_obj) {
-                if let Some(evaluated) =
-                    super::super::field_get_set::class_object_materialized_prototype(parent_class)
-                {
-                    let evaluated = f64::from_bits(JSValue::pointer(evaluated as *const u8).bits());
-                    if let Some(slot) = crate::symbol::own_symbol_slot(evaluated, sym_f64) {
-                        return Some(slot);
-                    }
+        if instance && let Some(parent_class) = declared_parent_class_object(cid, proto_obj) {
+            if let Some(evaluated) =
+                super::super::field_get_set::class_object_materialized_prototype(parent_class)
+            {
+                let evaluated = f64::from_bits(JSValue::pointer(evaluated as *const u8).bits());
+                if let Some(slot) = crate::symbol::own_symbol_slot(evaluated, sym_f64) {
+                    return Some(slot);
                 }
-                // The `extends` axis below reaches the parent's template.
-                proto_obj = std::ptr::null_mut();
             }
+            // The `extends` axis below reaches the parent's template.
+            proto_obj = std::ptr::null_mut();
         }
         if !proto_obj.is_null() {
             let proto_f64 = f64::from_bits(JSValue::pointer(proto_obj as *const u8).bits());
@@ -985,7 +979,7 @@ unsafe fn proto_chain_symbol_slot_inner(
             // Prefer the `Object.create` prototype link: the next chain node
             // is the proto object's own class id (which maps to ITS proto in
             // CLASS_PROTOTYPE_OBJECTS). Falls back to `parent_class_id` below.
-            next_cid = crate::object::js_object_get_class_id(proto_obj as *const ObjectHeader);
+            next_cid = crate::object::object_member_class_id(proto_obj as *const ObjectHeader);
         }
         if next_cid != 0 && next_cid != cid {
             cid = next_cid;
@@ -1037,53 +1031,51 @@ pub(crate) unsafe fn nm_ee_prototype_install(
         super::super::native_module::bound_native_callable_module_and_method(
             func_value.get_nanbox_f64(),
         )
+        && module.trim_start_matches("node:") == "events"
+        && matches!(
+            method.as_str(),
+            "EventEmitter" | "EventEmitterAsyncResource"
+        )
     {
-        if module.trim_start_matches("node:") == "events"
-            && matches!(
-                method.as_str(),
-                "EventEmitter" | "EventEmitterAsyncResource"
-            )
-        {
-            if method == "EventEmitterAsyncResource" {
-                // node: `class EventEmitterAsyncResource extends EventEmitter`,
-                // so its prototype inherits the emitter methods from the one
-                // shared `EventEmitter.prototype` and adds only its own.
-                let parent = scope.root_nanbox_f64(
-                    crate::node_stream::event_emitter_prototype_value("EventEmitter"),
-                );
-                if crate::value::JSValue::from_bits(parent.get_nanbox_u64()).is_pointer() {
-                    proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
-                        super::super::prototype_chain::object_set_static_prototype(
-                            proto as usize,
-                            parent.get_nanbox_u64(),
-                        )
-                    });
-                }
+        if method == "EventEmitterAsyncResource" {
+            // node: `class EventEmitterAsyncResource extends EventEmitter`,
+            // so its prototype inherits the emitter methods from the one
+            // shared `EventEmitter.prototype` and adds only its own.
+            let parent = scope.root_nanbox_f64(crate::node_stream::event_emitter_prototype_value(
+                "EventEmitter",
+            ));
+            if crate::value::JSValue::from_bits(parent.get_nanbox_u64()).is_pointer() {
                 proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
-                    crate::node_stream::install_event_emitter_async_resource_prototype(proto)
-                });
-            } else {
-                // node's `EventEmitter.prototype`: the state defaults, the
-                // methods, and `kCapture: false`, filling its layout; then
-                // sealed, so a program write sets its shadow bit.
-                proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
-                    crate::node_stream::install_event_emitter_prototype(proto)
-                });
-                let layout = super::super::runtime_layouts::NodePrototype::of(
-                    super::super::runtime_layouts::EVENT_EMITTER_PROTOTYPE::desc(),
-                );
-                proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
-                    layout.symbol_data(
-                        proto,
-                        std::ptr::addr_of!(super::super::runtime_layouts::NP_SYMBOL_K_CAPTURE),
-                        f64::from_bits(crate::value::TAG_FALSE),
-                    );
-                    layout.seal(
-                        proto,
-                        crate::closure::shape::INTRINSIC_SERIAL_EVENT_EMITTER_PROTOTYPE,
-                    );
+                    super::super::prototype_chain::object_set_static_prototype(
+                        proto as usize,
+                        parent.get_nanbox_u64(),
+                    )
                 });
             }
+            proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
+                crate::node_stream::install_event_emitter_async_resource_prototype(proto)
+            });
+        } else {
+            // node's `EventEmitter.prototype`: the state defaults, the
+            // methods, and `kCapture: false`, filling its layout; then
+            // sealed, so a program write sets its shadow bit.
+            proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
+                crate::node_stream::install_event_emitter_prototype(proto)
+            });
+            let layout = super::super::runtime_layouts::NodePrototype::of(
+                super::super::runtime_layouts::EVENT_EMITTER_PROTOTYPE::desc(),
+            );
+            proto.with_mut_ptr::<crate::object::ObjectHeader, _>(|proto| {
+                layout.symbol_data(
+                    proto,
+                    std::ptr::addr_of!(super::super::runtime_layouts::NP_SYMBOL_K_CAPTURE),
+                    f64::from_bits(crate::value::TAG_FALSE),
+                );
+                layout.seal(
+                    proto,
+                    crate::closure::shape::INTRINSIC_SERIAL_EVENT_EMITTER_PROTOTYPE,
+                );
+            });
         }
     }
 }
