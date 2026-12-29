@@ -1034,6 +1034,14 @@ pub extern "C" fn js_getenv(name_ptr: *const StringHeader) -> *mut StringHeader 
 /// Node, so `??` won't clobber a legitimately empty value.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_getenv_value(name_ptr: *const StringHeader) -> f64 {
+    if crate::doe::on(crate::doe::ENV_CACHE) {
+        // SAFETY: a compiled read passes a live string.
+        return unsafe { super::env_cache::value(name_ptr, getenv_value) };
+    }
+    getenv_value(name_ptr)
+}
+
+fn getenv_value(name_ptr: *const StringHeader) -> f64 {
     // The env read is `js_getenv`'s (`snap_census::env_var`).
     let ptr = js_getenv(name_ptr);
     let val = if ptr.is_null() {
@@ -1393,6 +1401,7 @@ pub(crate) fn scan_process_env_cache_roots_mut(visitor: &mut crate::gc::RuntimeR
             cell.set(value);
         }
     });
+    super::env_cache::scan_roots_mut(visitor);
 }
 
 #[cfg(windows)]

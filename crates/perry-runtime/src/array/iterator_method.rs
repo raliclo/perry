@@ -103,6 +103,12 @@ pub(crate) unsafe fn array_iterator_method(
         return IteratorMethod::Generic;
     }
     let own = super::array_property_bag_resolved(array);
+    if own.is_null()
+        && crate::doe::on(crate::doe::RECORD_LATCH)
+        && !crate::doe::ARRAY_ITERATOR_MEMBER_WRITTEN.is_armed()
+    {
+        return IteratorMethod::Intrinsic;
+    }
     let slot = crate::object::runtime_layouts::ARRAY_PROTOTYPE_ITERATOR_SLOT;
     if !own.is_null() {
         let value = iterator_slot_value(own, slot);

@@ -68,7 +68,7 @@ pub(crate) enum Answer {
 }
 
 #[inline(always)]
-unsafe fn ordinary_word(obj: *const ObjectHeader) -> Option<u32> {
+pub(crate) unsafe fn ordinary_word(obj: *const ObjectHeader) -> Option<u32> {
     let h = crate::gc::header_from_trusted_user_ptr(obj.cast());
     if crate::object_lacks_meta_word!((*h).obj_type)
         || (*h).gc_flags & crate::gc::GC_FLAG_FORWARDED != 0

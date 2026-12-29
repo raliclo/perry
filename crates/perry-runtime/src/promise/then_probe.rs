@@ -105,6 +105,9 @@
 //!   is the sabotage detector: break the invalidation and a verify run dies
 //!   loudly instead of hanging.
 
+#[path = "then_latch.rs"]
+pub(super) mod latch;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::object::ObjectHeader;
@@ -386,6 +389,9 @@ unsafe fn own_then_scan(obj: *const ObjectHeader) -> OwnScan {
 /// spec path", never "there is a `then`". See the module docs for the full
 /// proof obligation each gate discharges.
 pub(crate) fn definitely_no_then(value: f64) -> bool {
+    if crate::doe::on(crate::doe::THEN_LATCH) && latch::no_then(value) {
+        return true;
+    }
     let outcome = unsafe { prove_no_then(value) };
     if crate::promise::MT_PROFILE_ENABLED.load(Ordering::Relaxed) {
         note_outcome(outcome);

@@ -879,6 +879,9 @@ unsafe fn note_sealed_write(
             note_namespace_image(obj, meta, mutation);
         }
     }
+    if !definition {
+        arm_iterator_latches(family, mutation);
+    }
     // The realm families; a host family (`Buffer`) is sealed as a runtime
     // prototype (`seal_built_host_intrinsic`).
     if family < BuiltinProto::REALM_INTRINSICS {
@@ -914,6 +917,34 @@ unsafe fn note_sealed_write(
             _ => None,
         };
         super::builtin_namespace::note_write(obj as *mut ObjectHeader, family, field, site);
+    }
+}
+
+/// A write the lock admitted, before it lands: can it change what iterating an
+/// array reads? Adding any other key to `Array.prototype` (a polyfill) cannot.
+unsafe fn arm_iterator_latches(family: usize, mutation: Mutation<'_>) {
+    if family == BuiltinProto::Object as usize
+        || family == ITERATOR_FAMILY
+        || family == ARRAY_ITERATOR_FAMILY
+    {
+        crate::doe::ITERATOR_WRITTEN.arm();
+        crate::doe::ARRAY_ITERATOR_MEMBER_WRITTEN.arm();
+    } else if family == BuiltinProto::Array as usize {
+        let slot = super::runtime_layouts::ARRAY_PROTOTYPE_ITERATOR_SLOT as usize;
+        let reaches = match mutation {
+            Mutation::Replace(at) => at == slot,
+            Mutation::Delete(key) | Mutation::Redefine(key) => {
+                key_text(key).starts_with("[Symbol(")
+            }
+            Mutation::Relink => true,
+            Mutation::Add(_)
+            | Mutation::Restructure
+            | Mutation::Stamp(_)
+            | Mutation::Publication => false,
+        };
+        if reaches {
+            crate::doe::ARRAY_ITERATOR_MEMBER_WRITTEN.arm();
+        }
     }
 }
 

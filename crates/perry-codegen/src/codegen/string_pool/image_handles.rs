@@ -13,6 +13,13 @@ pub(super) fn target_uses_runtime_boxed_images(triple: &str) -> bool {
         )
 }
 
+/// EXPERIMENT BRANCH ONLY, factor `tlvonce`: a literal of the image has the
+/// same boxed word in every agent, so its handle needs no thread-local slot.
+pub(super) fn shared_by_agents() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("PERRY_DOE_TLVONCE").is_some_and(|v| v == "1"))
+}
+
 pub(super) fn add_mutable_string_handle(
     llmod: &mut LlModule,
     entry: &StringEntry,

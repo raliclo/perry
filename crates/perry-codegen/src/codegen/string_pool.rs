@@ -310,7 +310,11 @@ pub(super) fn emit_string_pool(
         }
         if let Some(literal) = &image {
             if runtime_boxed_images {
-                add_mutable_string_handle(llmod, entry, agent_strings_tls);
+                add_mutable_string_handle(
+                    llmod,
+                    entry,
+                    agent_strings_tls && !image_handles::shared_by_agents(),
+                );
                 continue;
             }
             let init = format!(

@@ -1273,6 +1273,9 @@ pub extern "C" fn js_assimilate_thenable(value: f64) -> f64 {
     use crate::value::JSValue;
 
     bump(&MT_THENABLE_PROBE_COUNT);
+    if crate::doe::on(crate::doe::THEN_LATCH) && super::then_probe::latch::no_then(value) {
+        return value;
+    }
     // Real Promise — caller's await loop already handles it, unless a
     // `class X extends Promise` declares its own `then`: PromiseResolve only
     // keeps a promise whose constructor is %Promise%, and otherwise the
