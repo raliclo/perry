@@ -148,6 +148,11 @@ pub(super) fn lower(
     let mut lane = Lane::default();
     let mut ok = "true".to_string();
     let mut entry: Vec<(u32, String)> = Vec::with_capacity(plan.written.len());
+    // The string that bounds the loop comes first: a short one is no heap
+    // string, and leaves before the other tests.
+    if let Bound::Length(owner) = plan.bound {
+        emit_receiver(ctx, owner, &mut lane, &mut ok, &slow_label)?;
+    }
     for (id, span) in &plan.written {
         let value = emit_entry_integer(ctx, *id, *span, &mut ok)?;
         entry.push((*id, value));
@@ -165,22 +170,9 @@ pub(super) fn lower(
         ok = ctx.block().and(I1, &ok, &pristine);
     }
     for id in &plan.receivers {
-        let value = read(ctx, *id)?;
-        // Continues in a new block that a heap string alone reaches.
-        ok = crate::lower_string_method::emit_string_receiver_entry_test(
-            ctx,
-            &ok,
-            &value,
-            &slow_label,
-        );
-        let blk = ctx.block();
-        let bits = blk.bitcast_double_to_i64(&value);
-        let handle = blk.and(I64, &bits, POINTER_MASK_I64);
-        let header = blk.inttoptr(I64, &handle);
-        let units = blk.load(I32, &header);
-        let length = blk.zext(I32, &units, I64);
-        let bytes = blk.gep_inbounds(I8, &header, &[(I64, STRING_HEADER_SIZE)]);
-        lane.strings.insert(*id, (bytes, length));
+        if !lane.strings.contains_key(id) {
+            emit_receiver(ctx, *id, &mut lane, &mut ok, &slow_label)?;
+        }
     }
     // `c < bound` then puts every index inside every receiver.
     for id in &plan.indexed {
@@ -229,6 +221,29 @@ pub(super) fn lower(
     }
     ctx.current_block = merge_idx;
     Ok(true)
+}
+
+/// Test that the local `id` is a heap string with an ASCII payload, and keep
+/// its payload and length for the clone. Continues in a new block that a heap
+/// string alone reaches, and only if `ok` held.
+fn emit_receiver(
+    ctx: &mut FnCtx<'_>,
+    id: u32,
+    lane: &mut Lane,
+    ok: &mut String,
+    slow_label: &str,
+) -> Result<()> {
+    let value = read(ctx, id)?;
+    *ok = crate::lower_string_method::emit_string_receiver_entry_test(ctx, ok, &value, slow_label);
+    let blk = ctx.block();
+    let bits = blk.bitcast_double_to_i64(&value);
+    let handle = blk.and(I64, &bits, POINTER_MASK_I64);
+    let header = blk.inttoptr(I64, &handle);
+    let units = blk.load(I32, &header);
+    let length = blk.zext(I32, &units, I64);
+    let bytes = blk.gep_inbounds(I8, &header, &[(I64, STRING_HEADER_SIZE)]);
+    lane.strings.insert(id, (bytes, length));
+    Ok(())
 }
 
 /// The value of `id` as an `i64`. `ok` is false unless the local holds an

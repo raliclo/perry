@@ -66,7 +66,7 @@ function zero(s: string) {
   for (let i = 0; i < s.length; i++) { z = -1 * (s.charCodeAt(i) & 0); o = (o + i) & 7; }
   return [z, o];
 }
-show("negative zero", ...zero("abc"), ...zero(dyn("abc")[0]));
+show("negative zero", ...zero("abc"), ...zero(dyn("abc")[0]), ...zero(dyn("abcdefghi")[0]));
 
 // The string changes in the loop, and the counter is not the tested one.
 function replaced(s: string, other: string) {
@@ -130,7 +130,7 @@ show("String object, own method", fnv(wrapped));
 function growing(rounds: number) {
   let s = "", h = 7, i = 0;
   for (let r = 0; r < rounds; r++) {
-    s += "part " + (r & 7) + ";";
+    s += "part number " + (r & 7) + ";";
     for (; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) & 0xffffff;
   }
   return [h, i, s.length];
@@ -169,3 +169,6 @@ function nested(s: any, n: any, h: any) {
   return h;
 }
 { const [s, n, h, f] = dyn("abcdefgh", 3, 7, 2.5); show("nested", nested(s, n, h), nested(s, f, h), nested(s, n, f), nested(s + "\u00e9", n, h)); }
+
+// Strings on both sides of the length that Perry keeps outside the heap.
+for (const text of dyn("", "a", "abcde", "abcdefg", "abcdefgh", "abcdefghi")) show("turns " + text.length, ...mix(text, 5, 1), from(text, 0, text.length), from(text, 1, text.length), ...shifts(text));
