@@ -1,0 +1,96 @@
+# Temporary, fork-only: a 2 x 2 experiment (cursor, rxsite), every runner a block. Never part of a pull request.
+name: doe-re10-1229
+'on':
+  push:
+    branches:
+    - doe/re10-1229
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: never
+jobs:
+  build:
+    name: build-${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+    - name: HW_INFO
+      run: bash doe/hw-info.sh hw-info.json
+    - if: runner.os == 'Linux'
+      run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+    - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+    - uses: ./.github/actions/setup-llvm23
+    - name: Programs of the four treatments
+      shell: bash
+      run: |
+        set -euo pipefail
+        cp -R doe "$RUNNER_TEMP/doe"
+        for x in off:f363b9273f480e81c2340d677e580f177458da6a cursor:b8c6d7dc846d71c9617e0d183f97bbf4ca4faada rxsite:38304c8de41affc6394b416698cb4df9dba75d5e cursor+rxsite:$GITHUB_SHA; do
+          t=${x%%:*}; git checkout -q --force "${x#*:}"; git log --oneline -1
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          mkdir -p "$RUNNER_TEMP/bins/$t"
+          for p in u8issue u8ascii rxworker rxmain text; do
+            PERRY_NO_CACHE=1 PERRY_NO_AUTO_OPTIMIZE=1 target/release/perry compile "$RUNNER_TEMP/doe/$p.ts" -o "$RUNNER_TEMP/bins/$t/$p"
+          done
+        done
+        git checkout -q --force "$GITHUB_SHA"
+        tar -C "$RUNNER_TEMP" -czf bins.tgz bins; shasum "$RUNNER_TEMP"/bins/*/*
+    - uses: actions/upload-artifact@v4
+      with:
+        name: bins-${{ matrix.os }}
+        path: bins.tgz
+        if-no-files-found: error
+        retention-days: 14
+  bench:
+    name: block-${{ matrix.b.n }}-${{ matrix.b.os }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.b.os }}
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        b:
+        - {n: 1, os: ubuntu-24.04}
+        - {n: 2, os: ubuntu-24.04}
+        - {n: 3, os: ubuntu-24.04}
+        - {n: 4, os: ubuntu-24.04-arm}
+        - {n: 5, os: ubuntu-24.04-arm}
+        - {n: 6, os: macos-15}
+        - {n: 7, os: macos-15}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: HW_INFO
+      run: mkdir -p out && bash doe/hw-info.sh out/hw-info.json
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 26.12.1
+    - if: runner.os == 'Linux'
+      run: sudo apt-get update -q && sudo apt-get install -y -q valgrind
+    - uses: actions/download-artifact@v4
+      with:
+        name: bins-${{ matrix.b.os }}
+    - name: Measure
+      shell: bash
+      run: |
+        set -euo pipefail
+        tar -xzf bins.tgz
+        python3 -u doe/run.py bins out 21 $((1229 + ${{ matrix.b.n }})) 2>&1 | tee out/run.log
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: block-${{ matrix.b.n }}-${{ matrix.b.os }}
+        path: out/*.*
+        retention-days: 14
