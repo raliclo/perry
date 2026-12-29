@@ -288,7 +288,8 @@ impl ServerTls {
         id: u64,
         read: impl FnOnce() -> ServerOptions,
     ) -> Result<Selected, OptionError> {
-        if let Some(kept) = self.selected.lock().unwrap().get(&id) {
+        static KEEP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| doe("keep"));
+        if let Some(kept) = self.selected.lock().unwrap().get(&id).filter(|_| *KEEP) {
             return Ok(kept.clone());
         }
         // Without the lock: reading runs JS and can throw.
