@@ -7,7 +7,6 @@
 //! resumed session, which sends no certificate: it is judged again, never
 //! remembered.
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
@@ -285,7 +284,7 @@ pub struct ServerTls {
     alpn: Vec<Vec<u8>>,
     asks_name: bool,
     /// What `SNICallback` answered so far, by the number of the context.
-    selected: Mutex<HashMap<u64, Selected>>,
+    selected: Mutex<Vec<(u64, Selected)>>,
     /// The last `ticketKeys` and `sessionTimeout` given as options, which
     /// `setSecureContext` keeps; `setTicketKeys` does not count.
     ticket_options: Mutex<(Option<[u8; 48]>, Option<u32>)>,
