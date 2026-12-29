@@ -246,6 +246,27 @@ fn a_length_alone_does_not_make_a_string_loop() {
     assert!(!ir.contains("for.int_lane"), "{ir}");
 }
 
+/// The string that bounds the loop is tested before any number: a short
+/// string is no heap string and leaves there.
+#[test]
+fn a_short_string_leaves_at_the_first_test() {
+    let ir = module_ir(Type::Any, Vec::new(), length_of_a(), true);
+    let mut seen = 0;
+    for function in ir.split("\ndefine ") {
+        let Some(clone) = function.find("\nfor.int_lane.preheader") else {
+            continue;
+        };
+        let header = function.find("\nstrrecv.hdr").expect("the string test");
+        assert!(!function[..header].contains("fptosi"), "{function}");
+        assert!(
+            function[clone.min(header)..].contains("fptosi"),
+            "{function}"
+        );
+        seen += 1;
+    }
+    assert!(seen > 0, "premise: the clone\n{ir}");
+}
+
 /// The outer loops are lowered twice each; the copy that rarely runs holds no
 /// clone of the loop inside.
 #[test]
