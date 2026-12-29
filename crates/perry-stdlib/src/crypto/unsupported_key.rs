@@ -19,7 +19,7 @@ pub(crate) const SEQUENCE: u8 = 0x30;
 
 pub(crate) struct Value<'a> {
     pub(crate) tag: u8,
-    content: &'a [u8],
+    pub(crate) content: &'a [u8],
     pub(crate) encoded: &'a [u8],
 }
 
@@ -111,8 +111,11 @@ pub(crate) fn ec_key(mut fields: &[u8]) -> Option<EcKey<'_>> {
         public: &[],
     };
     if fields.first() == Some(&0xa0) {
-        key.params = next(&mut take(&mut fields, 0xa0)?);
-        key.params.as_ref()?;
+        let mut params = take(&mut fields, 0xa0)?;
+        key.params = Some(next(&mut params)?);
+        if !params.is_empty() {
+            return None;
+        }
     }
     if !fields.is_empty() {
         key.public = fields;
@@ -123,7 +126,7 @@ pub(crate) fn ec_key(mut fields: &[u8]) -> Option<EcKey<'_>> {
 
 /// The `asymmetricKeyType` of a key on a curve that OpenSSL knows, or whose
 /// parameters are given in full.
-fn ec_type(params: &Value) -> Option<&'static str> {
+pub(crate) fn ec_type(params: &Value) -> Option<&'static str> {
     // The coefficient b of SM2.
     const SM2_B: &[u8] = &[
         0x28, 0xe9, 0xfa, 0x9e, 0x9d, 0x9f, 0x5e, 0x34, 0x4d, 0x5a, 0x9e, 0x4b, 0xcf, 0x65, 0x09,
@@ -178,7 +181,7 @@ fn is_ml_key(length: usize, seed: usize, expanded: usize, public: usize) -> bool
 
 /// The `asymmetricKeyType` of the PKCS#8 key `der`, empty when Node gives it no
 /// name. `None` when it is no key of a type that Node reads.
-fn pkcs8_type(mut der: &[u8]) -> Option<&'static str> {
+pub(crate) fn pkcs8_type(mut der: &[u8]) -> Option<&'static str> {
     let mut info = take(&mut der, SEQUENCE)?;
     take(&mut info, INTEGER).filter(|version| matches!(version, [0 | 1]))?;
     let mut algorithm = take(&mut info, SEQUENCE)?;

@@ -144,3 +144,44 @@ await refused("EC key as Ed25519", () =>
   subtle.importKey("pkcs8", ecPkcs8("P-256", secret), "Ed25519", true, ["sign"]));
 await refused("X25519 key as Ed25519", () =>
   subtle.importKey("pkcs8", Buffer.concat([bytes(keys[8][2]), secret]), "Ed25519", true, ["sign"]));
+
+// What can follow the private key: attributes, and in version 1 a public key.
+const ecKey = (...rest: Uint8Array[]) => wrap(0x04, wrap(0x30, bytes("020101"), wrap(0x04, secret), ...rest));
+const p256Id = wrap(0x30, bytes(ecId), bytes(curveIds["P-256"]));
+const ed25519Id = bytes("300506032b6570");
+const version = (value: number) => Uint8Array.of(2, 1, value);
+const ends: [string, string][] = [
+  ["nothing", ""],
+  ["empty attributes", "a000"],
+  ["an attribute", "a007300506012a3100"],
+  ["public key", "81020007"],
+  ["octet string", "040101"],
+  ["null", "0500"],
+  ["cut attributes", "a009"],
+  ["null as attribute", "a0020500"],
+  ["null after attributes", "a0000500"],
+];
+for (const [label, end] of ends) {
+  for (const number of [0, 1]) {
+    const documents: [any, Uint8Array][] = [
+      [p256, wrap(0x30, version(number), p256Id, ecKey(), bytes(end))],
+      ["Ed25519", wrap(0x30, version(number), ed25519Id, wrap(0x04, wrap(0x04, secret)), bytes(end))],
+    ];
+    for (const [algorithm, document] of documents) {
+      await subtle.importKey("pkcs8", document, algorithm, true, ["sign"]).then(
+        (key) => console.log(label, number, key.algorithm.name, "read"),
+        (error) => console.log(label, number, error.name, error.message),
+      );
+    }
+  }
+}
+
+// The errors for algorithms and curves.
+const curve = bytes(curveIds["P-256"]);
+const withId = (id: Uint8Array, key = ecKey()) => wrap(0x30, version(0), id, key);
+await refused("two values in the curve of the key", importP256(withId(p256Id, ecKey(wrap(0xa0, curve, curve)))));
+await refused("null as curve of the key", importP256(withId(p256Id, ecKey(wrap(0xa0, bytes("0500"))))));
+await refused("null as curve", importP256(withId(wrap(0x30, bytes(ecId), bytes("0500")))));
+await refused("two curves", importP256(withId(wrap(0x30, bytes(ecId), curve, curve))));
+await refused("unknown curve", importP256(withId(wrap(0x30, bytes(ecId), bytes("06032a0304")))));
+await refused("unknown algorithm", importP256(withId(wrap(0x30, bytes("06032a0304")))));
