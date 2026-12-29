@@ -103,6 +103,13 @@ fn proxy_get_with_receiver_impl(
             from_prototype,
         );
     }
+    if !symbol_key
+        && crate::object::field_get_set::doe_reads::proxy_on()
+        && let Some(value) =
+            unsafe { crate::object::field_get_set::doe_reads::target_by_layout(target, key) }
+    {
+        return value;
+    }
     // `p.apply` / `p.call` / `p.bind` VALUE reads on a callable-wrapping
     // proxy resolve to Function.prototype's methods with the PROXY as the
     // receiver — reify a bound method so a later invocation dispatches

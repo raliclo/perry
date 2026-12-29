@@ -343,6 +343,12 @@ pub extern "C" fn js_proxy_handler(proxy_boxed: f64) -> f64 {
 /// Helper: fetch the trap closure from the handler object by name. Returns
 /// TAG_UNDEFINED if the handler has no such trap.
 fn handler_trap(handler: f64, trap_name: &str) -> f64 {
+    if crate::object::field_get_set::doe_reads::proxy_on()
+        && let Some(trap) =
+            unsafe { crate::object::field_get_set::doe_reads::trap_by_layout(handler, trap_name) }
+    {
+        return trap;
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let handler = scope.root_nanbox_f64(handler);
     let key = crate::string::js_string_from_bytes(trap_name.as_ptr(), trap_name.len() as u32);

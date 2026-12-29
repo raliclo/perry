@@ -46,6 +46,11 @@ impl ReadSiteMemo {
         pairs: [const { AtomicU64::new(0) }; PAIRS],
     };
 
+    /// Experiment: an entry that is given to another key.
+    pub(crate) fn clear(&self) {
+        self.publish(&[0; PAIRS]);
+    }
+
     fn publish(&self, pairs: &[u64; PAIRS]) {
         for (dst, &src) in self.pairs.iter().zip(pairs).rev() {
             dst.store(src, Relaxed);

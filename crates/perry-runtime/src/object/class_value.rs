@@ -1521,6 +1521,15 @@ pub(crate) fn class_prototype_get(
     if proto == 0 {
         return JSValue::undefined();
     }
+    if super::field_get_set::doe_reads::absent_on() {
+        let base = crate::value::js_nanbox_pointer(proto as i64);
+        let found = key.with_const_ptr::<crate::StringHeader, _>(|key| unsafe {
+            super::field_get_set::doe_reads::by_layout(base, key)
+        });
+        if let Some(value) = found {
+            return JSValue::from_bits(value.to_bits());
+        }
+    }
     let prev = super::field_get_set::accessor_receiver_override_begin(receiver.get_nanbox_f64());
     let value = key.with_const_ptr::<crate::StringHeader, _>(|key| {
         super::js_object_get_field_by_name(proto as *const super::ObjectHeader, key)

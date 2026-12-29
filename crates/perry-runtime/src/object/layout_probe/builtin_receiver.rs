@@ -175,6 +175,48 @@ unsafe fn bagged_get(
     chain_from::<false>(dir, std::ptr::null(), proto as *const _, key_bits, hash)
 }
 
+/// Experiment (factor `absent`): do the layouts prove that the cell `obj`,
+/// a Map, Set, Date or Promise, and its whole chain lack `key_bits`?
+pub(crate) unsafe fn cell_lacks(obj: *const ObjectHeader, key_bits: u64, hash: u64) -> bool {
+    let header = &*crate::gc::header_from_trusted_user_ptr(obj.cast());
+    if cfg!(feature = "native-host-objects") || header.gc_flags & crate::gc::GC_FLAG_FORWARDED != 0
+    {
+        return false;
+    }
+    let Some(family) = cell_family(header.obj_type) else {
+        return false;
+    };
+    let Some(meta) = crate::object::cell_meta::cell_meta_slot_for_header(obj as usize, header)
+    else {
+        return false;
+    };
+    let dir = super::super::ordinary_dir_addr();
+    let meta = *meta;
+    let mut proto = family_prototype(family, false) as *const ObjectHeader;
+    if !meta.is_null() && (*meta).expando != 0 {
+        let bag = ((*meta).expando & POINTER_MASK) as *const ObjectHeader;
+        if !matches!(named_own(dir, bag, key_bits, hash), Err(true)) {
+            return false;
+        }
+        let record = crate::meta_read!(crate::meta_obj_runtime_born!(bag as *mut _));
+        if !record.is_null() && (*record).prototype != 0 {
+            let link = (*record).prototype;
+            if link & TAG_MASK != POINTER_TAG {
+                return false;
+            }
+            proto = (link & POINTER_MASK) as *const ObjectHeader;
+        }
+    }
+    if (proto as usize) < perry_abi::RECEIVER_HANDLE_FLOOR {
+        return false;
+    }
+    // `undefined` with absence allowed, nothing found without: not a stored
+    // `undefined`, but no such key.
+    chain_from::<true>(dir, std::ptr::null(), proto, key_bits, hash).to_bits()
+        == crate::value::TAG_UNDEFINED
+        && chain_from::<false>(dir, std::ptr::null(), proto, key_bits, hash).to_bits() == TAG_HOLE
+}
+
 /// The read of the primitive `bits`; the hole for `undefined`, `null` and a
 /// word that is no primitive.
 pub(super) unsafe fn primitive_get(dir: *const u8, bits: u64, key_bits: u64, hash: u64) -> f64 {

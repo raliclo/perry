@@ -76,6 +76,9 @@ pub extern "C-unwind" fn js_object_get_field_slow(
     if super::doe_reads::trace_on() {
         return super::doe_reads::traced(obj_handle, key, || get_field_slow(obj_handle, key));
     }
+    if let Some(value) = unsafe { super::doe_reads::remembered_getter(obj_handle as _, key) } {
+        return value;
+    }
     get_field_slow(obj_handle, key)
 }
 
@@ -125,6 +128,7 @@ fn get_field_slow(obj_handle: i64, key: *const crate::StringHeader) -> f64 {
                 crate::object::layout_probe::diag_accessor(key);
             }
             super::doe_reads::path('A');
+            super::doe_reads::remember_getter(obj, key);
             if let Some(value) = call_getter(obj, acc) {
                 return value;
             }
@@ -132,6 +136,16 @@ fn get_field_slow(obj_handle: i64, key: *const crate::StringHeader) -> f64 {
             crate::object::layout_probe::diag_explain(obj_handle, key);
         }
         super::doe_reads::path('C');
+        if atom
+            && super::doe_reads::absent_on()
+            && crate::object::layout_probe::cell_lacks(
+                obj,
+                key_bits,
+                crate::string::property_atom_hash(key),
+            )
+        {
+            return f64::from_bits(crate::value::TAG_UNDEFINED);
+        }
         if let Some(value) = crate::object::overflow::site_miss_own_get(obj, key) {
             super::doe_reads::path('O');
             return f64::from_bits(value.bits());
@@ -164,8 +178,14 @@ pub extern "C-unwind" fn js_object_get_field_value(
             (bits & crate::value::POINTER_MASK) as usize,
         )
     {
+        let obj = (bits & crate::value::POINTER_MASK) as i64;
+        if !super::doe_reads::trace_on()
+            && let Some(value) = unsafe { super::doe_reads::remembered_getter(obj as _, key) }
+        {
+            return value;
+        }
         crate::object::field_rep_store::migrate_on_miss_value(bits);
-        return js_object_get_field_slow((bits & crate::value::POINTER_MASK) as i64, key);
+        return js_object_get_field_slow(obj, key);
     }
     js_object_get_field_nonptr(obj_bits, key, site_id)
 }
