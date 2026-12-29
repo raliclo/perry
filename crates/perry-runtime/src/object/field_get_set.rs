@@ -278,6 +278,7 @@ mod exotic_named_read;
 mod exotic_named_read_tests;
 pub(crate) mod field_ops;
 mod get_field_by_name;
+pub(crate) mod doe_reads;
 mod get_slow;
 mod primitive_canonical_read;
 pub(crate) use primitive_canonical_read::primitive_canonical_get;

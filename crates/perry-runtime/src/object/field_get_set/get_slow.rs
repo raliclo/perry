@@ -73,6 +73,14 @@ pub extern "C-unwind" fn js_object_get_field_slow(
     obj_handle: i64,
     key: *const crate::StringHeader,
 ) -> f64 {
+    if super::doe_reads::trace_on() {
+        return super::doe_reads::traced(obj_handle, key, || get_field_slow(obj_handle, key));
+    }
+    get_field_slow(obj_handle, key)
+}
+
+#[inline(always)]
+fn get_field_slow(obj_handle: i64, key: *const crate::StringHeader) -> f64 {
     let obj = obj_handle as usize as *const ObjectHeader;
     #[cfg(any(test, all(target_os = "wasi", target_env = "p1")))]
     if let Some(value) = crate::web_ffi::members::read(obj, key) {
@@ -116,13 +124,16 @@ pub extern "C-unwind" fn js_object_get_field_slow(
             if crate::object::layout_probe::diag_enabled() {
                 crate::object::layout_probe::diag_accessor(key);
             }
+            super::doe_reads::path('A');
             if let Some(value) = call_getter(obj, acc) {
                 return value;
             }
         } else if crate::object::layout_probe::diag_enabled() {
             crate::object::layout_probe::diag_explain(obj_handle, key);
         }
+        super::doe_reads::path('C');
         if let Some(value) = crate::object::overflow::site_miss_own_get(obj, key) {
+            super::doe_reads::path('O');
             return f64::from_bits(value.bits());
         }
         if !atom {
@@ -190,6 +201,12 @@ pub extern "C-unwind" fn js_object_get_field_nonptr(
     if tag == crate::value::POINTER_TAG >> 48 {
         // A small native handle (or a Proxy cell) below the heap band.
         let masked = (bits & crate::value::POINTER_MASK) as usize as *const ObjectHeader;
+        if super::doe_reads::trace_on() {
+            return super::doe_reads::traced(masked as i64, key, || {
+                super::doe_reads::path('H');
+                super::ic_miss::get_field_miss(masked, key)
+            });
+        }
         return super::ic_miss::get_field_miss(masked, key);
     }
     if crate::value::is_short_string_bits(bits) {
