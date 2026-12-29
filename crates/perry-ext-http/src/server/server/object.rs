@@ -65,7 +65,8 @@ fn define(child: &perry_ffi::TransientRootedNanbox, name: &str, value: f64) {
 
 const TLS_CALLBACKS: [&str; 2] = ["sniCallback", "alpnCallback"];
 
-/// The `SNICallback` and the `ALPNCallback` of an HTTPS server, not rooted.
+/// The `SNICallback` and the `ALPNCallback` of an HTTPS server that asks
+/// one of them, not rooted.
 pub(in crate::server) fn tls_callbacks(owner: f64) -> [f64; 2] {
     let scope = TransientRootScope::enter();
     let child = scope.root_nanbox(child(owner));
@@ -142,8 +143,9 @@ fn init(owner: f64, first: f64, second: f64, secure: bool) {
                     crate::server::https_server::configure(options.value(), |name, value| {
                         owner.set(name, value)
                     });
+                let asks = tls.config.asks();
                 state.tls = Some(Box::new(tls));
-                callbacks.map(|it| scope.root_nanbox(it))
+                asks.then(|| callbacks.map(|it| scope.root_nanbox(it)))
             });
             let child =
                 scope.root_nanbox(unsafe { js_node_http_server_state_create(owner.value()) });
@@ -178,7 +180,10 @@ fn init(owner: f64, first: f64, second: f64, secure: bool) {
             {
                 install_finish_listener(&child);
             }
-            for (name, callback) in TLS_CALLBACKS.iter().zip(callbacks.iter().flatten()) {
+            for (name, callback) in TLS_CALLBACKS
+                .iter()
+                .zip(callbacks.flatten().iter().flatten())
+            {
                 define(&child, name, callback.get());
             }
             if !net::init_http_server(owner.value()) {
