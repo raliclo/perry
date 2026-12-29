@@ -455,6 +455,12 @@ pub unsafe extern "C-unwind" fn js_typed_feedback_native_call_method_by_id(
     args_ptr: *const f64,
     args_len: usize,
 ) -> f64 {
+    if crate::doe::on(crate::doe::SHARED_NAME)
+        && let Some(result) =
+            crate::object::method_call::call_probed(object, method_id, args_ptr, args_len)
+    {
+        return result;
+    }
     native_call_method_at_site_by_id(
         site_id,
         object,
@@ -481,6 +487,12 @@ pub unsafe extern "C-unwind" fn js_typed_feedback_native_call_method_by_id_text(
     args_len: usize,
     callee_text: *const std::ffi::c_char,
 ) -> f64 {
+    if crate::doe::on(crate::doe::SHARED_NAME)
+        && let Some(result) =
+            crate::object::method_call::call_probed(object, method_id, args_ptr, args_len)
+    {
+        return result;
+    }
     native_call_method_at_site_by_id(site_id, object, method_id, args_ptr, args_len, callee_text)
 }
 

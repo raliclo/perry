@@ -51,6 +51,12 @@ pub(crate) enum ElementReadReceiver {
 /// cell's post-call address again.
 pub(crate) struct TypedArrayCell(crate::buffer::header::ByteCell);
 
+/// The element kind of a typed array's type byte (`gc::is_typed_array_type`).
+#[inline(always)]
+pub(crate) fn kind_of_type(obj_type: u8) -> u8 {
+    BRAND_KINDS[(obj_type & 0x1f) as usize]
+}
+
 impl TypedArrayCell {
     /// The admission: a typed-array cell at `addr`, or `None`.
     #[inline(always)]

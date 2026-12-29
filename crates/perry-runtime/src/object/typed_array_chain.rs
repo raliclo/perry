@@ -20,7 +20,7 @@ pub(crate) fn kind_prototype(kind: u8) -> Option<usize> {
 }
 
 /// The builtin constructor of typed-array element kind `kind`.
-const fn kind_identity(kind: u8) -> Option<super::BuiltinConstructorIdentity> {
+pub(crate) const fn kind_identity(kind: u8) -> Option<super::BuiltinConstructorIdentity> {
     use super::BuiltinConstructorIdentity as I;
     use crate::typedarray as k;
     Some(match kind {

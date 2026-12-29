@@ -134,6 +134,7 @@ pub unsafe extern "C-unwind" fn js_method_call_slow_text(
             }
         }
     }
+    let view = unknown_view(recv);
     let unborn = super::layout_probe::family_of(recv)
         .filter(|&family| super::layout_probe::family_prototype(family, false) == 0);
     let result = crate::typed_feedback::guards::native_call_method_at_site_by_id(
@@ -146,7 +147,7 @@ pub unsafe extern "C-unwind" fn js_method_call_slow_text(
     );
     match unborn {
         Some(family) => birth_after(result, family),
-        None => result,
+        None => learn_after(result, view),
     }
 }
 
@@ -158,6 +159,78 @@ const CALLS_BEFORE_BIRTH: u32 = 1024;
 
 crate::perry_thread_local! {
     static CALLS_WITHOUT_PROTOTYPE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The typed array or Buffer `recv` when the probe cannot name its prototype.
+#[inline]
+fn unknown_view(recv: f64) -> Option<(u8, bool)> {
+    if crate::doe::on(crate::doe::VIEW_CALL) {
+        super::layout_probe::unknown_view(recv)
+    } else {
+        None
+    }
+}
+
+/// [`birth_after`] for the prototype of a typed array or Buffer
+/// ([`unknown_view`], asked before the call). The count starts again, so a
+/// prototype that cannot be learned is asked for once in as many calls.
+#[inline]
+fn learn_after(result: f64, view: Option<(u8, bool)>) -> f64 {
+    let Some(view) = view else {
+        return result;
+    };
+    let calls = CALLS_WITHOUT_PROTOTYPE.with(|calls| {
+        let count = (calls.get() + 1) % CALLS_BEFORE_BIRTH;
+        calls.set(count);
+        count
+    });
+    if calls != 0 {
+        return result;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let result = scope.root_nanbox_f64(result);
+    unsafe { super::layout_probe::learn_view(view) };
+    result.get_nanbox_f64()
+}
+
+/// The function value a site-less by-name call finds by the probe and calls
+/// itself: a plain function `recv` or its chain holds as data under the name of
+/// `method_id`. `None`, having run nothing, for the dispatcher.
+///
+/// # Safety
+/// `args_ptr` holds `argc` values.
+#[inline]
+pub(crate) unsafe fn call_probed(
+    recv: f64,
+    method_id: i64,
+    args_ptr: *const f64,
+    argc: usize,
+) -> Option<f64> {
+    if !is_site_receiver(recv) {
+        return None;
+    }
+    let mut scratch = [0u8; crate::value::SHORT_STRING_MAX_LEN];
+    let name = crate::string::perry_string_ref_from_dispatch_id(method_id, &mut scratch)?;
+    let key = if name.heap.is_null() {
+        crate::string::atom_lookup(std::slice::from_raw_parts(name.ptr, name.len), name.hash)?
+    } else {
+        crate::string::atom_for_key(name.heap, name.hash)?
+    };
+    let value = super::layout_probe::perry_probe_get_value(
+        super::shapes::ordinary_dir_addr(),
+        recv.to_bits(),
+        crate::value::STRING_TAG | key as u64,
+        name.hash,
+    );
+    if value.to_bits() == crate::value::TAG_HOLE {
+        return None;
+    }
+    let args = if args_ptr.is_null() {
+        &[]
+    } else {
+        std::slice::from_raw_parts(args_ptr, argc)
+    };
+    crate::closure::call_direct_body(value, crate::closure::JsThis::from_f64(recv), args)
 }
 
 /// Counts a call that the dispatcher answered with `result` because `family`'s
@@ -659,21 +732,24 @@ pub unsafe extern "C-unwind" fn js_method_call_split_text(
 ) -> f64 {
     match value.to_bits() {
         by_name @ (METHOD_SITE_BY_NAME | METHOD_SITE_BY_NAME_DIRECT) => {
+            // Asked now: the receiver may be gone after the call.
+            let view = unknown_view(recv);
             if by_name == METHOD_SITE_BY_NAME_DIRECT
                 && let Some(result) = super::typed_array_chain::written::looked_up_builtin_call(
                     recv, method_id, args_ptr, argc,
                 )
             {
-                return result;
+                return learn_after(result, view);
             }
-            crate::typed_feedback::guards::native_call_method_at_site_by_id(
+            let result = crate::typed_feedback::guards::native_call_method_at_site_by_id(
                 site_id,
                 recv,
                 method_id,
                 args_ptr,
                 argc,
                 callee_text,
-            )
+            );
+            learn_after(result, view)
         }
         _ => js_method_call_value_text(value, recv, args_ptr, argc, callee_text),
     }
@@ -1125,6 +1201,17 @@ pub unsafe extern "C-unwind" fn js_method_call_value_apply_text(
     } else {
         crate::array::js_array_length(arr) as usize
     };
+    if crate::doe::on(crate::doe::SPREAD_CALL) && len <= 16 {
+        let mut buf = [0.0f64; 16];
+        for (i, slot) in buf[..len].iter_mut().enumerate() {
+            *slot = crate::array::js_array_get_f64(arr, i as u32);
+        }
+        let this = crate::closure::JsThis::from_f64(recv);
+        return match crate::closure::call_direct_body(func, this, &buf[..len]) {
+            Some(result) => result,
+            None => js_method_call_value_text(func, recv, buf.as_ptr(), len, callee_text),
+        };
+    }
     let buf: Vec<f64> = (0..len)
         .map(|i| crate::array::js_array_get_f64(arr, i as u32))
         .collect();

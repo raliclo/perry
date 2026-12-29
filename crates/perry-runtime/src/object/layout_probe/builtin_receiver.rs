@@ -132,6 +132,9 @@ pub(super) unsafe fn cell_get(
         return hole();
     }
     let Some(family) = cell_family(header.obj_type) else {
+        if crate::doe::known_on(crate::doe::VIEW_CALL) {
+            return view_get(dir, obj, header.obj_type, key_bits, hash);
+        }
         return hole();
     };
     let Some(meta) = crate::object::cell_meta::cell_meta_slot_for_header(obj as usize, header)
@@ -173,6 +176,97 @@ unsafe fn bagged_get(
         return hole();
     }
     chain_from::<false>(dir, std::ptr::null(), proto as *const _, key_bits, hash)
+}
+
+/// The element kind of a byte cell's prototype chain and whether
+/// `Buffer.prototype` stands in front of it; `None` for a cell of another kind
+/// (an ArrayBuffer, a DataView, key material, no byte cell).
+#[inline(always)]
+fn view_chain(obj_type: u8) -> Option<(u8, bool)> {
+    if obj_type & !crate::codegen_abi::BYTES_TYPE_VIEW == crate::gc::GC_TYPE_BUFFER {
+        return Some((crate::typedarray::KIND_UINT8, true));
+    }
+    crate::gc::is_typed_array_type(obj_type)
+        .then(|| (crate::byte_cell_support::kind_of_type(obj_type), false))
+}
+
+/// Can `key_bits` be a CanonicalNumericIndexString, which a typed array answers
+/// itself, or no string atom at all? Only a key that begins with a lower-case
+/// letter goes on to the prototypes.
+#[inline(always)]
+unsafe fn plain_name(key_bits: u64) -> bool {
+    crate::value::is_heap_string_bits(key_bits) && {
+        let key = (key_bits & POINTER_MASK) as *const crate::StringHeader;
+        (*key).byte_len != 0 && (*crate::string::string_data(key)).is_ascii_lowercase()
+    }
+}
+
+/// The read of a typed array or a Node `Buffer`. Its own properties, accessors
+/// and a [[Prototype]] other than its kind's live in its property bag, so
+/// without one the chain of the kind's prototype is the whole answer.
+#[inline(never)]
+unsafe fn view_get(
+    dir: *const u8,
+    obj: *const ObjectHeader,
+    obj_type: u8,
+    key_bits: u64,
+    hash: u64,
+) -> f64 {
+    let Some((kind, buffer)) = view_chain(obj_type) else {
+        return hole();
+    };
+    if !crate::buffer::store::bag(obj as usize).is_null() || !plain_name(key_bits) {
+        return hole();
+    }
+    let proto = if buffer {
+        let node = nodes()[BuiltinProto::Buffer as usize].get();
+        if node.is_null() {
+            return hole();
+        }
+        chain_glue::obj_of(node)
+    } else {
+        crate::object::typed_array_chain::cells::cells()[kind as usize].get() as *const ObjectHeader
+    };
+    if proto.is_null() {
+        return hole();
+    }
+    chain_from::<false>(dir, std::ptr::null(), proto, key_bits, hash)
+}
+
+/// The chain (element kind, `Buffer.prototype` in front) of a typed array or
+/// Buffer whose prototype [`view_get`] cannot name yet.
+#[inline]
+pub(crate) fn unknown_view(recv: f64) -> Option<(u8, bool)> {
+    if cfg!(feature = "native-host-objects") {
+        return None;
+    }
+    let header = crate::value::addr_class::pointer_value_header(recv.to_bits())?;
+    view_chain(header.obj_type).filter(|&(kind, buffer)| {
+        if buffer {
+            nodes()[BuiltinProto::Buffer as usize].get().is_null()
+        } else {
+            crate::object::typed_array_chain::cells::cells()[kind as usize].get() == 0
+        }
+    })
+}
+
+/// Births the prototype of `view` ([`unknown_view`]) for [`view_get`].
+#[cold]
+#[inline(never)]
+pub(crate) unsafe fn learn_view((kind, buffer): (u8, bool)) {
+    if !buffer {
+        if let Some(identity) = crate::object::typed_array_chain::kind_identity(kind) {
+            crate::array::intrinsic_prototype_addr(identity);
+        }
+        return;
+    }
+    // Its parent, `Uint8Array.prototype`, with it.
+    let proto = crate::object::native_module::buffer_intrinsic_prototype_value().to_bits();
+    if proto & TAG_MASK == POINTER_TAG {
+        let proto = (proto & POINTER_MASK) as usize;
+        crate::object::proto_validity::mark_object_as_prototype(proto);
+        nodes()[BuiltinProto::Buffer as usize].set(chain_glue::node_of(proto as *const _));
+    }
 }
 
 /// The read of the primitive `bits`; the hole for `undefined`, `null` and a

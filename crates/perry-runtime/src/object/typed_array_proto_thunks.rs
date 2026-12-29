@@ -1446,7 +1446,7 @@ unsafe fn brand_then_dispatch(this: crate::closure::JsThis, method: &str, args: 
 // args it needs before delegating.
 
 macro_rules! ta_thunk {
-    ($name:ident, $method:literal, $argc:literal) => {
+    ($name:ident, $method:literal, $argc:literal $(, $direct:ident)?) => {
         pub(super) extern "C" fn $name(
             _c: *const crate::closure::ClosureHeader,
             this: crate::closure::JsThis,
@@ -1465,9 +1465,47 @@ macro_rules! ta_thunk {
                     return value;
                 }
             }
+            $(if crate::doe::on(crate::doe::VIEW_CALL)
+                && let Some(value) = unsafe { $direct(this, a, b) }
+            {
+                return value;
+            })?
             unsafe { brand_then_dispatch(this, $method, &all[..$argc]) }
         }
     };
+}
+
+/// The typed array `this`; `None` for every other receiver (a Node Buffer
+/// too), which the thunk's complete path answers.
+#[inline(always)]
+fn typed_array_this(
+    this: crate::closure::JsThis,
+) -> Option<*mut crate::typedarray_hook_slots::TypedArrayHeader> {
+    let addr = crate::value::addr_class::object_ref_addr(f64::from_bits(this.bits()));
+    if addr == 0 {
+        return None;
+    }
+    crate::typedarray_hook_slots::lookup_typed_array_kind(addr)?;
+    Some(addr as *mut _)
+}
+
+/// `set`'s body, as the by-name table enters it. It roots its operands.
+unsafe fn set_direct(this: crate::closure::JsThis, source: f64, offset: f64) -> Option<f64> {
+    let ta = typed_array_this(this)?;
+    Some(crate::typedarray_hook_slots::js_typed_array_set_from(
+        ta, source, offset,
+    ))
+}
+
+/// `subarray`'s body, as the by-name table enters it.
+unsafe fn subarray_direct(this: crate::closure::JsThis, begin: f64, end: f64) -> Option<f64> {
+    let ta = typed_array_this(this)?;
+    let scope = crate::gc::RuntimeHandleScope::new();
+    scope.root_nanbox_f64(pointer_value(ta as usize));
+    let args = scope.root_args(&[begin, end]);
+    let result =
+        crate::typedarray_hook_slots::js_typed_array_subarray(ta, 1, args.at(0), 1, args.at(1));
+    Some(pointer_value(result as usize))
 }
 
 ta_thunk!(ta_at_thunk, "at", 1);
@@ -1487,11 +1525,11 @@ ta_thunk!(ta_join_thunk, "join", 1);
 ta_thunk!(ta_keys_thunk, "keys", 0);
 ta_thunk!(ta_map_thunk, "map", 2);
 ta_thunk!(ta_reverse_thunk, "reverse", 0);
-ta_thunk!(ta_set_thunk, "set", 2);
+ta_thunk!(ta_set_thunk, "set", 2, set_direct);
 ta_thunk!(ta_slice_thunk, "slice", 2);
 ta_thunk!(ta_some_thunk, "some", 2);
 ta_thunk!(ta_sort_thunk, "sort", 1);
-ta_thunk!(ta_subarray_thunk, "subarray", 2);
+ta_thunk!(ta_subarray_thunk, "subarray", 2, subarray_direct);
 ta_thunk!(ta_to_locale_string_thunk, "toLocaleString", 0);
 ta_thunk!(ta_to_reversed_thunk, "toReversed", 0);
 ta_thunk!(ta_to_sorted_thunk, "toSorted", 1);
