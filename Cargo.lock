@@ -7891,8 +7891,6 @@ dependencies = [
 [[package]]
 name = "turnloop"
 version = "0.1.0-beta.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49e2f1ca53e1247f717acf892f0f36d25b962f865e4e9d6b3c579ddc93d1b40f"
 dependencies = [
  "futures-io",
  "js-sys",

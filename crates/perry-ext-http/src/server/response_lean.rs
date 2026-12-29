@@ -218,7 +218,7 @@ pub(crate) fn write_head(handle: i64, status: f64, arg2: i64, arg3: i64) -> Opti
     let (_socket, timeout) = turnloop_serve::commit_sized_head(socket_value, seq, length)?;
     if !date {
         head.extend_from_slice(b"Date: ");
-        head.extend_from_slice(httpdate::fmt_http_date(std::time::SystemTime::now()).as_bytes());
+        super::doe::with_date(|text| head.extend_from_slice(text.as_bytes()));
         head.extend_from_slice(b"\r\n");
     }
     head.extend_from_slice(b"Connection: keep-alive\r\n");

@@ -392,7 +392,7 @@ impl ResponseState {
         if self.send_date && !self.native_headers.contains_key("date") {
             out.push((
                 "Date".to_string(),
-                httpdate::fmt_http_date(std::time::SystemTime::now()),
+                crate::server::doe::with_date(str::to_string),
             ));
         }
         out
@@ -1462,15 +1462,23 @@ pub(crate) fn finalize_buffered_end(
         }
         let buffered = std::mem::take(&mut sr.chunked_buffer);
         sr.corked = 0;
-        if !buffered.is_empty() {
-            let _ = crate::server::turnloop_route::send_body(&conn, seq, &buffered);
-        }
-        if let Some(c) = chunk {
-            crate::server::turnloop_route::send_last(&conn, seq, c);
+        let mut last = Vec::new();
+        if !conn.is_h2() && crate::server::doe::on(crate::server::doe::TAIL_JOIN) {
+            // `chunk` is empty when it joined the held chunks.
+            last = buffered;
+            last.extend_from_slice(&chunk.unwrap_or_default());
+        } else {
+            if !buffered.is_empty() {
+                let _ = crate::server::turnloop_route::send_body(&conn, seq, &buffered);
+            }
+            if let Some(c) = chunk {
+                crate::server::turnloop_route::send_last(&conn, seq, c);
+            }
         }
         let deferred = crate::server::turnloop_route::finish_body_notified(
             &conn,
             seq,
+            &last,
             &trailers,
             Some(&mut || {
                 crate::server::response_end::flush_callback(response_root.get(), end_callback.get())

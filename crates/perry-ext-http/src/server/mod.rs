@@ -52,6 +52,7 @@ use std::sync::Once;
 
 use perry_ffi::{GcRootVisitor, gc_register_mutable_root_scanner_named, iter_handles_of_mut};
 
+pub(crate) mod doe;
 mod bun_server;
 pub(crate) use bun_server::call_catching;
 mod client_error;
