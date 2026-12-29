@@ -41,7 +41,26 @@ pub(super) fn set_transform_callback(stream: f64, value: f64) {
     }
 }
 
+/// Does a Transform or PassThrough on its own layout hold no callback? Its
+/// slot is then the own `null`, which is all the read by symbol would find.
+fn holds_no_transform_callback(stream: f64) -> bool {
+    use crate::object::runtime_layouts::{PASSTHROUGH, TRANSFORM, duplex_slot};
+    crate::object::field_get_set::runtime_read_site::object_receiver(stream).is_some_and(|obj| {
+        // SAFETY: a live ordinary object; both layouts hold the slot inline.
+        unsafe {
+            let word = (*obj).parent_class_id;
+            let fields = (obj as *const u8).add(std::mem::size_of::<crate::object::ObjectHeader>())
+                as *const u64;
+            (word == TRANSFORM::WORD || word == PASSTHROUGH::WORD)
+                && *fields.add(duplex_slot::TRANSFORM_CALLBACK as usize) == TAG_NULL
+        }
+    })
+}
+
 pub(super) fn take_transform_callback(stream: f64) {
+    if crate::doe::on(crate::doe::LISTENER_SLOT) && holds_no_transform_callback(stream) {
+        return;
+    }
     use crate::object::runtime_layouts::{NP_SYMBOL_TRANSFORM_CALLBACK, runtime_symbol_value};
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);

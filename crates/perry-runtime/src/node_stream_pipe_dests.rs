@@ -67,74 +67,90 @@ pub(in crate::node_stream) fn write_chunk_to_pipe_destinations(stream: f64, chun
     let scope = RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let chunk = scope.root_nanbox_f64(chunk);
+    if crate::doe::on(crate::doe::CHUNK_DIRECT) {
+        // One destination needs no copy of the list, none needs no list.
+        let live = raw_ptr_from_value(pipe_destinations(stream.get_nanbox_f64()));
+        match crate::array::js_array_length(live as *const ArrayHeader) {
+            0 => return,
+            1 => {
+                let dest = crate::array::js_array_get_f64(live as *const ArrayHeader, 0);
+                write_chunk_to_destination(&stream, &chunk, dest);
+                return;
+            }
+            _ => {}
+        }
+    }
     let dests = pipe_destinations_snapshot(&scope, &stream);
     for i in 0..snapshot_len(&dests) {
-        let dest = snapshot_at(&dests, i);
-        if is_small_native_handle_destination(dest) {
-            let ret = call_small_native_pipe_method(
-                dest,
-                crate::runtime_state_key!(b"write"),
-                &[chunk.get_nanbox_f64()],
-            );
-            if ret.to_bits() == TAG_FALSE {
-                let _ = pause_readable_stream(stream.get_nanbox_f64());
-                add_pipe_drain_listener(stream.get_nanbox_f64(), snapshot_at(&dests, i));
-            }
-            continue;
-        }
-        let dest_scope = RuntimeHandleScope::new();
-        let dest = dest_scope.root_nanbox_f64(dest);
-        if !is_classic_stream_instance_value(dest.get_nanbox_f64()) {
-            let ret = unsafe {
-                crate::runtime_state_key!(b"write").call_value(
-                    dest.get_nanbox_f64(),
-                    [chunk.get_nanbox_f64()].as_ptr(),
-                    1,
-                )
-            };
-            if ret.to_bits() == TAG_FALSE {
-                let _ = pause_readable_stream(stream.get_nanbox_f64());
-                add_pipe_drain_listener(stream.get_nanbox_f64(), dest.get_nanbox_f64());
-            }
-            continue;
-        }
-        let write = crate::object::js_object_get_own_field_or_undef(
+        write_chunk_to_destination(&stream, &chunk, snapshot_at(&dests, i));
+    }
+}
+
+fn write_chunk_to_destination(stream: &RuntimeHandle<'_>, chunk: &RuntimeHandle<'_>, dest: f64) {
+    let dest_scope = RuntimeHandleScope::new();
+    let dest = dest_scope.root_nanbox_f64(dest);
+    if is_small_native_handle_destination(dest.get_nanbox_f64()) {
+        let ret = call_small_native_pipe_method(
             dest.get_nanbox_f64(),
-            b"write".as_ptr(),
-            5,
+            crate::runtime_state_key!(b"write"),
+            &[chunk.get_nanbox_f64()],
         );
-        let ret = if is_callable_value(write) {
-            unsafe {
-                crate::closure::native_call_value_this(
-                    write,
-                    crate::closure::JsThis::from_f64(dest.get_nanbox_f64()),
-                    [chunk.get_nanbox_f64()].as_ptr(),
-                    1,
-                )
-            }
-        } else {
-            // node's `ondata`: a chunk that the destination refuses destroys it.
-            // A source of bytes emits none.
-            let checked = readable_object_mode(stream.get_nanbox_f64())
-                && !has_truthy_hidden(dest.get_nanbox_f64(), hidden_writable_object_mode_key());
-            if checked && let Err(error) = byte_chunk(chunk.get_nanbox_f64()) {
-                destroy_stream(dest.get_nanbox_f64(), error);
-                continue;
-            }
-            write_writable_chunk(
+        if ret.to_bits() == TAG_FALSE {
+            let _ = pause_readable_stream(stream.get_nanbox_f64());
+            add_pipe_drain_listener(stream.get_nanbox_f64(), dest.get_nanbox_f64());
+        }
+        return;
+    }
+    if !is_classic_stream_instance_value(dest.get_nanbox_f64()) {
+        let ret = unsafe {
+            crate::runtime_state_key!(b"write").call_value(
                 dest.get_nanbox_f64(),
-                chunk.get_nanbox_f64(),
-                f64::from_bits(TAG_UNDEFINED),
-                f64::from_bits(TAG_UNDEFINED),
+                [chunk.get_nanbox_f64()].as_ptr(),
+                1,
             )
         };
         if ret.to_bits() == TAG_FALSE {
             let _ = pause_readable_stream(stream.get_nanbox_f64());
-            if writable_length(dest.get_nanbox_f64()) == 0.0 {
-                let _ = resume_readable_stream(stream.get_nanbox_f64());
-            } else {
-                add_pipe_drain_listener(stream.get_nanbox_f64(), dest.get_nanbox_f64());
-            }
+            add_pipe_drain_listener(stream.get_nanbox_f64(), dest.get_nanbox_f64());
+        }
+        return;
+    }
+    let write = crate::object::js_object_get_own_field_or_undef(
+        dest.get_nanbox_f64(),
+        b"write".as_ptr(),
+        5,
+    );
+    let ret = if is_callable_value(write) {
+        unsafe {
+            crate::closure::native_call_value_this(
+                write,
+                crate::closure::JsThis::from_f64(dest.get_nanbox_f64()),
+                [chunk.get_nanbox_f64()].as_ptr(),
+                1,
+            )
+        }
+    } else {
+        // node's `ondata`: a chunk that the destination refuses destroys it.
+        // A source of bytes emits none.
+        let checked = readable_object_mode(stream.get_nanbox_f64())
+            && !has_truthy_hidden(dest.get_nanbox_f64(), hidden_writable_object_mode_key());
+        if checked && let Err(error) = byte_chunk(chunk.get_nanbox_f64()) {
+            destroy_stream(dest.get_nanbox_f64(), error);
+            return;
+        }
+        write_writable_chunk(
+            dest.get_nanbox_f64(),
+            chunk.get_nanbox_f64(),
+            f64::from_bits(TAG_UNDEFINED),
+            f64::from_bits(TAG_UNDEFINED),
+        )
+    };
+    if ret.to_bits() == TAG_FALSE {
+        let _ = pause_readable_stream(stream.get_nanbox_f64());
+        if writable_length(dest.get_nanbox_f64()) == 0.0 {
+            let _ = resume_readable_stream(stream.get_nanbox_f64());
+        } else {
+            add_pipe_drain_listener(stream.get_nanbox_f64(), dest.get_nanbox_f64());
         }
     }
 }

@@ -723,6 +723,14 @@ pub extern "C" fn js_node_http_response_enter_shape_mode(response: f64) {
 /// Read the same symbol that a program can obtain from an emitter.
 pub(super) fn keeps_removed_keys(target: f64) -> bool {
     use crate::object::runtime_layouts::{NP_SYMBOL_SHAPE_MODE, runtime_symbol_value};
+    if crate::doe::on(crate::doe::LISTENER_SLOT)
+        && let Some(mode) = own_emitter_slot(
+            target,
+            crate::object::runtime_layouts::emitter_slot::SHAPE_MODE,
+        )
+    {
+        return crate::value::js_is_truthy(mode) != 0;
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let target = scope.root_nanbox_f64(target);
     let key = runtime_symbol_value(&NP_SYMBOL_SHAPE_MODE);
@@ -873,7 +881,15 @@ fn layout_events_reset(target: f64) -> Option<bool> {
         let fields = (obj as *const u8).add(std::mem::size_of::<crate::object::ObjectHeader>())
             as *const u64;
         let own = *fields.add(slot as usize);
-        (own == crate::value::TAG_HOLE || own == crate::value::TAG_UNDEFINED).then_some(true)
+        if own == crate::value::TAG_HOLE || own == crate::value::TAG_UNDEFINED {
+            return Some(true);
+        }
+        // On the layout's own word the unwritten chain ends at an `_events`
+        // that is undefined, so an object here is not a prototype's map.
+        (crate::doe::on(crate::doe::STREAM_BIRTH)
+            && (*obj).parent_class_id == (*layout).layout_id
+            && crate::JSValue::from_bits(own).is_pointer())
+        .then_some(false)
     }
 }
 
@@ -2076,6 +2092,21 @@ pub(super) extern "C" fn ns_capture_rejection(
     emit_via_method(stream.get_nanbox_f64(), &[error, reason.get_nanbox_f64()]);
     set_capture_rejections(stream.get_nanbox_f64(), true);
     undefined_value()
+}
+
+/// The own value of the emitter key in `slot` of an object on its instance
+/// layout, whose keys are plain data at fixed slots. `None` for an absent key
+/// (an inherited one may answer) and for every other object.
+fn own_emitter_slot(target: f64, slot: u32) -> Option<f64> {
+    let obj = crate::object::field_get_set::runtime_read_site::object_receiver(target)?;
+    // SAFETY: a live ordinary object on a layout that holds `slot` inline.
+    let bits = unsafe {
+        super::instance_birth::instance_layout(obj)?;
+        let fields = (obj as *const u8).add(std::mem::size_of::<crate::object::ObjectHeader>())
+            as *const u64;
+        *fields.add(slot as usize)
+    };
+    (bits != crate::value::TAG_HOLE).then(|| f64::from_bits(bits))
 }
 
 /// [[Set]] of the emitter key in `slot`, absent from an object on its own

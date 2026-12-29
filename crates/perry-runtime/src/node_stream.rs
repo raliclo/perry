@@ -860,6 +860,14 @@ fn push_value(stream: f64, chunk: f64, encoding: i32) -> Option<f64> {
     Some(append_readable_output_chunk(stream, chunk))
 }
 
+/// Is the public buffer an array without a chunk?
+fn readable_buffer_is_empty_array(stream: f64) -> bool {
+    readable_hidden_chunks(stream).is_some_and(|chunks| {
+        is_array_like_value(chunks)
+            && crate::array::js_array_length(raw_ptr_from_value(chunks) as *const _) == 0
+    })
+}
+
 fn append_readable_output_chunk(stream: f64, chunk: f64) -> f64 {
     let added = if readable_object_mode(stream) {
         1.0
@@ -868,6 +876,22 @@ fn append_readable_output_chunk(stream: f64, chunk: f64) -> f64 {
     };
     let prev = get_hidden_value(stream, hidden_buffered_key()).unwrap_or(0.0);
     let total = prev + added;
+    // node's `addChunk`: a flowing stream with nothing buffered hands the
+    // chunk to its listeners and leaves the buffer and its length alone.
+    if crate::doe::on(crate::doe::CHUNK_DIRECT)
+        && prev == 0.0
+        && added > 0.0
+        && readable_is_flowing(stream)
+        && !should_defer_initial_data_emit(stream)
+        && !read_is_sync(stream)
+        && pending_readable_chunk_count(stream) == 0
+        && readable_buffer_is_empty_array(stream)
+    {
+        mark_readable_live_push(stream);
+        queue_readable_event(stream);
+        emit_readable_data(stream, chunk);
+        return total;
+    }
     set_hidden_value(stream, StateData::ReadableBuffered, total);
     if added > 0.0 {
         push_readable_buffered_chunk(stream, chunk);

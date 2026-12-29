@@ -633,6 +633,45 @@ pub(crate) fn set_reading_more_on_sealed_state(state: f64, value: f64) -> bool {
     true
 }
 
+/// Store the datum on the state's birth shape: the word the shape's one slot
+/// for it holds is overwritten, as the ordinary Set of an own writable data
+/// property does. `false`, having stored nothing, for any other layout and
+/// for an object with a flag (frozen, descriptors) that the Set must look at.
+pub(super) fn write_birth_data(obj: *mut ObjectHeader, data: StateData, value: f64) -> bool {
+    use crate::object::runtime_layouts::{READABLE_STATE as read, WRITABLE_STATE as write};
+    use crate::object::slot_value::LayoutKey;
+    let index = match data {
+        StateData::ReadableHwm => read::ATOM_0::SLOT,
+        StateData::ReadableChunks => read::ATOM_1::SLOT,
+        StateData::ReadableBuffered => read::ATOM_3::SLOT,
+        StateData::Pipes => read::ATOM_4::SLOT,
+        StateData::WritableHwm => write::ATOM_0::SLOT,
+        StateData::WritableLength => write::ATOM_3::SLOT,
+        StateData::WritableCorked => write::ATOM_6::SLOT,
+        StateData::WritableWriteLen => write::ATOM_8::SLOT,
+    } as usize;
+    let word = if data.readable() {
+        crate::object::runtime_layouts::READABLE_STATE::WORD
+    } else {
+        crate::object::runtime_layouts::WRITABLE_STATE::WORD
+    };
+    const LOOKED_AT: u16 = crate::gc::OBJ_FLAG_FROZEN | crate::gc::OBJ_FLAG_HAS_DESCRIPTORS;
+    // SAFETY: the caller validated this live ordinary state receiver, and the
+    // family has all its public data slots inline.
+    unsafe {
+        let header = crate::gc::header_from_trusted_user_ptr(obj.cast());
+        if (*obj).parent_class_id != word || (*header)._reserved & LOOKED_AT != 0 {
+            return false;
+        }
+        let fields = (obj as *const u8).add(std::mem::size_of::<ObjectHeader>()) as *const u64;
+        if *fields.add(index) == crate::value::TAG_HOLE {
+            return false;
+        }
+        crate::object::store_object_field_slot(obj, index, value.to_bits());
+    }
+    true
+}
+
 /// Internal reads use the very shape that birthed the public state. A changed
 /// descriptor, deletion, key addition or replacement stops this proof; the
 /// caller then performs the same ordinary Get through its existing read site.

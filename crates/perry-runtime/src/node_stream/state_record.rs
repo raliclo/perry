@@ -414,6 +414,11 @@ fn state_data_get(state: *mut ObjectHeader, data: StateData) -> f64 {
 /// object, else its record word.
 pub(crate) fn write_state_data(stream: f64, data: StateData, value: f64) {
     if let Some(state) = state_data_object(stream, data.readable()) {
+        if crate::doe::on(crate::doe::CHUNK_DIRECT)
+            && super::state_view::write_birth_data(state, data, value)
+        {
+            return;
+        }
         data.field().write_value(box_pointer(state.cast()), value);
         return;
     }
@@ -497,7 +502,11 @@ pub(crate) fn initialize_slots(stream: f64, slots: &[(Slot, f64)], data: &[(Stat
         // born-old remembered edge. The receiver's owned record is resolved
         // once, and the scope prevents any safepoint across this fill.
         unsafe {
-            crate::array::note_array_slot_layout_only(record, slot, value.to_bits());
+            if crate::doe::on(crate::doe::STREAM_BIRTH) {
+                crate::array::fill_resolved_array_slot(record, slot, value.to_bits());
+            } else {
+                crate::array::note_array_slot_layout_only(record, slot, value.to_bits());
+            }
             // The record may already be live with a prefix, and the
             // layout-only helper does no EK work: a hole leaves the prefix.
             if value.to_bits() == crate::value::TAG_HOLE {
