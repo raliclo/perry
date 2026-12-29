@@ -101,6 +101,9 @@ impl InstanceofRhs {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_instanceof_dynamic(value: f64, type_ref: f64) -> f64 {
+    if unsafe { super::builtin_front::is_no_instance(value, type_ref) } {
+        return f64::from_bits(crate::value::TAG_FALSE);
+    }
     instanceof_dynamic::<true>(value, type_ref)
 }
 

@@ -19,6 +19,7 @@ const CLASS_ID_CRYPTO_KEY: u32 = 0xFFFF00C2;
 const CLASS_ID_FUNCTION: u32 = 0xFFFF00F0;
 const CLASS_ID_URL: u32 = 0xFFFF0063;
 
+mod builtin_front;
 #[cfg(test)]
 mod builtin_prototype_tests;
 mod dynamic_dispatch;
@@ -27,6 +28,7 @@ mod proxy_rhs;
 pub(crate) mod shape_ancestry;
 mod static_dispatch;
 
+pub(crate) use builtin_front::{note_constructor_relinked, note_constructor_symbol};
 pub use dynamic_dispatch::js_instanceof_dynamic;
 pub use static_dispatch::js_instanceof;
 

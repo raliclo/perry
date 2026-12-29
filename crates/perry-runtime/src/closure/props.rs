@@ -88,6 +88,7 @@ pub(crate) unsafe fn fn_sym_get(ptr: usize, symbol: usize) -> Option<u64> {
 /// the owner's prologue once (`shaped_symbols::define`).
 #[inline(never)]
 pub(crate) unsafe fn fn_sym_define(ptr: usize, symbol: usize, bits: u64, entry: u8) -> bool {
+    crate::object::instanceof::note_constructor_symbol(ptr, symbol);
     let bag = born_bag_of(ptr);
     !bag.is_null() && crate::object::shaped_symbols::define_on(bag, symbol, bits, entry)
 }
@@ -104,6 +105,7 @@ pub(crate) unsafe fn fn_sym_set_entry(ptr: usize, symbol: usize, entry: u8) {
 /// A symbol accessor definition on the function's store.
 #[inline(never)]
 pub(crate) unsafe fn fn_sym_define_accessor(ptr: usize, symbol: usize, get: u64, set: u64) -> bool {
+    crate::object::instanceof::note_constructor_symbol(ptr, symbol);
     let bag = born_bag_of(ptr);
     !bag.is_null() && crate::object::shaped_symbols::define_accessor_on(bag, symbol, get, set)
 }

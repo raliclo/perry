@@ -77,6 +77,8 @@ pub fn closure_set_static_prototype(closure_ptr: usize, proto_bits: u64) {
         }
         return;
     }
+    // SAFETY: a live closure cell (checked above).
+    unsafe { crate::object::instanceof::note_constructor_relinked(closure_ptr, proto_bits) };
     // A sealed runtime holder (a typed-array constructor's own keys) answers
     // for the whole function: `Get(C, @@species)` walks on through this link,
     // so relinking the function marks its holder as written.
