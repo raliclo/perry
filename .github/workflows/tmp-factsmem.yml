@@ -1,0 +1,76 @@
+name: memory of the whole-program analysis (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/factsmem-1230']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  BASE: 12d60d9614ac4389437f24266fef2a813e4e0bfb
+  FIX: '63e68a1f39ba5e2046f7d5899388f0f6a4a540e0'
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" "$BASE" "$FIX" && break; sleep 20; done
+          git checkout -q --detach "$FIX"; git log --oneline -1
+          mkdir -p "$RUNNER_TEMP/tools"; git archive "$GITHUB_SHA" doe | tar -xf - -C "$RUNNER_TEMP/tools"; ls "$RUNNER_TEMP/tools/doe"
+      - name: HW_INFO
+        run: mkdir -p results && bash "$RUNNER_TEMP/tools/doe/hw-info.sh" results/hw-info.json
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          M="$RUNNER_TEMP/m"; mkdir -p $M/arms/{0-base,1-nodes} $M/lib
+          cargo build-perry --locked --release; scripts/gc_call_effects/sidecars.sh target/release
+          cp target/release/perry $M/arms/1-nodes/; find target/release -maxdepth 1 -type f ! -name '*.d' ! -name perry -exec cp {} $M/lib/ \;
+          git checkout -q "$BASE" -- Cargo.lock crates/perry-wpfacts; git diff --cached --stat "$BASE" -- crates | tail -1
+          cargo build-perry --locked --release; cp target/release/perry $M/arms/0-base/
+          git checkout -q "$FIX" -- Cargo.lock crates/perry-wpfacts
+          ls -la $M/arms/*; shasum -a 256 $M/arms/*/perry
+      - name: Programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/m"; cp "$RUNNER_TEMP"/tools/doe/*.{ts,py,sh} .; echo '{"type":"module"}' > package.json
+          npm install --no-audit --no-fund zod@4.6.7 > /dev/null; mkdir -p p; cp $GITHUB_WORKSPACE/tests/parity/language/{typed-array/typed-array-method-sites,array/array-method-tiers,object/chunked-literal-births,async/native-operand-order,object/builtin-named-guarded-receivers}.ts p/ ; ls p
+      - name: The same facts, objects and output
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/m"; for a in arms/*; do ln -sf "$PWD"/lib/* $a/ ; done; cp -R arms/0-base arms/0-control; bash same.sh zod4.ts keys400.ts keys800.ts p/*.ts 2>&1 | tee "$GITHUB_WORKSPACE/results/same.txt"; r=${PIPESTATUS[0]}; mkdir -p same; cp -R same "$GITHUB_WORKSPACE/results/" ; exit $r
+      - name: Unit tests of the array
+        if: always()
+        run: cargo test --locked --profile perry-dev -p perry-wpfacts --lib -- node_vec
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: macos
+          path: results/
+          retention-days: '14'
+      - name: Pack the compilers
+        if: always()
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/m"; mkdir -p out; tar -cf - arms/0-base/perry arms/1-nodes/perry | zstd -T0 -6 -o out/arms.tar.zst; ls -la out
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: compilers
+          path: ${{ runner.temp }}/m/out/
+          retention-days: '7'
