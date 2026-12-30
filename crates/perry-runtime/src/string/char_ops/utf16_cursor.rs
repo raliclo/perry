@@ -37,6 +37,19 @@ pub extern "C" fn js_string_utf16_unit_at_cursor(
     let byte_len = unsafe { (*s).byte_len };
     let bytes = unsafe { slice::from_raw_parts(string_data(s), byte_len as usize) };
     let cursor = unsafe { &mut *cursor };
+    // The next unit of a forward scan, in a run of ASCII: one step from the
+    // cursor's own ASCII unit. The cursor's offsets are inside this payload,
+    // so an equal length puts `at` one past a real byte.
+    let at = cursor.byte as usize + 1;
+    if cursor.byte_len == byte_len
+        && idx == cursor.utf16 as usize + 1
+        && at < bytes.len()
+        && (bytes[at - 1] | bytes[at]) < 0x80
+    {
+        cursor.byte = at as u32;
+        cursor.utf16 = idx as u32;
+        return i32::from(bytes[at]);
+    }
     // A backward read restarts; forward reads continue from the cursor.
     if cursor.byte_len != byte_len || idx < cursor.utf16 as usize || cursor.byte > byte_len {
         *cursor = Utf16Cursor {
