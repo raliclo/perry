@@ -3,7 +3,7 @@ import json, os, random, re, subprocess, sys, tempfile
 bindir, out, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 mac = sys.platform == 'darwin'; rnd = random.Random(seed)
 CONSUME = 'local localuse captured module modslice modsubstr varn any param field tokens starts char code charat indexof trim regex field-uni tokens-uni char-uni trim-uni queue'.split()
-CONTROL = 'keep once short flatreads slices'.split()
+CONTROL = 'keep once short flatreads slices scan scanfield scanidx scanuni tok1k tok600 three five shortfive regexlong regex1k eqscan forof uniTwo notValid keepmany keephalf scan100 scanidx100 toklong tok4k toklines'.split()
 ARMS = {'node': ['node', 'doe/forms.ts'], **{f'{a}-{f}': [f'{bindir}/{a}-{f}'] for a in ('base', 'new') for f in ('on', 'off')}}
 def run(arm, form, n):
     p = subprocess.run(['/usr/bin/time', '-l' if mac else '-v', *ARMS[arm], form, str(n)], capture_output=True, text=True, timeout=300)
@@ -28,7 +28,7 @@ for form in CONSUME + CONTROL:
         for a, r in rows.items():
             if {x[0] for x in r} != want: print(f'::error::{a} {form} {n}: {r[0][0]} but Node {want}'); bad = 1
         res[f'{form} {n}'] = {a: {'ms': [x[1] for x in r], 'mb': [x[2] for x in r], 'ins': min(x[3] for x in r)} for a, r in rows.items()}
-        if not mac and (form in CONTROL or n == 25000):
+        if not mac and seed in (1, 5) and (form in CONTROL or n == 25000):
             for a in ARMS:
                 if a != 'node': res[f'{form} {n}'][a]['ins'] = count(a, form, n)
         json.dump(res, open(out, 'w')); print(form, n, {a: min(x['ms']) for a, x in res[f'{form} {n}'].items()}, flush=True)

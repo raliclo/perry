@@ -19,6 +19,12 @@ class Parser {
   runTrim() { while (this.s.length) { this.s = this.s.slice(3).trimStart(); c++; } }
   runRegex() { while (this.s.length) { const m = /^[a-j]+|^[^a-j]+/.exec(this.s)!; c += m[0].length; this.s = this.s.slice(m[0].length); } }
 }
+// texts that are cut a few times and then read, and small texts taken apart
+const R = n / 100000;
+const line = "GET /index.html key=value; other=thing, last one\n";
+const big = line.repeat(2000), k1 = line.repeat(20), k06 = line.repeat(12), uniBig = "naïve 界 " + big, uniAll = "naïve 界 text; ".repeat(6000);
+class P { s: string; constructor(s: string) { this.s = s; } }
+const cut = (p: P, n: number) => { p.s = p.s.slice(n); };
 const forms: Record<string, () => void> = {
   local() { let s = base; while (s.length) { s = s.substring(5); c++; } },
   localuse() { let s = base; while (s.length) { if (s.startsWith("zz")) c += 100; s = s.substring(5); c++; } },
@@ -43,7 +49,35 @@ const forms: Record<string, () => void> = {
   // control: one slice each, never a chain
   once() { let k = 0; for (let i = 0; i < 20000; i++) { const t = base.slice(i % 7, 1000); k += t.length; } c = k; },
   short() { let k = 0; for (let i = 0; i < 300000; i++) { let s = "GET /index.html"; s = s.slice(4); k += s.length; } c = k; },
+  // header taken off in 5 steps, then the body is scanned in place
+  scan() { const p = new P(big); for (let i = 0; i < 5; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 10 * R; k++) for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 59) c++; },
+  scanfield() { const p = new P(big); for (let i = 0; i < 5; i++) cut(p, 3); for (let k = 0; k < 10 * R; k++) for (let i = 0; i < p.s.length; i++) if (p.s.charCodeAt(i) === 59) c++; },
+  scanidx() { const p = new P(big); for (let i = 0; i < 5; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 5 * R; k++) for (let i = 0; i < s.length; i++) if (s[i] === ";") c++; },
+  scanuni() { const p = new P(uniBig); for (let i = 0; i < 5; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 5 * R; k++) for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 59) c++; },
+  // token by token on a 1 kB text: the token's end is looked for with charCodeAt
+  tok1k() { for (let k = 0; k < 2000 * R; k++) { const p = new P(k1); while (p.s.length) { let i = 0; while (i < p.s.length && p.s.charCodeAt(i) !== 32) i++; c += i; cut(p, i + 1); } } },
+  tok600() { for (let k = 0; k < 4000 * R; k++) { const p = new P(k06); while (p.s.length) { const i = p.s.indexOf(" "); if (i < 0) break; c += i; cut(p, i + 1); } } },
+  three() { for (let k = 0; k < 40000 * R; k++) { const p = new P(k1); cut(p, 4); cut(p, 12); cut(p, 1 + (k & 7)); c += p.s.length + p.s.charCodeAt(0); } },
+  five() { for (let k = 0; k < 40000 * R; k++) { const p = new P(k1); for (let i = 0; i < 5; i++) cut(p, 4 + (k & 3)); c += p.s.length + p.s.charCodeAt(0); } },
+  shortfive() { for (let k = 0; k < 60000 * R; k++) { const p = new P(line); for (let i = 0; i < 5; i++) cut(p, 4 + (k & 3)); c += p.s.length; } },
+  regexlong() { const p = new P(k1.repeat(20)); while (p.s.length) { const m = /^\S*\s/.exec(p.s)!; c += m[0].length; cut(p, m[0].length); } },
+  regex1k() { for (let k = 0; k < 500 * R; k++) { const p = new P(k1); while (p.s.length) { const m = /^\S*\s/.exec(p.s)!; c += m[0].length; cut(p, m[0].length); } } },
+  eqscan() { const p = new P(big); for (let i = 0; i < 5; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 100000 * R; k++) if (s === line) c++; else if (s.length === k) c += 2; },
+  forof() { const p = new P(k1); for (let k = 0; k < 500 * R; k++) { const q = new P(k1); for (let i = 0; i < 5; i++) cut(q, 3); for (const ch of q.s) if (ch === ";") c++; } },
+  uniTwo() { const a = new P(uniAll), b = new P(uniAll + "x"); while (a.s.length && b.s.length) { c += a.s.charCodeAt(0) + b.s.charCodeAt(0); cut(a, 3); cut(b, 3); } },
+  notValid() { const b = Buffer.from("é" + big); const p = new P(b.toString()); while (p.s.length) { c += p.s.charCodeAt(0) + p.s.indexOf(" "); cut(p, 3); } },
+  keepmany() { const kept: string[] = []; for (let k = 0; k < 3000; k++) { const p = new P(k + k1); for (let i = 0; i < 9; i++) cut(p, 54); kept.push(p.s); } c = kept.length; for (const s of kept) c += s.length; },
+  keephalf() { const kept: string[] = []; for (let k = 0; k < 3000; k++) { const p = new P(k + k1.repeat(4)); for (let i = 0; i < 6; i++) cut(p, 320); kept.push(p.s); } c = kept.length; for (const s of kept) c += s.length; },
+  // 100 cuts make a cell; then the body is read in place, unit by unit
+  scan100() { const p = new P(big); for (let i = 0; i < 100; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 10 * R; k++) for (let i = 0; i < s.length; i++) if (s.charCodeAt(i) === 59) c++; },
+  scanidx100() { const p = new P(big); for (let i = 0; i < 100; i++) cut(p, 3); const s = p.s; for (let k = 0; k < 5 * R; k++) for (let i = 0; i < s.length; i++) if (s[i] === ";") c++; },
+  // the tokenizer of tok1k on long and middle texts, and one with long tokens
+  toklong() { const p = new P(big); while (p.s.length) { let i = 0; while (i < p.s.length && p.s.charCodeAt(i) !== 32) i++; c += i; cut(p, i + 1); } },
+  tok4k() { for (let k = 0; k < 300 * R; k++) { const p = new P(k1 + k1 + k1 + k1); while (p.s.length) { let i = 0; while (i < p.s.length && p.s.charCodeAt(i) !== 32) i++; c += i; cut(p, i + 1); } } },
+  toklines() { for (let k = 0; k < 10 * R; k++) { const p = new P(k1.repeat(10)); while (p.s.length) { let i = 0; while (i < p.s.length && p.s.charCodeAt(i) !== 10) i++; c += i; cut(p, i + 1); } } },
 };
+// a warm run, as in the review
+if ("scan scanfield scanidx scanuni tok1k tok600 three five shortfive regexlong regex1k eqscan forof uniTwo notValid keepmany keephalf scan100 scanidx100 toklong tok4k toklines".split(" ").includes(name)) forms[name]();
 const t0 = performance.now();
 forms[name]();
 const ms1 = performance.now() - t0;
