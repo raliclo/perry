@@ -10,7 +10,7 @@ pub(crate) mod no_heritage_tests;
 mod scalar_tests;
 
 use super::{FnCtx, lower_expr};
-use crate::types::{DOUBLE, I32, I64, PTR};
+use crate::types::{DOUBLE, I1, I32, I64, PTR};
 use anyhow::Result;
 use perry_hir::{Class, Expr};
 
@@ -309,7 +309,10 @@ pub(crate) fn call_live(
             .into_iter()
             .map(|id| group.reread(ctx, id))
             .collect::<Result<Vec<_>>>()?;
-        let (ptr, len) = crate::lower_call::emit_method_args_buffer(ctx, &values);
+        let (ptr, mut len) = crate::lower_call::emit_method_args_buffer(ctx, &values);
+        if class.constructor.is_none() {
+            len = passed_count(ctx, &values);
+        }
         let save = crate::rooting::new_target_save_for_super(ctx);
         let site = super::new_dynamic::construct_site(ctx);
         let this = ctx
@@ -349,6 +352,25 @@ pub(crate) fn call_live(
             .map(|slot| ctx.block().load(DOUBLE, &slot))
             .unwrap_or(result))
     })
+}
+
+/// How many of a default constructor's parameters its `super(...args)` passes
+/// on. The parameters are a fixed band and whoever fills them pads the missing
+/// ones with `undefined`, so the band ends at the last one that is not. A
+/// parent that counts its arguments (`Array`) otherwise sees the padding:
+/// `new L(3)` had length 8 over two classes that extend Array.
+fn passed_count(ctx: &mut FnCtx<'_>, values: &[String]) -> String {
+    let mut count = "0".to_string();
+    for (index, value) in values.iter().enumerate() {
+        let bits = ctx.block().bitcast_double_to_i64(value);
+        let passed = ctx
+            .block()
+            .icmp_ne(I64, &bits, crate::nanbox::TAG_UNDEFINED_I64);
+        count = ctx
+            .block()
+            .select(I1, &passed, I64, &(index + 1).to_string(), &count);
+    }
+    count
 }
 
 /// The arguments a default constructor passes on when the constructor it
