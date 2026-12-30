@@ -1297,6 +1297,15 @@ fn lower_new_impl_inner<'a>(
         crate::expr::root_inlined_ctor_pointer_locals(ctx, &ctor.params, &ctor.body);
     }
 
+    // No class of the chain writes a constructor and the root extends a native
+    // base: the root's `super(...args)` is the base's initializer, emitted
+    // below, and the root's fields follow it.
+    let root_follows_native_base = !has_own_ctor
+        && !has_imported_ctor
+        && inherited_ctor_class.is_none()
+        && node_stream_parent_kind(ctx, class).is_none()
+        && crate::lower_call::native_instance_base_in_chain(ctx, class).is_some();
+
     // A dynamic parent constructor owns the fields above its registered edge.
     // Every local class from the edge owner through the leaf is derived, so
     // their fields run only after that runtime `super(...args)` returns.
@@ -1311,7 +1320,7 @@ fn lower_new_impl_inner<'a>(
                 class_name,
                 FieldInitMode::UpToInclusive(stop_at),
             )?;
-        } else {
+        } else if !root_follows_native_base {
             apply_field_initializers_recursive(ctx, class_name, FieldInitMode::AncestorsOnly)?;
         }
     }
@@ -1573,6 +1582,9 @@ fn lower_new_impl_inner<'a>(
             && let Some(base) = crate::lower_call::native_instance_base_in_chain(ctx, class)
         {
             crate::lower_call::emit_native_instance_base_init(ctx, base, &obj_box, &lowered_args);
+            if root_follows_native_base && dynamic_parent_owner.is_none() {
+                apply_field_initializers_recursive(ctx, class_name, FieldInitMode::AncestorsOnly)?;
+            }
             found_inherited_ctor = true;
         }
         // The remaining native builtins require real exotic instances rather
