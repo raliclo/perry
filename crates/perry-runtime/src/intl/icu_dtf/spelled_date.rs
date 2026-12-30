@@ -357,7 +357,8 @@ pub(crate) fn format_spelled_date_parts(
     date: (i32, u8, u8),
     options: &SpelledDate,
 ) -> Option<Vec<(&'static str, String)>> {
-    date_parts(&kept_date(locale, options, Again::No)?, date)
+    let kept = kept_date(locale, options, Again::No)?;
+    date_parts(&kept, date)
 }
 
 /// [`format_spelled_date_parts`] beside the times of a range, `joined` when an
@@ -373,7 +374,8 @@ pub(crate) fn format_ranged_spelled_date_parts(
         true => Again::Joined,
         false => Again::Alone,
     };
-    date_parts(&kept_date(locale, options, again)?, date)
+    let kept = kept_date(locale, options, again)?;
+    date_parts(&kept, date)
 }
 
 /// Whether the pattern of the date has a standalone weekday (pt-PT
