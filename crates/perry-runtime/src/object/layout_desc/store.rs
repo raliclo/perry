@@ -81,22 +81,9 @@ unsafe fn later_late_key_present(
         return false;
     }
     let (words, len) = super::super::key_attrs::storage_slot_words(keys);
-    let (names, named) = super::super::keys_lookup::keys_array_dense_slots(keys);
-    let category = |p: u32| {
-        if p as usize >= named {
-            return KeyCategory::Unknown;
-        }
-        key_category((*names.add(p as usize)).to_bits())
-    };
-    let filled = category(pos);
+    // A run of adds asks this at each key, and its later keys are absent: the
+    // slot word goes first, a present key's entry and category after it.
     (first..count).any(|p| {
-        if super::super::key_attrs::entry_is_private(super::super::key_attrs::keys_entry(keys, p)) {
-            return false;
-        }
-        let later = category(p);
-        if filled != KeyCategory::Unknown && later != KeyCategory::Unknown && later != filled {
-            return false;
-        }
         let slot = if (p as usize) < len {
             super::super::key_attrs::slot_of_word(*words.add(p as usize), p)
         } else {
@@ -108,6 +95,10 @@ unsafe fn later_late_key_present(
             super::super::spill::spill_get_present(obj as usize, slot as usize).unwrap_or(0)
         };
         word != crate::value::TAG_HOLE
+            && !super::super::key_attrs::entry_is_private(super::super::key_attrs::keys_entry(
+                keys, p,
+            ))
+            && orders_with(keys, pos, p)
     })
 }
 
