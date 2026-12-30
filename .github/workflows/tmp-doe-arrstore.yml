@@ -36,6 +36,11 @@ jobs:
         run: |
           cargo test --locked --profile perry-dev -p perry-codegen --lib -- packed_loop
           cargo test --locked --profile perry-dev -p perry-runtime --lib -- param_type_guard
+          # The same test without the change must fail.
+          f=crates/perry-runtime/src/param_type_guard.rs
+          sed -i 's/&& crate::array::array_has_raw_f64_layout_flag(array)/\&\& false/' $f; if git diff --quiet -- $f; then echo '::error::nothing replaced'; exit 1; fi
+          if cargo test --locked --profile perry-dev -p perry-runtime --lib -- a_number_array_is_judged > without.log 2>&1; then echo '::error::passes without the change'; exit 1; fi
+          grep 'a_number_array_is_judged_by_its_raw_f64_bit ... FAILED' without.log
 
   programs:
     needs: check
@@ -43,7 +48,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        of: [{ arm: base, sha: 12d60d9614ac4389437f24266fef2a813e4e0bfb }, { arm: store, sha: d78668954911ce95166a43db56fb406c9e35224e }, { arm: guard, sha: e34b1a8aef1d8b90bd59270344f8896b1511a1fe }]
+        of: [{ arm: base, sha: 12d60d9614ac4389437f24266fef2a813e4e0bfb }, { arm: store, sha: 28e50b65a4b99a115f97cea851a2d3ba9dd05c65 }, { arm: guard, sha: e34b1a8aef1d8b90bd59270344f8896b1511a1fe }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     steps:
