@@ -299,6 +299,13 @@ pub(crate) struct RuntimeKeyStore<'a> {
     pub(crate) rep: Option<super::index_get::proven_array::RepRead>,
 }
 
+/// The rep-keyed store's value proof (`index_set_rep::emit`): native fp
+/// arithmetic, or a value the facts prove a Number, is a plain double.
+fn rep_value_is_plain(ctx: &FnCtx<'_>, value: &Expr) -> bool {
+    crate::type_analysis::expr_produces_canonical_raw_f64(ctx, value)
+        || super::facts_canonical::of(ctx, value) == Some(super::facts_canonical::Num::Number)
+}
+
 fn lower_array_index_set_via_runtime_key(
     ctx: &mut FnCtx<'_>,
     object: &Expr,
@@ -319,11 +326,7 @@ fn lower_array_index_set_via_runtime_key(
     // tests the value itself, so this is a choice of code, not a proof.
     let value_is_numeric = is_numeric_expr(ctx, value)
         || super::facts_canonical::of(ctx, value) == Some(super::facts_canonical::Num::Number);
-    // The rep-keyed store's value proof (`index_set_rep::emit`): native fp
-    // arithmetic, or a value the facts prove a Number, is a plain double.
-    let value_plain = rep.is_some()
-        && (crate::type_analysis::expr_produces_canonical_raw_f64(ctx, value)
-            || super::facts_canonical::of(ctx, value) == Some(super::facts_canonical::Num::Number));
+    let value_plain = rep.is_some() && rep_value_is_plain(ctx, value);
     // #7341, same hazard as the packed path: the receiver is live across both
     // `index` and `value` lowering, and an allocating RHS is a collection
     // point. Without this the store writes through a pre-evacuation address.
@@ -1082,17 +1085,22 @@ fn lower_unguarded(
                 recv_ty,
                 None | Some(perry_hir::types::Type::Any) | Some(perry_hir::types::Type::Unknown)
             );
+            // A receiver the facts give an Arr rep with Number elements takes
+            // the rep-keyed store (`index_set_rep`) below, whatever its key.
+            let rep_store = super::index_set_rep::fact(ctx, object.as_ref(), expr);
             // The entry guard of a loop copy tests the array itself, so its
-            // store needs no declared type. Both stores below keep a runtime
-            // call, and a copy that holds one is never entered.
+            // store needs no declared type. The dynamic store and a rep-keyed
+            // store with a test keep a runtime call, and a copy that holds one
+            // is never entered. A rep-keyed store without a test is the
+            // cheapest of all and stays.
             if recv_untyped
+                && !rep_store.is_some_and(|rep| {
+                    super::index_set_rep::is_test_free(rep, rep_value_is_plain(ctx, value))
+                })
                 && let Some(value) = try_lower_loop_proven_array_store(ctx, object, index, value)?
             {
                 return Ok(value);
             }
-            // A receiver the facts give an Arr rep with Number elements takes
-            // the rep-keyed store (`index_set_rep`) below, whatever its key.
-            let rep_store = super::index_set_rep::fact(ctx, object.as_ref(), expr);
             let recv_unknown = recv_untyped && rep_store.is_none();
             // The index may be numeric, a runtime string, or (rarely) a runtime
             // symbol — `js_dyn_index_set` triages all three. We only keep the

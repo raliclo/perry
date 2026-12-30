@@ -25,6 +25,9 @@ fn ir(rep: Option<FactsArrRep>) -> String {
     if let Some(rep) = rep {
         let array = module.functions[0].params[0].id;
         elision.local_reps.insert(array, FactsRep::Arr(rep));
+        // SWC offsets are 1-based; a site's offset is its object's start.
+        let site = SRC.find("a[i]").expect("the store") as u32 + 1;
+        elision.key_signs.insert(site, (0, 999));
     }
     let opts = CompileOptions {
         emit_ir_only: true,
@@ -56,15 +59,32 @@ fn an_untyped_receiver_enters_the_guarded_copy() {
 }
 
 /// The facts know an array of Numbers that may move and has no least length.
+const LOOSE: FactsArrRep = FactsArrRep {
+    elem: FactsElemRep::F64,
+    floor: 0,
+    dense: false,
+    fixed: false,
+    im: false,
+    at_rest: false,
+    noptr: true,
+};
+
 #[test]
 fn a_receiver_with_an_array_rep_enters_the_guarded_copy() {
-    assert_copies_entered(&ir(Some(FactsArrRep {
-        elem: FactsElemRep::F64,
-        floor: 0,
-        dense: false,
-        fixed: false,
-        im: false,
-        at_rest: false,
-        noptr: true,
-    })));
+    assert_copies_entered(&ir(Some(LOOSE)));
+}
+
+/// The facts bound the key and the array never moves: the store of the facts
+/// has no test, so the copy keeps it. Its own store would test each value.
+#[test]
+fn a_store_the_facts_free_of_tests_stays_so_in_the_guarded_copy() {
+    let ir = ir(Some(FactsArrRep {
+        floor: 1000,
+        dense: true,
+        fixed: true,
+        ..LOOSE
+    }));
+    assert_copies_entered(&ir);
+    assert!(!ir.contains("packed_f64_range_store."), "{ir}");
+    assert!(!ir.contains("arep.set.cold"), "{ir}");
 }
