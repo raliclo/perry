@@ -38,7 +38,8 @@ pub(crate) use numeric_time::{
 };
 mod spelled_date;
 pub(crate) use spelled_date::{
-    SpelledDate, format_spelled_date_parts, format_spelled_date_time_parts,
+    SpelledDate, format_ranged_spelled_date_parts, format_spelled_date_parts,
+    format_spelled_date_time_parts, has_standalone_weekday,
 };
 
 /// dateStyle / timeStyle length.
@@ -467,7 +468,9 @@ pub(crate) fn format_components_parts(req: &CompReq) -> Option<Vec<(&'static str
             ) {
                 let period = builder.build_calendar_period().ok()?;
                 let dtf = DateTimeFormatter::try_new(prefs, period).ok()?;
-                return parts_of(&dtf.format(&dt.date));
+                let parts = parts_of(&dtf.format(&dt.date))?;
+                let nameless = |part: &(_, String)| spelled_date::is_month_code(&part.1);
+                return (!parts.iter().any(nameless)).then_some(parts);
             }
             let dtf = DateTimeFormatter::try_new(prefs, builder.build_date().ok()?).ok()?;
             parts_of(&dtf.format(&dt.date))

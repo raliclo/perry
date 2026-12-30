@@ -55,3 +55,27 @@ for (const locale of locales) {
   }
   console.log(locale, date.toLocaleDateString(locale, { timeZone: "UTC", year: n, month: "long" }));
 }
+// Ranges take the digits or names of CLDR's interval patterns, also where a single
+// date spells the month or the weekday in another way.
+const next = new Date(Date.UTC(2026, 3, 9));
+const later = new Date(date.getTime() + 2 * 3600_000);
+const ranges: Opt[] = [
+  { month: "short", day: n, hour: n, minute: t },
+  { year: n, month: "short", day: n, hour: n, minute: t },
+  { month: "short", day: n, weekday: "short", hour: n, minute: t },
+  { month: "short", day: t },
+  { month: "short", day: n, weekday: "long" },
+  { month: "long", day: n, weekday: "short" },
+  { year: n, month: "short", day: n, weekday: "long" },
+  { year: n, month: "long", day: n, weekday: "long" },
+];
+for (const locale of ["sk", "pt-PT", "he", "bg", "ja", "zh-TW", "de", "en-US"]) {
+  for (const options of ranges) {
+    const f = new Intl.DateTimeFormat(locale, { ...options, timeZone: "UTC" });
+    console.log(locale, JSON.stringify(options), f.formatRange(date, options.hour ? later : next));
+  }
+}
+// A locale whose months have no names in the data of the program.
+for (const options of [{ month: "short" }, { year: n, month: "short" }] as Opt[]) {
+  console.log("asa", new Intl.DateTimeFormat("asa", { ...options, timeZone: "UTC" }).format(date));
+}

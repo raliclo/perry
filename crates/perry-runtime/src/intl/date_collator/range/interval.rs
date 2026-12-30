@@ -25,6 +25,9 @@ struct Ctx<'a> {
     forms: &'static [&'static str],
     hour_cycle: Option<&'a str>,
     era_width: usize,
+    /// The width of the weekday that the endpoints write, and whether their
+    /// pattern has it standalone.
+    weekday: (usize, bool),
 }
 
 impl Ctx<'_> {
@@ -100,6 +103,7 @@ pub(super) fn range_parts(
         forms: calendar_forms(calendar),
         hour_cycle: hour_cycle.as_deref(),
         era_width: 1,
+        weekday: (1, false),
     };
     // ICU joins a date to a time interval with the Gregorian standard glue
     // whatever the calendar (`DateIntervalFormat::initializePattern`).
@@ -137,6 +141,12 @@ pub(super) fn range_parts(
         .iter()
         .find(|(c, _)| *c == 'G')
         .map_or(1, |(_, w)| *w);
+    if let Some((_, width)) = skeleton.iter().find(|(c, _)| *c == 'E') {
+        let standalone = DateOptions::of(obj).is_some_and(|options| {
+            crate::intl::icu_dtf::has_standalone_weekday(&locale, &options.spelled())
+        });
+        ctx.weekday = (*width, standalone);
+    }
     let has = |letters: &str| skeleton.iter().any(|(c, _)| letters.contains(*c));
     let (has_date, has_time) = (has("GyMdE"), has("aBhHms"));
     if px == py && (has_time || !date_differs) {
@@ -155,7 +165,7 @@ pub(super) fn range_parts(
         // Component options join the two in their own way (pt `{1}, {0}`).
         let own_glue = get_string_field(obj, KEY_DATE_STYLE)
             .is_none()
-            .then(|| crate::intl::icu_dtf::date_time_joint(&locale, joint_length(&skeleton)))
+            .then(|| crate::intl::icu_dtf::date_time_joint(&locale, ""))
             .flatten();
         let glues = [own_glue.as_deref().unwrap_or(glue), glue];
         let split = split_date_time(&px[..zx], &py[..zy], glues)
@@ -256,18 +266,6 @@ fn time_of(parts: &[Part]) -> &[Part] {
     &parts[start..end]
 }
 
-/// Which `glue/atTime` joins the date of `skeleton` to a time: ICU goes by the
-/// month's width.
-fn joint_length(skeleton: &[(char, usize)]) -> &'static str {
-    let has = |letter| skeleton.iter().any(|(c, _)| *c == letter);
-    match skeleton.iter().find(|(c, _)| *c == 'M') {
-        Some((_, 4)) if has('E') => "Full",
-        Some((_, 4)) => "Long",
-        Some((_, 3)) => "Medium",
-        _ => "",
-    }
-}
-
 /// `parts` with a zone literal that also carries the pattern's trailing text
 /// (`literal= Uhr ;timeZoneName=UTC`) split back into that text and the zone's
 /// own `separator`, so the interval pattern's `Uhr` is not written twice.
@@ -288,6 +286,28 @@ fn split_zone_literal(parts: &[Part], separator: Option<&str>) -> Vec<Part> {
     out
 }
 
+/// Era, year, month, weekday and day of a format with component options.
+struct DateOptions([Option<String>; 5]);
+
+impl DateOptions {
+    fn of(obj: *const ObjectHeader) -> Option<Self> {
+        let keys = [KEY_ERA, KEY_YEAR, KEY_MONTH, KEY_WEEKDAY, KEY_DAY];
+        let options = keys.map(|key| get_string_field(obj, key));
+        options.iter().any(Option::is_some).then_some(Self(options))
+    }
+
+    fn spelled(&self) -> crate::intl::icu_dtf::SpelledDate<'_> {
+        let [era, year, month, weekday, day] = self.0.each_ref().map(|option| option.as_deref());
+        crate::intl::icu_dtf::SpelledDate {
+            era,
+            year,
+            month,
+            weekday,
+            day,
+        }
+    }
+}
+
 /// The date of a same-day date-time range: ICU formats it alone with the best
 /// pattern of its skeleton (zh `y年M月d日` becomes `y/M/d`), else the date
 /// style's own date. `None` keeps the date the single format wrote. Beside an
@@ -306,6 +326,17 @@ fn date_portion(
         .iter()
         .all(|(c, w)| !"GE".contains(*c) && (*c != 'M' || *w < 3))
         && asked.iter().any(|option| option.is_some());
+    if let Some(options) = DateOptions::of(obj)
+        && (options.spelled().is_spelled() || !of_digits)
+        && let Some(parts) = crate::intl::icu_dtf::format_ranged_spelled_date_parts(
+            ctx.locale,
+            (year, month as u8, day as u8),
+            &options.spelled(),
+            joined,
+        )
+    {
+        return Some(parts);
+    }
     if of_digits {
         let [y, m, d] = [0, 1, 2].map(|at: usize| asked[at].as_deref());
         // ICU leaves a month alone as it is.
@@ -872,8 +903,32 @@ fn render_field(ctx: &Ctx, letter: char, count: usize, end: &Endpoint) -> Option
             .value("month")
             .filter(|v| digit_values(v).is_none())
             .map(|v| ("month", v.to_string())),
+        // Digits where the endpoints spell the month (bg `5 март`, `5.03 – 9.04`).
+        'M' | 'L'
+            if end
+                .value("month")
+                .is_some_and(|v| zero_and_digits(v).is_none()) =>
+        {
+            let shown = end.parts.iter().find_map(|(_, v)| zero_and_digits(v));
+            zero()
+                .and(shown)
+                .map(|(zero, _)| ("month", pad(month, count, zero)))
+        }
         'M' | 'L' => numeric("month", None, Some(month)),
         'd' => numeric("day", None, Some(day)),
+        // The interval pattern's own width stays (he `EEEE`, ru `ccc`).
+        'E' | 'c'
+            if category(count) != category(ctx.weekday.0) && !(letter == 'c' && ctx.weekday.1) =>
+        {
+            let options = crate::intl::icu_dtf::SpelledDate {
+                weekday: Some(["short", "long", "narrow"][category(count) - 3]),
+                ..Default::default()
+            };
+            let date = (year, month as u8, day as u8);
+            crate::intl::icu_dtf::format_spelled_date_parts(ctx.locale, date, &options)
+                .and_then(|parts| parts.into_iter().find(|part| part.0 == "weekday"))
+                .or_else(|| text("weekday"))
+        }
         'E' | 'c' => text("weekday"),
         // The single format of a component time writes `a` (zh-TW `上午`);
         // an interval pattern's `B` is the flexible period (`凌晨`). A long or

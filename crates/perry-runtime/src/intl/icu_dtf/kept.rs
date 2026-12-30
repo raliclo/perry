@@ -23,15 +23,27 @@ pub(super) struct Key {
     pub names: [usize; 2],
     /// The hour cycle and the use of a time, `None` for a date.
     pub time: Option<(HourCycle, bool, TimeUse)>,
-    /// A date looked up again by the fields of the pattern first found.
-    pub again: bool,
+    /// How the date is looked up again by the fields of the pattern first found.
+    pub again: Again,
 }
 
 pub(super) struct Kept {
+    /// The pattern writes the weekday with `c`.
+    pub standalone_weekday: bool,
     pattern: DateTimePattern,
     names: RefCell<FixedCalendarDateTimeNames<Gregorian>>,
     /// The digits of the hour, when they are not the pattern's.
     pub hour_width: Option<usize>,
+}
+
+/// ICU looks the date of a range up a second time.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Again {
+    No,
+    /// Beside a time interval, by the widths of the first pattern.
+    Joined,
+    /// Beside two whole times, with month and day in digits at their shortest.
+    Alone,
 }
 
 crate::perry_thread_local! {
@@ -83,7 +95,12 @@ impl Kept {
         pattern: &str,
         hour_width: Option<usize>,
     ) -> Option<Self> {
+        let mut standalone_weekday = false;
+        super::numeric_date::walk(pattern, |field, letter, _| {
+            standalone_weekday |= field.is_some() && letter == 'c';
+        });
         Some(Self {
+            standalone_weekday,
             pattern: pattern.parse().ok()?,
             names: RefCell::new(FixedCalendarDateTimeNames::try_new(prefs).ok()?),
             hour_width,

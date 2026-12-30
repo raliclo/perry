@@ -4,7 +4,7 @@
 //! the closest one wins, a field it lacks is appended, and each field takes the
 //! width asked for. Dates of digits are in [`super::numeric_date`].
 
-use super::kept::{self, Kept, Key};
+use super::kept::{self, Again, Kept, Key};
 use super::numeric_date::{date_chain, walk};
 use super::*;
 use crate::intl::cldr::INTERVALS;
@@ -327,14 +327,14 @@ impl SpelledDate<'_> {
             .collect()
     }
 
-    fn key(&self, locale: &str) -> Key {
+    fn key(&self, locale: &str, again: Again) -> Key {
         let [era, year, month, weekday, day] = self.widths();
         Key {
             locale: locale.to_string(),
             widths: [year, month, day],
             names: [era, weekday],
             time: None,
-            again: false,
+            again,
         }
     }
 
@@ -349,21 +349,80 @@ impl SpelledDate<'_> {
     }
 }
 
-/// The parts of a Gregorian date with names. `None` in another calendar.
+/// The parts of a Gregorian date with names. `None` in another calendar, and in
+/// a locale without names.
 pub(crate) fn format_spelled_date_parts(
     locale: &str,
     date: (i32, u8, u8),
     options: &SpelledDate,
 ) -> Option<Vec<(&'static str, String)>> {
-    let kept = kept::pattern(options.key(locale), |_| {
+    date_parts(&kept_date(locale, options, Again::No)?, date)
+}
+
+/// [`format_spelled_date_parts`] beside the times of a range, `joined` when an
+/// interval pattern writes them: the fields of the first pattern pick another
+/// one (ja `3月5日`, but `3/5` in a range, as `Md` is `M/d`).
+pub(crate) fn format_ranged_spelled_date_parts(
+    locale: &str,
+    date: (i32, u8, u8),
+    options: &SpelledDate,
+    joined: bool,
+) -> Option<Vec<(&'static str, String)>> {
+    let again = match joined {
+        true => Again::Joined,
+        false => Again::Alone,
+    };
+    date_parts(&kept_date(locale, options, again)?, date)
+}
+
+/// Whether the pattern of the date has a standalone weekday (pt-PT
+/// `ccc, d 'de' MMMM`).
+pub(crate) fn has_standalone_weekday(locale: &str, options: &SpelledDate) -> bool {
+    kept_date(locale, options, Again::No).is_some_and(|kept| kept.standalone_weekday)
+}
+
+/// Whether ICU4X has names for the locale. Without them a month is `M12`.
+fn has_names(locale: &str) -> Option<()> {
+    let kept = Kept::new(prefs(locale, None, None)?, "LLLL", None)?;
+    let parts = kept.parts((2026, 12, 1), Time::start_of_day())?;
+    let nameless = parts.iter().any(|(_, value)| is_month_code(value));
+    (!nameless).then_some(())
+}
+
+/// `M12`, what ICU4X writes for a month without a name.
+pub(super) fn is_month_code(value: &str) -> bool {
+    value
+        .strip_prefix('M')
+        .is_some_and(|code| code.len() == 2 && code.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn kept_date(locale: &str, options: &SpelledDate, again: Again) -> Option<Rc<Kept>> {
+    kept::pattern(options.key(locale, again), |_| {
         if default_calendar(locale)? != "gregory" {
             return None;
         }
+        has_names(locale)?;
         let id: Locale = locale.parse().ok()?;
         let wanted = Skeleton::of(&options.skeleton())?;
-        let pattern = Patterns::of(date_chain(&id)).pattern(&wanted)?;
+        let patterns = Patterns::of(date_chain(&id));
+        let mut pattern = patterns.pattern(&wanted)?;
+        if again != Again::No {
+            let mut fields = String::new();
+            walk_letters(&pattern, |letter, width| {
+                let digits = letter == 'd' || letter == 'M' && width < 3;
+                let width = match again == Again::Alone && digits {
+                    true => 1,
+                    false => width,
+                };
+                fields.extend(std::iter::repeat_n(letter, width));
+            });
+            pattern = patterns.pattern(&Skeleton::of(&fields)?)?;
+        }
         Kept::new(prefs(locale, None, None)?, &pattern, None)
-    })?;
+    })
+}
+
+fn date_parts(kept: &Kept, date: (i32, u8, u8)) -> Option<Vec<(&'static str, String)>> {
     let mut parts = kept.parts(date, Time::start_of_day())?;
     for (_, value) in parts.iter_mut() {
         *value = normalize(value);
@@ -411,12 +470,13 @@ fn weekday_time_parts(
             req.hour_cycle == "h24",
             req.time_use,
         )),
-        again: false,
+        again: Again::No,
     };
     let kept = kept::pattern(key, |_| {
         if default_calendar(req.locale)? != "gregory" {
             return None;
         }
+        has_names(req.locale)?;
         let hour = match req.hour_cycle {
             "h11" => 'K',
             "h12" => 'h',
@@ -579,8 +639,30 @@ mod tests {
     }
 
     #[test]
-    fn another_calendar_is_left_to_the_other_formatters() {
+    fn a_range_looks_a_date_with_names_up_again() {
+        // Node 26.12.1: `formatRange` within one day, joined to the interval or not.
+        for (locale, fields, joined, want) in [
+            ("sk", [None, None, S, None, N], true, "5. 3."),
+            ("pt-PT", [None, None, S, S, N], true, "quinta, 05/03"),
+            ("ja", [None, None, S, None, N], true, "3/5"),
+            ("mn", [None, None, N, None, None], true, "III"),
+            ("en-US", [None, N, L, None, N], true, "March 5, 2026"),
+            ("zh-TW", [None, None, S, None, T], true, "3/05"),
+            ("zh-TW", [None, None, None, S, T], false, "5 週四"),
+        ] {
+            let options = options(fields);
+            let parts = format_ranged_spelled_date_parts(locale, (2026, 3, 5), &options, joined);
+            assert_eq!(text(parts), want, "{locale} {fields:?}");
+        }
+    }
+
+    #[test]
+    fn another_calendar_or_no_names_is_left_to_the_other_formatters() {
         let month = options([None, None, L, None, None]);
+        for locale in ["gsw", "ckb", "haw", "yi"] {
+            let parts = format_spelled_date_parts(locale, (2026, 3, 5), &month);
+            assert_eq!(text(parts), "none", "{locale}");
+        }
         assert_eq!(
             text(format_spelled_date_parts("th-TH", (2026, 3, 5), &month)),
             "none"

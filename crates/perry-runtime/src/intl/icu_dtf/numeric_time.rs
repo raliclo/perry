@@ -230,7 +230,7 @@ fn kept_time_pattern(req: &NumericTimeReq) -> Option<Rc<Kept>> {
             req.hour_cycle == "h24",
             req.time_use,
         )),
-        again: false,
+        again: kept::Again::No,
     };
     kept::pattern(key, |_| {
         let loc: Locale = req.locale.parse().ok()?;

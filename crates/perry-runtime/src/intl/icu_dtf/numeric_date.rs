@@ -2,7 +2,7 @@
 //! mixed widths) on the pattern ICU's generator picks from the locale's CLDR
 //! `availableFormats` and date styles.
 
-use super::kept::{self, Kept, Key};
+use super::kept::{self, Again, Kept, Key};
 use super::*;
 use crate::intl::cldr::{self, INTERVALS};
 
@@ -163,7 +163,10 @@ fn date_parts(
         widths: widths(options)?,
         names: [0; 2],
         time: None,
-        again,
+        again: match again {
+            true => Again::Joined,
+            false => Again::No,
+        },
     };
     let kept = kept::pattern(key, |key| {
         if default_calendar(locale)? != "gregory" {
