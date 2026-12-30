@@ -1,0 +1,52 @@
+name: two cases again (temporary)
+on:
+  push:
+    branches: ['doe/newfunc-again-1231']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  again:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: 09e5e73dceca54947a60b145a2be41de58f270e4
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git archive "$GITHUB_SHA" doe | tar -x
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Repeat
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          npm ci --ignore-scripts --no-audit --no-fund > /dev/null || exit 1
+          for a in base both; do
+            gh run download 52787910666 -R "$GITHUB_REPOSITORY" -n kit-$a -D k-$a || exit 1
+            mkdir p-$a; tar -C p-$a -I zstd -xf k-$a/perry.tar.zst
+            for c in node-suite/crypto/key-object/der-import perry/native/bun-serve-stop; do
+              n=$(basename $c); PERRY_RUNTIME_DIR=$PWD/p-$a PERRY_NO_AUTO_OPTIMIZE=1 p-$a/perry compile tests/parity/$c.ts -o $n-$a > c.txt 2>&1 || { tail -5 c.txt; exit 1; }
+            done
+          done
+          node --version
+          show() { echo "== $1"; sort "$2" | uniq -c | sort -rn | head -6; }
+          for a in base both node; do
+            : > o; for i in $(seq 1500); do if [ $a = node ]; then [ $i -gt 600 ] && break; node tests/parity/node-suite/crypto/key-object/der-import.ts 2>/dev/null; else ./der-import-$a; fi | grep 'wrong passphrase' >> o; done; show "der-import $a" o
+          done
+          for a in base both; do
+            : > o; for i in $(seq 40); do
+              for j in 1 2 3 4 5 6 7 8; do timeout 60 ./bun-serve-stop-$a 2>&1 | tr '\n' '|' > o.$j & done; wait
+              for j in 1 2 3 4 5 6 7 8; do cat o.$j; echo; done >> o; done; show "bun-serve-stop $a, 8 at once" o
+          done
+          exit 0
