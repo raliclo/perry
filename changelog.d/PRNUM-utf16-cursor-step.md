@@ -1,1 +1,1 @@
-A `charCodeAt` loop over a string that is not ASCII reads runs of ASCII text in one step per character.
+A `charCodeAt` loop over a string that is not ASCII decodes each character once, not twice.
