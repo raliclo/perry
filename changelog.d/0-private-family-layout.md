@@ -1,0 +1,1 @@
+perf(codegen,runtime): a class with private methods or accessors is born on its family layout like any other class. The brand and each private field have fixed slots that hold the hole until they are defined, so `new`, `this.#x`, `this.#m()`, `this.#accessor` and `#x in o` on such an instance need no run-time shape transition or name lookup. (#11791, #10501)
