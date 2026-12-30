@@ -162,15 +162,15 @@ fn configure(args: &mut CompileArgs, build: &Build, out: &Path) {
         0..0,
         defines.map(|(name, value)| format!("process.env.{name}={value}")),
     );
-    let facts_asked = args.facts.is_some()
-        || args.facts_budget.is_some()
-        || args.facts_memory.is_some()
+    let facts_asked = args.speed.facts.is_some()
+        || args.speed.facts_budget.is_some()
+        || args.speed.facts_memory.is_some()
         || std::env::var_os("PERRY_FACTS_MODE").is_some_and(|mode| !mode.is_empty());
     if !facts_asked {
-        args.facts = Some(FactsMode::Off);
+        args.speed.facts = Some(FactsMode::Off);
     }
     // A request that carries the name `__proto__` must not end the server.
-    args.allow_computed_proto_writes = true;
+    args.checks.allow_computed_proto_writes = true;
     args.no_auto_optimize = true;
 }
 
