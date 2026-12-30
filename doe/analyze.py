@@ -30,7 +30,7 @@ for n, hw, r in of("count"):
     print(f"\n### {label(r)}, {n} ({hw['arch']})\n")
     if r["kind"] != "units" and L:
         got[""] = {l: [st.median(x[l][i] for x in r["repeats"]) for i in (0, 1)] for l in L}
-    for l, s in r["spread"].items(): print(f"- {l}: four counts differ by {100 * s:.3f} %" + ("" if s <= 0.001 else ": NOT STEADY"))
+    for l, s in r["spread"].items(): print(f"- {l}: four counts differ by {100 * s:.3f} % without the collector" + ("" if s <= 0.001 else ": NOT STEADY") + f", by {100 * r.get('spread_whole', r['spread'])[l]:.3f} % with it" + ("" if r.get("spread_whole", r["spread"])[l] <= 0.001 else ": judged WITHOUT the collector"))
     if not L: continue
     line = lambda text, f: print(f"| {text} | " + " | ".join(f(l) for l in L) + " |")
     print(); line("", str); print("|---|" + "---|" * len(L))
@@ -42,7 +42,7 @@ for n, hw, r in of("count"):
     for f in F:
         def main(l):
             d = [[log(s | {f}, l, i) - log(s, l, i) for s in SETS if f not in s] for i in (0, 1)]
-            if r["spread"][l] <= 0.001: won.setdefault(f, {}).setdefault((r["kind"], l), {})[hw["arch"]] = pct(st.mean(d[0]))
+            if r["spread"][l] <= 0.001: won.setdefault(f, {}).setdefault((r["kind"], l), {})[hw["arch"]] = pct(st.mean(d[0 if r.get("spread_whole", r["spread"])[l] <= 0.001 else 1]))
             return f"{pct(st.mean(d[0])):+.2f} ({pct(st.mean(d[1])):+.2f}), pairs {pct(min(d[0])):+.2f} to {pct(max(d[0])):+.2f}"
         line(f, main)
 
