@@ -127,16 +127,16 @@ fn executable_image_handles_are_boxed_at_runtime_for_relocation_limited_targets(
 }
 
 #[test]
-fn runtime_boxed_image_handles_and_ready_guard_follow_agent_tls_mode() {
+fn runtime_boxed_image_handles_are_shared_and_the_ready_guard_follows_agent_tls_mode() {
     let single_agent = emitted("arm64-apple-macosx15.0.0", false);
     assert!(single_agent.contains(&format!("@{} = internal global double 0.0", handle())));
     assert!(single_agent.contains("@__perry_agent_strings_ready_probe = internal global i8 0"));
 
     let worker_agent = emitted("arm64-apple-macosx15.0.0", true);
-    assert!(worker_agent.contains(&format!(
-        "@{} = internal thread_local global double 0.0",
-        handle()
-    )));
+    assert!(
+        worker_agent.contains(&format!("@{} = internal global double 0.0", handle())),
+        "a literal of the image has the same handle in every agent\n{worker_agent}"
+    );
     assert!(
         worker_agent
             .contains("@__perry_agent_strings_ready_probe = internal thread_local global i8 0")

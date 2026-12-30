@@ -13,18 +13,6 @@ pub(super) fn target_uses_runtime_boxed_images(triple: &str) -> bool {
         )
 }
 
-pub(super) fn add_mutable_string_handle(
-    llmod: &mut LlModule,
-    entry: &StringEntry,
-    agent_strings_tls: bool,
-) {
-    if agent_strings_tls {
-        llmod.add_internal_thread_local_global(&entry.handle_global, DOUBLE, "0.0");
-    } else {
-        llmod.add_internal_global(&entry.handle_global, DOUBLE, "0.0");
-    }
-}
-
 pub(super) fn emit_runtime_boxed_image_handle(blk: &mut LlBlock, entry: &StringEntry) -> String {
     let literal = format!("@{}", super::image::name(entry));
     let header_offset = crate::target_layout::GC_HEADER_SIZE_BYTES.to_string();
