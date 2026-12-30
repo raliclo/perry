@@ -22,6 +22,11 @@ pub unsafe fn utf8_payload(s: *const StringHeader, bytes: &[u8]) -> Option<&str>
         .then(|| unsafe { std::str::from_utf8_unchecked(bytes) })
 }
 
+/// The UTF-16 length of `text`.
+pub(crate) fn utf16_len_of(text: &str) -> u32 {
+    utf16_count::count(text) as u32
+}
+
 /// Metadata for arbitrary incoming bytes. Invalid input keeps the legacy
 /// bounded decoder's count, but cannot grant any unchecked Unicode borrow.
 pub(crate) fn raw_string_metadata(data: *const u8, len: u32) -> (u32, u32) {
