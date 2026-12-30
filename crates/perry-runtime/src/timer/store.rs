@@ -297,6 +297,9 @@ pub(super) struct AgentTimers {
     phase: Option<(Instant, u64)>,
     /// The interval whose callback the timers phase runs, or 0.
     firing_interval: i64,
+    /// The one-shot timers whose callback is running, innermost last, and
+    /// whether each was cleared since it began (`rearm`).
+    running: Vec<(i64, bool)>,
 }
 
 impl AgentTimers {
@@ -711,6 +714,51 @@ impl AgentTimers {
             self.check_live -= 1;
         }
         self.take(index)
+    }
+
+    pub(super) fn begin_running(&mut self, id: i64) {
+        self.running.push((id, false));
+    }
+
+    /// The innermost callback is done; returns whether its timer was cleared.
+    pub(super) fn end_running(&mut self) -> bool {
+        self.running.pop().is_some_and(|(_, cleared)| cleared)
+    }
+
+    /// `Some` while the callback of the one-shot timer `id` runs: whether the
+    /// timer was cleared since it began.
+    pub(super) fn running(&self, id: i64) -> Option<bool> {
+        let found = self.running.iter().rev().find(|&&(it, _)| it == id);
+        found.map(|&(_, cleared)| cleared)
+    }
+
+    pub(super) fn clear_running(&mut self, id: i64) {
+        if let Some(entry) = self.running.iter_mut().rev().find(|&&mut (it, _)| it == id) {
+            entry.1 = true;
+        }
+    }
+
+    /// The callback of the one-shot timer `id` is done. If it started the timer
+    /// again (`rearm::refresh_handle`), the queued entry goes on as the same
+    /// async resource in the context the timer was made in. Returns whether.
+    pub(super) fn continue_run(
+        &mut self,
+        id: i64,
+        context: crate::async_context::AsyncContextSnapshot,
+        async_id: u64,
+        trigger_async_id: u64,
+    ) -> bool {
+        let entry = self
+            .by_id
+            .get(&id)
+            .and_then(|&index| self.slab[index].as_mut());
+        let Some(entry) = entry else {
+            return false;
+        };
+        entry.context = context;
+        entry.async_id = async_id;
+        entry.trigger_async_id = trigger_async_id;
+        true
     }
 
     /// Remove every entry `dead` admits. The entries are returned so the

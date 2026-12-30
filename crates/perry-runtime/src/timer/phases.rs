@@ -222,8 +222,10 @@ fn resolve_promise_entry(entry: Entry) {
 /// (#3870).
 fn run_callback_entry(entry: Entry) {
     let Entry {
+        _scheduled: scheduled,
         id,
         class,
+        delay_ms,
         callback,
         js_handle,
         job_receiver,
@@ -247,6 +249,9 @@ fn run_callback_entry(entry: Entry) {
     let callback = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(callback));
     let args = scope.root_nanbox_f64_slice(&args);
     let context_roots = crate::async_context::root_snapshot(&scope, &context);
+    if class == Class::Timeout {
+        super::rearm::begin_run(id, &js_handle, &callback, &args, delay_ms);
+    }
     crate::async_context::refresh_snapshot_from_roots(&mut context, &context_roots);
     let previous = crate::async_context::enter_context(&context);
     let mut previous = previous;
@@ -258,18 +263,35 @@ fn run_callback_entry(entry: Entry) {
     );
 
     enter_timer_callback_dispatch();
-    call_timer_callback_entry(&scope, id, &callback, &args, &js_handle, job_receiver);
+    // A one-shot timer ends with its callback, as in node: a refresh in the
+    // callback goes on with the same async resource; one in a listener of
+    // 'uncaughtException' or in the jobs below starts a new one.
+    let mut again = false;
+    let left = || {
+        if class == Class::Timeout {
+            super::rearm::end_run(&js_handle);
+            crate::async_context::refresh_snapshot_from_roots(&mut context, &context_roots);
+            again = store::with_current(|timers| {
+                timers.continue_run(id, context, async_id, trigger_async_id)
+            });
+        }
+    };
+    call_timer_callback_entry(&scope, id, &callback, &args, &js_handle, job_receiver, left);
     store::with_current(|timers| timers.end_firing_interval());
+    crate::async_hook_slots::after_callback(async_id);
     // Node runs a microtask checkpoint after EACH macrotask callback, so a
     // `queueMicrotask`/`Promise.then` queued inside this callback runs before
     // the next timer fires.
     crate::promise::microtasks::js_promise_run_microtasks_checkpoint();
     leave_timer_callback_dispatch();
+    crate::async_hook_slots::leave(async_id);
 
-    crate::async_hook_slots::after(async_id);
     // An interval keeps its resource alive across ticks; a one-shot timer's is
-    // destroyed once it has run.
-    if class != Class::Interval {
+    // destroyed once it has run, unless its own callback started it again.
+    if again {
+        // The new entry has its own pin on the id; this one must not retire it.
+        std::mem::forget(scheduled);
+    } else if class != Class::Interval {
         crate::async_hook_slots::destroy_scheduled(async_id);
     }
     crate::async_context::refresh_snapshot_from_roots(&mut previous, &previous_roots);

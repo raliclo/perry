@@ -419,6 +419,7 @@ static NEXT_TIMER_ID: Mutex<i64> = Mutex::new(1);
 
 mod gc_scan;
 mod handle_object;
+mod rearm;
 mod ref_states;
 #[cfg(test)] // #7680: not re-exported; reach via `crate::timer::test_shared_queues::`
 pub(crate) mod test_shared_queues;
@@ -443,9 +444,9 @@ use handle_object::{timer_handle_id, timer_object};
 // test-gated.
 #[cfg(test)]
 pub(crate) use handle_object::TIMEOUT_CLASS_ID;
-pub(crate) use handle_object::timer_handle_parts;
 #[cfg(test)]
 pub(crate) use handle_object::timer_prototypes_for_tests;
+pub(crate) use handle_object::{set_handle_ref, timer_handle_parts};
 
 static WARNED_NEGATIVE_TIMER_DELAY: AtomicBool = AtomicBool::new(false);
 static WARNED_NAN_TIMER_DELAY: AtomicBool = AtomicBool::new(false);
@@ -526,6 +527,7 @@ fn call_timer_callback_entry(
     args: &[crate::gc::RuntimeHandle<'_>],
     js_handle: &crate::gc::RuntimeHandle<'_>,
     job_receiver: bool,
+    left: impl FnOnce(),
 ) {
     let receiver = {
         let handle = js_handle.get_nanbox_f64();
@@ -536,7 +538,7 @@ fn call_timer_callback_entry(
         }
     };
     let this_handle = scope.root_nanbox_f64(receiver);
-    crate::exception::with_uncaught_trap(|| {
+    let call = || {
         let a = crate::gc::RuntimeHandleScope::refreshed_nanbox_f64_slice(args);
         unsafe {
             crate::closure::js_closure_call_array(
@@ -546,7 +548,8 @@ fn call_timer_callback_entry(
                 a.len() as i64,
             );
         }
-    });
+    };
+    crate::exception::with_uncaught_trap_and(call, left);
 }
 
 fn timer_delay_text(delay_ms: f64) -> String {
@@ -683,10 +686,18 @@ pub extern "C" fn js_timer_unref(timer_id: i64) {
 /// Node's `refresh()` re-inserts the timer and never re-refs it.
 #[unsafe(no_mangle)]
 pub extern "C" fn js_timer_refresh(timer_id: i64) {
+    refresh_queued(timer_id);
+}
+
+/// Returns whether the timer was queued. One that has fired is started again
+/// through its handle ([`rearm::refresh_handle`]).
+fn refresh_queued(timer_id: i64) -> bool {
     let now = loop_now(ensure_initialized());
-    if store::with_current(|timers| timers.refresh(timer_id, now)) {
+    let queued = store::with_current(|timers| timers.refresh(timer_id, now));
+    if queued {
         sync_loop_timer();
     }
+    queued
 }
 
 /// Issue #2013 — validate the first argument of `setTimeout`/`setInterval`
@@ -1276,6 +1287,9 @@ pub fn active_timeout_resource_count() -> usize {
 /// Remove a queued entry and queue its async-hooks `destroy`.
 fn clear_entry(timer_id: i64, accept: fn(Class) -> bool) {
     let async_id = store::with_current(|timers| {
+        if accept(Class::Timeout) {
+            timers.clear_running(timer_id);
+        }
         timers
             .remove_by_id(timer_id, accept)
             .map(|entry| entry.async_id)
@@ -1349,6 +1363,7 @@ fn arg_to_timer_id(arg: f64) -> Option<i64> {
 /// `clearTimeout(handleOrId)` — accepts the handle or its numeric id (#1213).
 #[unsafe(no_mangle)]
 pub extern "C" fn js_clear_timeout_value(arg: f64) {
+    rearm::forget(arg);
     if let Some(id) = arg_to_timer_id(arg) {
         clearTimeout(id);
     }
@@ -1357,6 +1372,7 @@ pub extern "C" fn js_clear_timeout_value(arg: f64) {
 /// `clearInterval(handleOrId)` — accepts the handle or its numeric id (#1213).
 #[unsafe(no_mangle)]
 pub extern "C" fn js_clear_interval_value(arg: f64) {
+    rearm::forget(arg);
     if let Some(id) = arg_to_timer_id(arg) {
         clearInterval(id);
     }
