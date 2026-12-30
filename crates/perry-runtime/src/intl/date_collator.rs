@@ -678,7 +678,12 @@ fn build_parts_from_components(
                 parts.push(("day", day_str));
             }
             if let Some(year_s) = year_opt {
-                let sep = if is_named { ", " } else { "/" };
+                // `December 1, 2026`, but `December 2026`.
+                let sep = match (is_named, day_opt) {
+                    (true, Some(_)) => ", ",
+                    (true, None) => " ",
+                    (false, _) => "/",
+                };
                 parts.push(("literal", sep.to_string()));
                 let year_str = if year_s == "2-digit" {
                     format!("{:02}", year.rem_euclid(100))
