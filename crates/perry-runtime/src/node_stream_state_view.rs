@@ -633,12 +633,11 @@ pub(crate) fn set_reading_more_on_sealed_state(state: f64, value: f64) -> bool {
     true
 }
 
-/// Internal reads use the very shape that birthed the public state. A changed
-/// descriptor, deletion, key addition or replacement stops this proof; the
-/// caller then performs the same ordinary Get through its existing read site.
-/// Each side reads its declared layout id directly (a GC leaf: no call).
+/// The word of the state's birth shape and the slot that holds `data` on it.
+/// Identity is the layout's fixed word: a program that reaches no stream
+/// defines neither state descriptor, and naming one is a birth.
 #[inline]
-pub(super) fn read_birth_data(obj: *const ObjectHeader, data: StateData) -> Option<f64> {
+fn birth_place(data: StateData) -> (u32, usize) {
     use crate::object::runtime_layouts::{READABLE_STATE as read, WRITABLE_STATE as write};
     use crate::object::slot_value::LayoutKey;
     let index = match data {
@@ -651,13 +650,40 @@ pub(super) fn read_birth_data(obj: *const ObjectHeader, data: StateData) -> Opti
         StateData::WritableCorked => write::ATOM_6::SLOT,
         StateData::WritableWriteLen => write::ATOM_8::SLOT,
     } as usize;
-    // Identity is the layout's fixed word: a program that reaches no stream
-    // defines neither state descriptor, and naming one is a birth.
     let word = if data.readable() {
-        crate::object::runtime_layouts::READABLE_STATE::WORD
+        read::WORD
     } else {
-        crate::object::runtime_layouts::WRITABLE_STATE::WORD
+        write::WORD
     };
+    (word, index)
+}
+
+/// Store the datum on the state's birth shape, as the ordinary Set of an own
+/// writable data property does. `false`, having stored nothing, for any other
+/// layout and for an object whose flags (frozen, descriptors) the Set reads.
+pub(super) fn write_birth_data(obj: *mut ObjectHeader, data: StateData, value: f64) -> bool {
+    const LOOKED_AT: u16 = crate::gc::OBJ_FLAG_FROZEN | crate::gc::OBJ_FLAG_HAS_DESCRIPTORS;
+    if read_birth_data(obj, data).is_none_or(|old| old.to_bits() == crate::value::TAG_HOLE) {
+        return false;
+    }
+    // SAFETY: the caller validated this live ordinary state receiver, and the
+    // family has all its public data slots inline.
+    unsafe {
+        if (*crate::gc::header_from_trusted_user_ptr(obj.cast()))._reserved & LOOKED_AT != 0 {
+            return false;
+        }
+        crate::object::store_object_field_slot(obj, birth_place(data).1, value.to_bits());
+    }
+    true
+}
+
+/// Internal reads use the very shape that birthed the public state. A changed
+/// descriptor, deletion, key addition or replacement stops this proof; the
+/// caller then performs the same ordinary Get through its existing read site.
+/// Each side reads its declared layout id directly (a GC leaf: no call).
+#[inline]
+pub(super) fn read_birth_data(obj: *const ObjectHeader, data: StateData) -> Option<f64> {
+    let (word, index) = birth_place(data);
     // SAFETY: the caller validated this live ordinary state receiver.
     if unsafe { (*obj).parent_class_id } != word {
         return None;

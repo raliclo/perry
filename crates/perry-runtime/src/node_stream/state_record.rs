@@ -84,6 +84,9 @@ stream_slots! {
     ReadableReadingMore,
     /// A flow tick for chunks a synchronous `_read` buffered is queued.
     ReadableFlowScheduled,
+    /// `removeAllListeners` took the 'data' listeners. node's `kDataListening`
+    /// outlasts that: only `removeListener` clears it.
+    DataListenersDropped,
     ReadableDefaultReadError,
     ReadableObjectMode,
     /// `true` once node's IncomingMessage constructor ran on the stream: no
@@ -414,7 +417,9 @@ fn state_data_get(state: *mut ObjectHeader, data: StateData) -> f64 {
 /// object, else its record word.
 pub(crate) fn write_state_data(stream: f64, data: StateData, value: f64) {
     if let Some(state) = state_data_object(stream, data.readable()) {
-        data.field().write_value(box_pointer(state.cast()), value);
+        if !super::state_view::write_birth_data(state, data, value) {
+            data.field().write_value(box_pointer(state.cast()), value);
+        }
         return;
     }
     write_record(stream, data.record_index(), value);

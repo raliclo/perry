@@ -1652,13 +1652,17 @@ fn emit_remove_listener_if_watched(target: f64, events: f64, event: f64, listene
 
 /// node's `removeListener(type, listener)`. True when a listener was removed.
 pub(super) fn remove_stream_listener_for_event(stream: f64, event: f64, cb: f64) -> bool {
-    if !super::string_value_eq(event, b"readable") {
+    let follow_up = if super::string_value_eq(event, b"readable") {
+        super::readable_from_iterator::readable_listener_removed
+    } else if super::string_value_eq(event, b"data") {
+        super::readable_from_iterator::data_listener_removed
+    } else {
         return remove_listener(stream, event, cb);
-    }
+    };
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let removed = remove_listener(stream.get_nanbox_f64(), event, cb);
-    super::readable_from_iterator::readable_listener_removed(stream.get_nanbox_f64());
+    follow_up(stream.get_nanbox_f64());
     removed
 }
 
@@ -1815,6 +1819,9 @@ fn remove_all_listeners(stream: f64, event: f64, all: bool) {
             crate::runtime_state_key!(b"removeListener"),
         ))
     {
+        if all || super::string_value_eq(event.get_nanbox_f64(), b"data") {
+            super::readable_from_iterator::data_listeners_dropped(target.get_nanbox_f64());
+        }
         if all {
             reset_events(target.get_nanbox_f64());
         } else if !is_undefined(get_key(events.get_nanbox_f64(), event.get_nanbox_f64())) {

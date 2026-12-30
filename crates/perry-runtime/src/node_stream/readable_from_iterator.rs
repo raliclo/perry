@@ -399,7 +399,9 @@ pub(super) fn readable_listener_removed(stream: f64) {
     crate::builtins::js_queue_next_tick(tick as i64);
 }
 
-fn read_by_data(stream: f64) -> bool {
+/// Does the stream hand its chunks to a listener or a destination? As in node,
+/// it still does so when `removeAllListeners` took the listeners.
+pub(super) fn read_by_data(stream: f64) -> bool {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     stream_listener_count_for_event(stream.get_nanbox_f64(), literal_string_value(b"data")) > 0
@@ -407,6 +409,40 @@ fn read_by_data(stream: f64) -> bool {
             stream.get_nanbox_f64(),
         )) as *const crate::array::ArrayHeader)
             > 0
+        || has_truthy_hidden(stream.get_nanbox_f64(), Slot::DataListenersDropped)
+}
+
+/// `removeAllListeners` is about to take the 'data' listeners of `stream`.
+pub(super) fn data_listeners_dropped(stream: f64) {
+    if get_hidden_value(stream, hidden_readable_flag_key()).is_none() {
+        return;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    if stream_listener_count_for_event(stream.get_nanbox_f64(), literal_string_value(b"data")) > 0 {
+        set_hidden_value(
+            stream.get_nanbox_f64(),
+            Slot::DataListenersDropped,
+            f64::from_bits(TAG_TRUE),
+        );
+    }
+}
+
+/// `removeListener('data', …)` ran, whether or not it found a listener.
+pub(super) fn data_listener_removed(stream: f64) {
+    if !has_truthy_hidden(stream, Slot::DataListenersDropped) {
+        return;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    if stream_listener_count_for_event(stream.get_nanbox_f64(), literal_string_value(b"data")) == 0
+    {
+        set_hidden_value(
+            stream.get_nanbox_f64(),
+            Slot::DataListenersDropped,
+            f64::from_bits(TAG_UNDEFINED),
+        );
+    }
 }
 
 extern "C" fn update_readable_listening(

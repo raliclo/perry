@@ -1,0 +1,1 @@
+A chunk pushed into a flowing stream with nothing buffered goes to its `'data'` listeners at once, without a detour through the buffer. As in Node, `push()` then answers `true` also for a chunk of `highWaterMark` bytes or more, and a flowing stream without a `'data'` listener keeps a chunk until its next flow, unless its listeners were taken by `removeAllListeners`.

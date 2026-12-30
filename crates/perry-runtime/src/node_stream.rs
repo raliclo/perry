@@ -808,6 +808,7 @@ fn push_chunk_as(stream: f64, chunk: f64, encoding: i32) -> f64 {
         // ends in that `resume_`, after an earlier stream's tick that pushed
         // its own EOF to an empty buffer.
         if pending_readable_chunk_count(stream) > 0 {
+            flow_waiting_chunks_at_eof(stream);
             return f64::from_bits(TAG_FALSE);
         }
         schedule_readable_end(stream);
@@ -832,21 +833,27 @@ fn push_chunk_as(stream: f64, chunk: f64, encoding: i32) -> f64 {
         }
         return f64::from_bits(TAG_FALSE);
     }
-    let total = push_value(stream.get_nanbox_f64(), chunk, encoding);
+    push_value(stream.get_nanbox_f64(), chunk, encoding);
+    let more = can_push_more(stream.get_nanbox_f64());
     if reader.to_bits() != TAG_UNDEFINED {
         // A loop that waits for its source takes what was pushed from outside.
         async_iterator::read_for_waiting_read(stream.get_nanbox_f64());
     }
     maybe_read_more(stream.get_nanbox_f64(), answered);
-    match total {
-        Some(total) => push_chunk_backpressure_result(stream.get_nanbox_f64(), total),
-        None => f64::from_bits(TAG_TRUE),
+    f64::from_bits(if more { TAG_TRUE } else { TAG_FALSE })
+}
+
+/// node's `onEofChunk` outside a `_read`: chunks that wait for a tick flow at
+/// once, which also puts 'end' in front of a Transform's 'finish'.
+fn flow_waiting_chunks_at_eof(stream: f64) {
+    if has_truthy_hidden(stream, Slot::ReadableFlowScheduled) && !read_is_sync(stream) {
+        flush_pending_readable_chunks(stream);
     }
 }
 
-/// Buffer or emit a chunk as the mode of the stream has it. `None` when the
-/// decoder holds all of it back.
-fn push_value(stream: f64, chunk: f64, encoding: i32) -> Option<f64> {
+/// Buffer or emit a chunk as the mode of the stream has it, unless the decoder
+/// holds all of it back.
+fn push_value(stream: f64, chunk: f64, encoding: i32) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
     let chunk = readable_string_as_bytes(&stream, chunk, encoding);
@@ -855,39 +862,56 @@ fn push_value(stream: f64, chunk: f64, encoding: i32) -> Option<f64> {
         Some(chunk) => chunk,
         // Every push is a chunk in object mode, also one the decoder holds.
         None if readable_object_mode(stream) => string_value(b""),
-        None => return None,
+        None => return,
     };
-    Some(append_readable_output_chunk(stream, chunk))
+    append_readable_output_chunk(stream, chunk);
 }
 
-fn append_readable_output_chunk(stream: f64, chunk: f64) -> f64 {
-    let added = if readable_object_mode(stream) {
-        1.0
+/// Does the public buffer hold no chunk? A value of the program that is no
+/// array is not known to.
+fn readable_buffer_is_empty_array(stream: f64) -> bool {
+    readable_hidden_chunks(stream).is_some_and(|chunks| {
+        is_array_like_value(chunks)
+            && crate::array::js_array_length(raw_ptr_from_value(chunks) as *const _) == 0
+    })
+}
+
+fn append_readable_output_chunk(stream: f64, chunk: f64) {
+    // The checks can allocate, and the state can hold accessors of the program.
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let chunk = scope.root_nanbox_f64(chunk);
+    let s = || stream.get_nanbox_f64();
+    let added = read_more::chunk_units(s(), chunk.get_nanbox_f64());
+    if added <= 0.0 {
+        return;
+    }
+    let flows = readable_is_flowing(s()) && !should_defer_initial_data_emit(s());
+    let live = flows
+        && !read_is_sync(s())
+        && pending_readable_chunk_count(s()) == 0
+        && readable_from_iterator::read_by_data(s());
+    let buffered = read_more::buffered(s());
+    mark_readable_live_push(s());
+    // node's `addChunk`: with nothing buffered the chunk goes to the listeners
+    // and the buffer and its length stay as they are.
+    if live && buffered == 0.0 && readable_buffer_is_empty_array(s()) {
+        queue_readable_event(s());
+        emit_readable_data(s(), chunk.get_nanbox_f64());
+        return;
+    }
+    set_hidden_value(s(), StateData::ReadableBuffered, buffered + added);
+    push_readable_buffered_chunk(s(), chunk.get_nanbox_f64());
+    schedule_readable_event(s());
+    if live {
+        consume_readable_buffered_front_on_live_emit(s(), chunk.get_nanbox_f64());
+        emit_readable_data(s(), chunk.get_nanbox_f64());
     } else {
-        readable_chunk_len(stream, chunk) as f64
-    };
-    let prev = get_hidden_value(stream, hidden_buffered_key()).unwrap_or(0.0);
-    let total = prev + added;
-    set_hidden_value(stream, StateData::ReadableBuffered, total);
-    if added > 0.0 {
-        push_readable_buffered_chunk(stream, chunk);
-        mark_readable_live_push(stream);
-        schedule_readable_event(stream);
-        if readable_is_flowing(stream)
-            && !should_defer_initial_data_emit(stream)
-            && !read_is_sync(stream)
-            && pending_readable_chunk_count(stream) == 0
-        {
-            consume_readable_buffered_front_on_live_emit(stream, chunk);
-            emit_readable_data(stream, chunk);
-        } else {
-            buffer_pending_readable_chunk(stream, chunk);
-            if readable_is_flowing(stream) && !should_defer_initial_data_emit(stream) {
-                read_more::schedule_flow(stream);
-            }
+        buffer_pending_readable_chunk(s(), chunk.get_nanbox_f64());
+        if flows {
+            read_more::schedule_flow(s());
         }
     }
-    total
 }
 
 fn decode_readable_chunk_for_encoding(stream: f64, chunk: f64) -> Option<f64> {
@@ -1101,13 +1125,10 @@ fn non_string_chunk_len(chunk: f64) -> usize {
     1
 }
 
-fn push_chunk_backpressure_result(stream: f64, total: f64) -> f64 {
-    let hwm = get_hidden_value(stream, hidden_hwm_key()).unwrap_or_else(|| default_hwm(false));
-    if total < hwm {
-        f64::from_bits(TAG_TRUE)
-    } else {
-        f64::from_bits(TAG_FALSE)
-    }
+/// node's `canPushMore`, asked once the listeners of the pushed chunk ran.
+fn can_push_more(stream: f64) -> bool {
+    let length = read_more::buffered(stream);
+    (length < read_more::high_water_mark(stream) || length == 0.0) && !stream_hidden_ended(stream)
 }
 
 /// `readable.push(chunk)` for the untyped/`as any` object-method path.
@@ -1732,6 +1753,7 @@ fn finish_stream(stream: f64, callback: Option<f64>) {
             // 'readable' listener is a write after end.
             mark_writable_ended(rooted.get_nanbox_f64());
             emit_transform_eof_readable(rooted.get_nanbox_f64());
+            flow_waiting_chunks_at_eof(rooted.get_nanbox_f64());
             finish_stream_after_eof(
                 rooted.get_nanbox_f64(),
                 callback.map(|cb| cb.get_nanbox_f64()),
