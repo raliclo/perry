@@ -169,6 +169,13 @@ fn configure(args: &mut CompileArgs, build: &Build, out: &Path) {
     if !facts_asked {
         args.speed.facts = Some(FactsMode::Off);
     }
+    // `server.js` finds pages, static files and packages from `__dirname`: let
+    // that be the folder of the program, so that OUT_DIR can be moved.
+    if args.source_root.is_none() {
+        args.source_root = Some(out.to_path_buf());
+        args.source_root_target
+            .get_or_insert_with(|| "@entry".to_string());
+    }
     // A request that carries the name `__proto__` must not end the server.
     args.checks.allow_computed_proto_writes = true;
     args.no_auto_optimize = true;
