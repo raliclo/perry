@@ -142,8 +142,12 @@ if a.what == "time":
     result |= {"loads": list(LOADS), "cpu": rows, "node_cpu": node_cpu}
 else:
     repeats = [per_unit(program, "", LOADS) for _ in range(4)]
-    spread = {l: max(x[l][0] for x in repeats) / min(x[l][0] for x in repeats) - 1 for l in LOADS}
-    result |= {"repeats": repeats, "spread": spread}
+    # Steady is judged without the collector: on x64 the number of collections differs from run to run.
+    # 穩定與否以扣除回收器後的指令數判斷：x64 上每次執行的回收次數不同。
+    own = lambda x, l: x[l][0] - x[l][1]
+    whole = {l: max(x[l][0] for x in repeats) / min(x[l][0] for x in repeats) - 1 for l in LOADS}
+    spread = {l: max(own(x, l) for x in repeats) / min(own(x, l) for x in repeats) - 1 for l in LOADS}
+    result |= {"repeats": repeats, "spread": spread, "spread_whole": whole}
     unsteady = [l for l in LOADS if spread[l] > 0.001]
     for l in unsteady: print(f"::error::{a.kind}/{l}: four counts of one treatment differ by {100 * spread[l]:.2f} %, not counted further", flush=True)
     # Its warm-up stays, so that the other loads are counted as before.

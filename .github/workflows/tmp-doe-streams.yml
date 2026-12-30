@@ -1,150 +1,22 @@
-name: stream factors (temporary)
+name: x64 counts, stream factors (temporary)
 
 # Temporary, fork-only: a designed experiment. No result of it is a release.
 on:
   push:
-    branches: ['doe/streams-factsoff-1230']
+    branches: ['doe/streams-factsoff-x64count-1230']
 permissions:
   contents: read
   actions: read
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x64, os: ubuntu-24.04 }
-          - { arch: arm64, os: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry-rust-cache
-        with:
-          key: keyedcall-release
-          save: "false"
-      - name: Build Perry (release) and the archives
-        run: |
-          cargo build-perry --locked --release
-          scripts/gc_call_effects/sidecars.sh target/release
-      - name: Pack
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p kit; find target/release -maxdepth 1 -type f ! -name '*.d' -printf '%f\n' > kit/files.txt
-          tar -C target/release -I 'zstd -T0 -10' -cf kit/perry.tar.zst -T kit/files.txt; ls -la kit
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: kit-${{ matrix.arch }}
-          path: kit/
-          retention-days: '14'
-
-  programs:
-    needs: build
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x64, os: ubuntu-24.04 }
-          - { arch: arm64, os: ubuntu-24.04-arm }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 180
-    env:
-      PERRY_NO_AUTO_OPTIMIZE: '1'
-      PERRY_NO_CACHE: '1'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-${{ matrix.arch }}
-          path: kit
-      - name: Unpack Perry
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/perry" apps/units; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
-          echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"
-          # Function names for callgrind; the code is the same as without.
-          echo "PERRY_KEEP_SYMBOLS=1" >> "$GITHUB_ENV"
-      - name: The Next app
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp -R doe/next "$RUNNER_TEMP/src"; cd "$RUNNER_TEMP/src"; npm ci --ignore-scripts --no-audit --no-fund
-          npx next build --webpack; cp -R .next/static .next/standalone/.next/static; cp -R public .next/standalone/public
-          cp -R .next/standalone "$GITHUB_WORKSPACE/apps/next"; cd "$GITHUB_WORKSPACE"
-          node doe/lean-next.mjs apps/next; cd apps/next
-          # One program for both settings of the app's own compression.
-          sed -i 's/"compress":true/"compress":process.env.NC!=="0"/' server.js; grep -c 'NC!=="0"' server.js; start=$SECONDS
-          PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$PERRY_RUNTIME_DIR/perry" compile --facts off --no-auto-optimize server.js -o server-perry \
-            --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > ../next.log 2>&1 || { tail -40 ../next.log; exit 1; }
-          echo $(((SECONDS - start) / 60)) > minutes
-          echo "the Next app compiled in $(((SECONDS - start) / 60)) minutes" | tee -a "$GITHUB_STEP_SUMMARY"; grep -E 'Maximum resident' ../next.log
-      - name: The unit programs
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp doe/unit.mjs apps/units/; cd apps/units
-          "$PERRY_RUNTIME_DIR/perry" compile --facts off unit.mjs -o unit > unit.log 2>&1 || { tail -30 unit.log; exit 1; }
-          PERRY_DOE= ./unit chain 20; ! PERRY_DOE=nosuch ./unit chain 1
-      - name: Pack
-        if: always()
-        run: tar -I 'zstd -T0 -10' -cf apps.tar.zst apps && ls -la apps.tar.zst
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: apps-${{ matrix.arch }}
-          path: apps.tar.zst
-          retention-days: '14'
-
   measure:
-    needs: programs
-    if: always() && needs.programs.result != 'skipped' && needs.programs.result != 'cancelled'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { what: count, arch: x64, os: ubuntu-24.04, block: 1, parts: app }
           - { what: count, arch: x64, os: ubuntu-24.04, block: 2, parts: units gz }
-          - { what: count, arch: arm64, os: ubuntu-24.04-arm, block: 3, parts: app }
-          - { what: count, arch: arm64, os: ubuntu-24.04-arm, block: 4, parts: units gz }
-          - { what: time, arch: x64, os: ubuntu-24.04, block: 5, parts: app units gz }
-          - { what: time, arch: x64, os: ubuntu-24.04, block: 6, parts: app units gz }
-          - { what: time, arch: x64, os: ubuntu-24.04, block: 7, parts: app units gz }
-          - { what: time, arch: arm64, os: ubuntu-24.04-arm, block: 8, parts: app units gz }
-          - { what: time, arch: arm64, os: ubuntu-24.04-arm, block: 9, parts: app units gz }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 355
     steps:
@@ -163,10 +35,11 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with:
           node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: apps-${{ matrix.arch }}
-          path: .
+      - name: Programs of the main run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: for i in 1 2 3; do gh run download 52642221855 -R "$GITHUB_REPOSITORY" -n apps-x64 -D . && exit 0; sleep 20; done; exit 1
       - name: Measure
         shell: bash
         run: |
@@ -186,139 +59,3 @@ jobs:
           path: results/
           retention-days: '14'
 
-  analyze:
-    needs: measure
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          pattern: block-*
-          path: all
-      - name: Effects
-        shell: bash
-        run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # Do the cases that pass with every switch off still pass with a switch on?
-  parity:
-    needs: build
-    if: always() && needs.build.result != 'cancelled'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arm: 'off', doe: '' }
-          - { arm: birth, doe: streambirth }
-          - { arm: chunk, doe: chunkdirect }
-          - { arm: slot, doe: listenerslot }
-          - { arm: all, doe: 'streambirth,chunkdirect,listenerslot' }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-x64
-          path: kit
-      - name: Cases
-        shell: bash
-        env:
-          PERRY_DOE: ${{ matrix.doe }}
-        run: |
-          set +e
-          mkdir -p "$RUNNER_TEMP/perry" results; tar -C "$RUNNER_TEMP/perry" -I zstd -xf kit/perry.tar.zst; rm -r kit
-          npm ci --ignore-scripts --no-audit --no-fund || exit 1
-          export PERRY_BIN="$RUNNER_TEMP/perry/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
-          python3 scripts/parity.py run node-suite/events node-suite/stream node-suite/fs node-suite/http node-suite/zlib node-suite/worker_threads node-suite/process node-suite/child_process node-suite/net --mode fast --jobs 2 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
-          [ -s results/parity.json ]
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: parity-${{ matrix.arm }}
-          path: results/
-          retention-days: '14'
-
-  parity-gate:
-    needs: parity
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Artifacts by name
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: for a in off birth chunk slot all; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
-      - name: Compare by name
-        shell: bash
-        run: |
-          python3 -I - <<'PY'
-          import json, sys
-          load = lambda a: {x['id']: x['status'] for x in json.load(open(f'all/{a}/parity.json'))['results']}
-          off, bad = load('off'), 0
-          if len(off) < 1000: print('::error::too few cases ran'); bad = 1
-          for case in ('stream/doe/birth.mjs', 'stream/doe/chunks.mjs', 'stream/doe/remove.mjs'):
-              if off.get(f'node-suite/{case}') is None: print(f'::error::{case} did not run'); bad = 1
-          for arm in ('birth', 'chunk', 'slot', 'all'):
-              on = load(arm); print(arm, len(on), 'cases, off', len(off))
-              for i in sorted(off.keys() | on.keys()):
-                  if off.get(i) != on.get(i):
-                      worse = off.get(i) == 'pass'; bad |= worse
-                      print(('::error::' if worse else '') + f'{i}: off {off.get(i)}, {arm} {on.get(i)}')
-          sys.exit(bad)
-          PY
-
-  # The runtime's own tests of streams and emitters, nothing on and all on.
-  unit-tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry-rust-cache
-        with:
-          key: keyedcall-release
-          save: "false"
-      - name: Tests
-        shell: bash
-        run: |
-          set -uo pipefail
-          for d in "" streambirth,chunkdirect,listenerslot; do
-            for m in node_stream runtime_layouts; do PERRY_DOE=$d cargo test --locked -p perry-runtime --lib -- "$m" 2>&1 | tail -60 > log.txt; r=$?; echo "== [$d] $m: $r"; grep -E '^test result|FAILED|panicked|^error' log.txt; [ $r = 0 ] || { tail -40 log.txt; bad=1; }; done
-          done; exit ${bad:-0}
