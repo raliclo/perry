@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: macos, os: macos-15 }]
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 1d7e34b535094ec553f5dac8d0de51eb37a6e489 }]
+        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 180
     steps:
@@ -67,7 +67,7 @@ jobs:
         shell: bash
         env:
           CHECKOUT_TOKEN: ${{ github.token }}
-          SHA: 1d7e34b535094ec553f5dac8d0de51eb37a6e489
+          SHA: 36a78177e75a6ff73b01d22aae1401a1c9258158
         run: |
           set -euo pipefail
           git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -118,7 +118,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: macos, os: macos-15 }]
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 1d7e34b535094ec553f5dac8d0de51eb37a6e489 }]
+        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 180
     steps:
@@ -162,7 +162,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 1d7e34b535094ec553f5dac8d0de51eb37a6e489 }]
+        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -182,7 +182,7 @@ jobs:
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 50 origin 1d7e34b535094ec553f5dac8d0de51eb37a6e489; git cat-file -e 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947; rm -rf doe
+          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 50 origin 36a78177e75a6ff73b01d22aae1401a1c9258158; git cat-file -e 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947; rm -rf doe
       - name: Rust
         run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt --component clippy
       - uses: ./.github/actions/setup-llvm23
