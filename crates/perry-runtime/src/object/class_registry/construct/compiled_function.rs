@@ -355,11 +355,13 @@ pub(super) unsafe fn run_constructor_body(
 /// ([`ordinary_compiled_function_has_instance`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OrdinaryInstanceof {
-    /// `value`'s ShapeId names `F.prototype` as its [[Prototype]].
+    /// `F.prototype` is on `value`'s [[Prototype]] chain, by its shapes.
     Instance,
+    /// `value`'s shapes state its whole chain, without `F.prototype`.
+    NotInstance,
     /// OrdinaryHasInstance's prototype walk is the whole answer: `value` is an
-    /// ordinary object of no compiled class, whose [[Prototype]] chain is
-    /// exactly what its meta records and shapes say.
+    /// ordinary object of no compiled class, but some link of its chain is not
+    /// one its shape states (a Proxy, a function, an exotic object).
     PrototypeWalk,
 }
 
@@ -405,9 +407,56 @@ pub(crate) fn ordinary_compiled_function_has_instance(
             }
         }
         let class_id = (*(obj as *const ObjectHeader)).class_id;
-        (class_id == 0 || class_id >= super::super::prototype_objects::SYNTHETIC_CLASS_ID_BASE)
-            .then_some(OrdinaryInstanceof::PrototypeWalk)
+        if class_id != 0 && class_id < super::super::prototype_objects::SYNTHETIC_CLASS_ID_BASE {
+            return None;
+        }
+        if !crate::doe::on(crate::doe::FN_CHAIN) {
+            return Some(OrdinaryInstanceof::PrototypeWalk);
+        }
+        Some(match chain_by_shapes_has(obj, proto as usize) {
+            Some(true) => OrdinaryInstanceof::Instance,
+            Some(false) => OrdinaryInstanceof::NotInstance,
+            None => OrdinaryInstanceof::PrototypeWalk,
+        })
     }
+}
+
+/// Is `target` a link of `obj`'s [[Prototype]] chain, when the shape of every
+/// link up to it (or to the null end) states the next one? Runs and allocates
+/// nothing.
+///
+/// # Safety
+/// `obj` is a live cell with a readable GC header.
+unsafe fn chain_by_shapes_has(mut obj: usize, target: usize) -> Option<bool> {
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active() {
+        return None;
+    }
+    // Longer chains, and cycles through a link no shape states, are the
+    // complete walk's.
+    for _ in 0..32 {
+        let header = crate::value::addr_class::try_read_gc_header(obj)?;
+        if !crate::gc_type_is_object!(header.obj_type) {
+            return None;
+        }
+        let record = crate::object::shapes::object_shape_record(obj as *const ObjectHeader)?;
+        let link = crate::object::object_ops::structural_prototype_link_of(
+            obj as *const ObjectHeader,
+            record,
+        )?;
+        let link = JSValue::from_bits(link.to_bits());
+        if link.is_null() {
+            return Some(false);
+        }
+        if !link.is_pointer() {
+            return None;
+        }
+        obj = link.as_pointer::<ObjectHeader>() as usize;
+        if obj == target {
+            return Some(true);
+        }
+    }
+    None
 }
 
 #[cfg(test)]

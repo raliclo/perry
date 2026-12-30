@@ -144,6 +144,26 @@ fn a_reassigned_prototype_leaves_earlier_constructions_alone() {
 }
 
 #[test]
+fn shapes_state_an_ordinary_chain_to_its_end() {
+    let _global = crate::gc::global_side_table_test_lock();
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let (base, derived, other) = (
+        compiled_function(),
+        compiled_function(),
+        compiled_function(),
+    );
+    construct(base);
+    construct(other);
+    let link = crate::value::js_nanbox_pointer(construct(base) as i64);
+    crate::object::js_set_function_prototype(derived, link);
+    let obj = crate::value::js_nanbox_pointer(construct(derived) as i64);
+    let asked = |func| ordinary_compiled_function_has_instance(obj, func);
+    assert_eq!(asked(derived), Some(OrdinaryInstanceof::Instance));
+    assert_eq!(asked(base), Some(OrdinaryInstanceof::Instance));
+    assert_eq!(asked(other), Some(OrdinaryInstanceof::NotInstance));
+}
+
+#[test]
 fn an_own_has_instance_is_never_answered_from_the_shape() {
     let _global = crate::gc::global_side_table_test_lock();
     let _no_move = crate::gc::GcSuppressScope::new();

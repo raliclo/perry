@@ -241,6 +241,7 @@ pub mod date;
 pub mod dgram;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod dgram_reactor;
+pub mod doe;
 #[cfg(feature = "native-host-objects")]
 pub mod host_timezone;
 #[cfg(target_vendor = "apple")]
