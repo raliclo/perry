@@ -97,6 +97,12 @@ fn prefix(body: &[Stmt], has_operand: &impl Fn(u32) -> bool) -> Vec<Key> {
                 Stmt::PreallocateBoxes(_) | Stmt::PreallocateTdzBoxes(_) | Stmt::Let { .. } => {
                     continue;
                 }
+                // `this.a = x, this.b = y;`, the form minifiers emit.
+                Stmt::Expr(Expr::Sequence(items)) => {
+                    if !items.iter().all(|e| store(e, has_operand, keys)) {
+                        return false;
+                    }
+                }
                 Stmt::Expr(e) => {
                     if !store(e, has_operand, keys) {
                         return false;
@@ -780,5 +786,33 @@ mod tests {
             Stmt::Expr(store("d", Expr::Integer(0))),
         ];
         assert_eq!(prefix(&body, &|_| false), vec![Key::String("tag".into())]);
+    }
+
+    #[test]
+    fn a_comma_statement_lists_the_key_of_each_store() {
+        let set = |k: &str, value: Expr| Expr::PropertySet {
+            object: Box::new(Expr::This),
+            property: k.into(),
+            value: Box::new(value),
+            byte_offset: 0,
+            byte_end: 0,
+        };
+        let keys = |names: &[&str]| -> Vec<Key> {
+            names.iter().map(|k| Key::String((*k).into())).collect()
+        };
+        // this.a = 1, this.b = this.c = null; this.d = 0
+        let chain = set("b", set("c", Expr::Null));
+        let body = [
+            Stmt::Expr(Expr::Sequence(vec![set("a", Expr::Integer(1)), chain])),
+            Stmt::Expr(set("d", Expr::Integer(0))),
+        ];
+        assert_eq!(prefix(&body, &|_| false), keys(&["a", "c", "b", "d"]));
+        // An operand that is no store ends the prefix there.
+        let body = [Stmt::Expr(Expr::Sequence(vec![
+            set("a", Expr::Integer(1)),
+            Expr::Undefined,
+            set("b", Expr::Null),
+        ]))];
+        assert_eq!(prefix(&body, &|_| false), keys(&["a"]));
     }
 }
