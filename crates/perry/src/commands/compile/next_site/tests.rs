@@ -129,7 +129,7 @@ fn a_build_becomes_a_lean_copy_and_an_ordinary_compile() {
     assert_eq!(out, project.out());
     assert_eq!(args.input, out.join("server.js"));
     assert_eq!(args.output, Some(out.join("server-perry")));
-    assert!(args.allow_computed_proto_writes && args.facts == Some(FactsMode::Off));
+    assert!(args.checks.allow_computed_proto_writes && args.speed.facts == Some(FactsMode::Off));
     assert_eq!(args.define[0], "process.env.NODE_ENV=\"production\"");
     assert_eq!(args.define[3], "process.env.TURBOPACK=undefined");
     assert_eq!(args.define[4], "process.env.TURBOPACK=\"mine\"");
@@ -161,12 +161,12 @@ fn choices_of_the_user_win() {
     unsafe { std::env::set_var(JOBS, "3") };
     let mut args = project.args(&["--facts", "production"]);
     prepare(&mut args).unwrap();
-    assert!(args.facts == Some(FactsMode::Production));
+    assert!(args.speed.facts == Some(FactsMode::Production));
     assert_eq!(std::env::var(JOBS).as_deref(), Ok("3"));
 
     let mut args = project.args(&["--facts-memory", "4"]);
     prepare(&mut args).unwrap();
-    assert!(args.facts.is_none());
+    assert!(args.speed.facts.is_none());
 }
 
 #[test]
