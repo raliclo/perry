@@ -135,14 +135,10 @@ pub(super) fn lower(
     };
     let slow_idx = ctx.new_block("for.int_lane.slow");
     let fast_idx = ctx.new_block("for.int_lane.preheader");
-    let cond_idx = ctx.new_block("for.int_lane.cond");
-    let body_idx = ctx.new_block("for.int_lane.body");
     let exit_idx = ctx.new_block("for.int_lane.exit");
     let merge_idx = ctx.new_block("for.int_lane.merge");
     let slow_label = ctx.block_label(slow_idx);
     let fast_label = ctx.block_label(fast_idx);
-    let cond_label = ctx.block_label(cond_idx);
-    let body_label = ctx.block_label(body_idx);
     let exit_label = ctx.block_label(exit_idx);
     let merge_label = ctx.block_label(merge_idx);
 
@@ -195,25 +191,33 @@ pub(super) fn lower(
         ctx.block().store(I64, value, &slot);
         lane.slots.insert(*id, slot);
     }
-    // The offsets of a cursor belong to one string, and this run of the loop
-    // may have another one than the last.
-    for id in &plan.indexed {
-        let cursor = ctx.func.alloca_entry("[3 x i32]");
-        ctx.block().store("[3 x i32]", "zeroinitializer", &cursor);
-        lane.cursors.insert(*id, cursor);
-    }
-    ctx.block().br(&cond_label);
+    let parts = (condition.expect("matched"), update, body);
+    if !plan.indexed.is_empty() {
+        // The decoder's call in the loop of an ASCII string, even one that
+        // never runs, keeps that loop out of its tightest form.
+        let ascii_idx = ctx.new_block("for.int_lane.ascii");
+        let units_idx = ctx.new_block("for.int_lane.units");
+        let ascii_label = ctx.block_label(ascii_idx);
+        let units_label = ctx.block_label(units_idx);
+        let mut ascii = "true".to_string();
+        for id in &plan.indexed {
+            ascii = ctx.block().and(I1, &ascii, &lane.strings[id].ascii);
+        }
+        ctx.block().cond_br(&ascii, &ascii_label, &units_label);
 
-    ctx.current_block = cond_idx;
-    let more = lane.test(ctx, condition.expect("matched"));
-    ctx.block().cond_br(&more, &body_label, &exit_label);
-
-    ctx.current_block = body_idx;
-    lane.stmts(ctx, body);
-    if let Some(update) = update {
-        lane.value(ctx, update);
+        ctx.current_block = units_idx;
+        // The offsets of a cursor belong to one string, and this run of the
+        // loop may have another one than the last.
+        for id in &plan.indexed {
+            let cursor = ctx.func.alloca_entry("[3 x i32]");
+            ctx.block().store("[3 x i32]", "zeroinitializer", &cursor);
+            lane.cursors.insert(*id, cursor);
+        }
+        lane.run(ctx, "for.int_lane.unit", parts, &exit_label);
+        lane.cursors.clear();
+        ctx.current_block = ascii_idx;
     }
-    ctx.block().br(&cond_label);
+    lane.run(ctx, "for.int_lane", parts, &exit_label);
 
     ctx.current_block = exit_idx;
     for (id, _) in &plan.written {
@@ -319,11 +323,36 @@ struct Lane {
     /// Locals the loop only reads: their value.
     inputs: BTreeMap<u32, String>,
     strings: BTreeMap<u32, Text>,
-    /// Receivers with a `charCodeAt`: the decoder's cursor.
+    /// In the loop for strings that are not all ASCII, the decoder's cursor
+    /// of each receiver with a `charCodeAt`. Empty in the other.
     cursors: BTreeMap<u32, String>,
 }
 
 impl Lane {
+    /// The loop itself, from the current block to `exit`.
+    fn run(
+        &self,
+        ctx: &mut FnCtx<'_>,
+        name: &str,
+        (condition, update, body): (&Expr, Option<&Expr>, &[Stmt]),
+        exit: &str,
+    ) {
+        let cond_idx = ctx.new_block(&format!("{name}.cond"));
+        let body_idx = ctx.new_block(&format!("{name}.body"));
+        let cond_label = ctx.block_label(cond_idx);
+        let body_label = ctx.block_label(body_idx);
+        ctx.block().br(&cond_label);
+        ctx.current_block = cond_idx;
+        let more = self.test(ctx, condition);
+        ctx.block().cond_br(&more, &body_label, exit);
+        ctx.current_block = body_idx;
+        self.stmts(ctx, body);
+        if let Some(update) = update {
+            self.value(ctx, update);
+        }
+        ctx.block().br(&cond_label);
+    }
+
     fn local(&self, ctx: &mut FnCtx<'_>, id: u32) -> String {
         match self.slots.get(&id) {
             Some(slot) => ctx.block().load(I64, slot),
@@ -402,39 +431,19 @@ impl Lane {
     /// The code unit at `index`, which is inside the string.
     fn char_code(&self, ctx: &mut FnCtx<'_>, receiver: u32, index: &str) -> String {
         let text = &self.strings[&receiver];
-        let byte_idx = ctx.new_block("for.int_lane.byte");
-        let unit_idx = ctx.new_block("for.int_lane.unit");
-        let read_idx = ctx.new_block("for.int_lane.read");
-        let byte_label = ctx.block_label(byte_idx);
-        let unit_label = ctx.block_label(unit_idx);
-        let read_label = ctx.block_label(read_idx);
-        ctx.block().cond_br(&text.ascii, &byte_label, &unit_label);
-
-        ctx.current_block = byte_idx;
         let blk = ctx.block();
-        let at = blk.gep_inbounds(I8, &text.bytes, &[(I64, index)]);
-        let byte = blk.load(I8, &at);
-        let byte = blk.zext(I8, &byte, I64);
-        blk.br(&read_label);
-
-        ctx.current_block = unit_idx;
-        let blk = ctx.block();
+        let Some(cursor) = self.cursors.get(&receiver) else {
+            let at = blk.gep_inbounds(I8, &text.bytes, &[(I64, index)]);
+            let byte = blk.load(I8, &at);
+            return blk.zext(I8, &byte, I64);
+        };
         let at = blk.trunc(I64, index, I32);
         let unit = blk.call(
             I32,
             "js_string_utf16_unit_at_cursor",
-            &[
-                (I64, &text.handle),
-                (I32, &at),
-                (PTR, &self.cursors[&receiver]),
-            ],
+            &[(I64, &text.handle), (I32, &at), (PTR, cursor)],
         );
-        let unit = blk.zext(I32, &unit, I64);
-        blk.br(&read_label);
-
-        ctx.current_block = read_idx;
-        ctx.block()
-            .phi(I64, &[(&byte, &byte_label), (&unit, &unit_label)])
+        blk.zext(I32, &unit, I64)
     }
 
     fn value(&self, ctx: &mut FnCtx<'_>, e: &Expr) -> String {

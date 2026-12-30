@@ -174,7 +174,7 @@ fn nested_ir(
 
 /// The clone's blocks for an ASCII string.
 fn clone_blocks(ir: &str) -> String {
-    blocks(ir, &["cond", "body", "byte", "read"])
+    blocks(ir, &["cond", "body"])
 }
 
 /// The blocks whose label starts with `for.int_lane.` and one of `names`.
@@ -208,7 +208,7 @@ fn the_clone_is_integer_code_without_a_call() {
     }
     // A string that is not ASCII is read by the decoder, which allocates
     // nothing, and by no other call.
-    let unit = blocks(&ir, &["unit"]);
+    let unit = blocks(&ir, &["unit."]);
     let decoder = "call i32 @js_string_utf16_unit_at_cursor(";
     assert!(unit.contains(decoder), "{unit}");
     assert_eq!(
