@@ -169,7 +169,7 @@ static mut LITERAL_FAMILY: PerryLayoutDesc = PerryLayoutDesc {
     kind: 0,
     integrity: 0,
     slot_count: LITERAL_OPTIONAL::SLOT_COUNT as u32,
-    layout_id: crate::object::runtime_layouts::test_layout_word(13),
+    layout_id: crate::object::runtime_layouts::test_layout_word(16),
     rep: 0,
     proto: crate::object::layout_desc::LAYOUT_PROTO_OBJECT,
     keys: LITERAL_OPTIONAL::KEYS.as_ptr(),

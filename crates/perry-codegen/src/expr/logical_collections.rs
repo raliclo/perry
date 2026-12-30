@@ -114,8 +114,12 @@ pub(crate) fn emit_private_site_guard(
     class_id: u32,
     site: &str,
     static_id: Option<crate::layout_ordinals::StaticWord>,
+    family: Option<&super::private_family::FamilyElement>,
     miss: impl FnOnce(&mut FnCtx<'_>) -> String,
 ) -> String {
+    if let Some(family) = family {
+        return emit_private_family_guard(ctx, obj, family, miss);
+    }
     let probe_idx = ctx.new_block("psite.shape");
     let miss_idx = ctx.new_cold_block("psite.miss");
     let join_idx = ctx.new_block("psite.join");
@@ -174,6 +178,35 @@ pub(crate) fn emit_private_site_guard(
     ctx.current_block = join_idx;
     ctx.block()
         .phi(DOUBLE, &[(obj, &probe_l), (&slow, &slow_end)])
+}
+
+/// [`emit_private_site_guard`] for an element of a class family: a receiver
+/// at one of the family's layout words holds the element exactly while its
+/// slot is not the hole, so the site needs no word of its own.
+fn emit_private_family_guard(
+    ctx: &mut FnCtx<'_>,
+    obj: &str,
+    family: &super::private_family::FamilyElement,
+    miss: impl FnOnce(&mut FnCtx<'_>) -> String,
+) -> String {
+    let hit_idx = ctx.new_block("pfamily.hit");
+    let miss_idx = ctx.new_cold_block("pfamily.miss");
+    let join_idx = ctx.new_block("pfamily.join");
+    let hit_l = ctx.block_label(hit_idx);
+    let miss_l = ctx.block_label(miss_idx);
+    let join_l = ctx.block_label(join_idx);
+    super::private_family::emit_branch(ctx, family, obj, &hit_l, &miss_l);
+    ctx.current_block = hit_idx;
+    ctx.block().br(&join_l);
+
+    ctx.current_block = miss_idx;
+    let slow = miss(ctx);
+    let slow_end = ctx.block_label(ctx.current_block);
+    ctx.block().br(&join_l);
+
+    ctx.current_block = join_idx;
+    ctx.block()
+        .phi(DOUBLE, &[(obj, &hit_l), (&slow, &slow_end)])
 }
 
 fn guarded_map_number_key_delete(ctx: &mut FnCtx<'_>, map_handle: &str, key_box: &str) -> String {
@@ -1005,20 +1038,39 @@ pub(crate) fn lower(ctx: &mut FnCtx<'_>, expr: &Expr, value_discarded: bool) -> 
             } else {
                 ctx.class_ids.get(class_name).copied().unwrap_or(0)
             };
-            let key_label = emit_string_literal_global(ctx, field_name);
-            Ok(ctx.block().call(
-                DOUBLE,
-                "js_private_brand_check",
-                &[
-                    (DOUBLE, &obj),
-                    (DOUBLE, &brand_owner),
-                    (I32, &class_id.to_string()),
-                    (PTR, &key_label),
-                    (I32, &field_name.len().to_string()),
-                    (I32, &kind.to_string()),
-                    (I32, if *is_static { "1" } else { "0" }),
-                ],
-            ))
+            let family = (!*is_static)
+                .then(|| {
+                    let spelling = if *kind == 0 {
+                        perry_hir::private_names::private_value_key(class_id, field_name)
+                    } else {
+                        perry_hir::private_names::private_brand_key(class_id)
+                    };
+                    super::private_family::element(ctx, class_id, &spelling)
+                        .map(|element| element.on_receiver(ctx, object, &spelling))
+                })
+                .flatten();
+            let check = |ctx: &mut FnCtx<'_>| {
+                let key_label = emit_string_literal_global(ctx, field_name);
+                ctx.block().call(
+                    DOUBLE,
+                    "js_private_brand_check",
+                    &[
+                        (DOUBLE, &obj),
+                        (DOUBLE, &brand_owner),
+                        (I32, &class_id.to_string()),
+                        (PTR, &key_label),
+                        (I32, &field_name.len().to_string()),
+                        (I32, &kind.to_string()),
+                        (I32, if *is_static { "1" } else { "0" }),
+                    ],
+                )
+            };
+            Ok(match family {
+                Some(element) => {
+                    super::private_accessor::emit_brand_check(ctx, &element, &obj, check)
+                }
+                None => check(ctx),
+            })
         }
         Expr::PrivateGuard { object, .. } => {
             // Evaluate the receiver once, brand+kind check it, and return it
@@ -1371,12 +1423,18 @@ pub(super) fn emit_private_guard(ctx: &mut FnCtx<'_>, guard: &Expr, obj: &str) -
     if *kind == 0 && *op < 2 && class_id != 0 {
         let site = emit_private_site_cache(ctx, 1);
         let (kind, op) = (*kind, *op);
+        let family = super::private_family::element(
+            ctx,
+            class_id,
+            &perry_hir::private_names::private_value_key(class_id, field_name),
+        );
         return Ok(emit_private_site_guard(
             ctx,
             obj,
             class_id,
             &site,
             None,
+            family.as_ref(),
             |ctx| {
                 ctx.block().call(
                     DOUBLE,

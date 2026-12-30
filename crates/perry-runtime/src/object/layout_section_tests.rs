@@ -65,6 +65,8 @@ const TEST_ATOMS: &[&str] = &[
     "first_birth_",
     "holes_",
     "prefixtest_",
+    "private-value:62620:",
+    "private_elements_",
     "slotorder_",
 ];
 

@@ -695,8 +695,27 @@ pub(crate) fn family_slot(
     let Some(fam) = ctx.program_layouts.families.get(&cid) else {
         return Ok(None);
     };
+    family_key_slot(ctx, cid, fam, |k| *k == property).map(Some)
+}
+
+/// [`family_slot`] of the private element stored under `spelling`; `None`
+/// also when class `cid` is no family.
+pub(crate) fn family_private_slot(ctx: &FnCtx<'_>, cid: u32, spelling: &str) -> Option<u32> {
+    let fam = ctx.program_layouts.families.get(&cid)?;
+    family_key_slot(ctx, cid, fam, |k| {
+        k.is_private() && k.spelling() == spelling
+    })
+    .ok()
+}
+
+fn family_key_slot(
+    ctx: &FnCtx<'_>,
+    cid: u32,
+    fam: &crate::layout_families::FamilyLayout,
+    is_key: impl Fn(&crate::layout_families::FamilyKey) -> bool,
+) -> Result<u32, &'static str> {
     let at = |keys: &[(crate::layout_families::FamilyKey, u32)]| {
-        keys.iter().find(|(k, _)| *k == property).map(|(_, s)| *s)
+        keys.iter().find(|(k, _)| is_key(k)).map(|(_, s)| *s)
     };
     if !facts_chain_is_family_chain(ctx, cid) {
         return Err("the facts' parent chain differs from the family's");
@@ -705,7 +724,7 @@ pub(crate) fn family_slot(
     if fam.variants.iter().any(|v| at(&v.keys) != Some(idx)) {
         return Err("a family variant holds the key at another slot");
     }
-    Ok(Some(idx))
+    Ok(idx)
 }
 
 /// LAYOUT2 (facts-parent check): a family's parent edge comes from syntax
@@ -876,8 +895,7 @@ pub(crate) fn prove(
                 Ok(Some(idx)) => {
                     let name = class_name_of(ctx, cid);
                     if let Some(name) = name.as_deref() {
-                        // A brand takes no slot, and a private field takes the
-                        // one its family lists for it.
+                        // Private elements are keys of the family layout.
                         if super::property_get::class_has_evaluated_accessor(ctx, name) {
                             crate::fallback_diag::refuse(
                                 "computed class layout refuses fixed-offset field access",

@@ -73,6 +73,9 @@ pub(super) fn try_lower_private_method_call(
     let static_id =
         crate::codegen::static_private_class::class_static_private_final(ctx, class_name)
             .map(|(id, _)| id);
+    let brand = perry_hir::private_names::private_brand_key(class_id);
+    let family = crate::expr::private_family::element(ctx, class_id, &brand)
+        .map(|element| element.on_receiver(ctx, receiver, &brand));
     // #11791: inside the proven-`this` clone of the declaring class, `this` is
     // exactly that class (the clone's call-site guard matched its class id
     // and a shape it accepts), so `this.#m()` calls `#m`'s own clone when one
@@ -103,8 +106,14 @@ pub(super) fn try_lower_private_method_call(
         };
         let name_label = emit_string_literal_global(ctx, field_name);
         let guard_site = emit_private_site_cache(ctx, 1);
-        let guarded =
-            emit_private_site_guard(ctx, &recv, class_id, &guard_site, static_id, |ctx| {
+        let guarded = emit_private_site_guard(
+            ctx,
+            &recv,
+            class_id,
+            &guard_site,
+            static_id,
+            family.as_ref(),
+            |ctx| {
                 ctx.block().call(
                     DOUBLE,
                     "js_private_method_guard",
@@ -117,7 +126,8 @@ pub(super) fn try_lower_private_method_call(
                         (PTR, &guard_site),
                     ],
                 )
-            });
+            },
+        );
         // Root the guarded receiver across the arguments, each argument
         // across the ones after it, then re-read everything below the last
         // collection point.
@@ -172,6 +182,22 @@ pub(super) fn try_lower_private_method_call(
         let Some((direct_fn, param_count)) = direct_target else {
             return Ok(Some(runtime_call(ctx)));
         };
+        let undefined = crate::nanbox::double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
+        let mut call_args: Vec<(crate::types::LlvmType, String)> = vec![(DOUBLE, recv.clone())];
+        for i in 0..param_count {
+            let value = lowered_args
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| undefined.clone());
+            call_args.push((DOUBLE, value));
+        }
+        let call_args_ref: Vec<(crate::types::LlvmType, &str)> =
+            call_args.iter().map(|(t, v)| (*t, v.as_str())).collect();
+        // A family's class has one evaluation (`private_family::emit_branch`),
+        // so every guarded receiver's method is this body.
+        if family.is_some() {
+            return Ok(Some(ctx.block().call(DOUBLE, &direct_fn, &call_args_ref)));
+        }
         // The guard above proved the receiver carries the class's brand. While
         // the template has no fresh evaluation (re-tested here: an argument may
         // have evaluated the class again), the method `#m` resolves to is the
@@ -187,17 +213,6 @@ pub(super) fn try_lower_private_method_call(
         ctx.block().cond_br(&inert, &direct_l, &slow_l);
 
         ctx.current_block = direct_idx;
-        let undefined = crate::nanbox::double_literal(f64::from_bits(crate::nanbox::TAG_UNDEFINED));
-        let mut call_args: Vec<(crate::types::LlvmType, String)> = vec![(DOUBLE, recv.clone())];
-        for i in 0..param_count {
-            let value = lowered_args
-                .get(i)
-                .cloned()
-                .unwrap_or_else(|| undefined.clone());
-            call_args.push((DOUBLE, value));
-        }
-        let call_args_ref: Vec<(crate::types::LlvmType, &str)> =
-            call_args.iter().map(|(t, v)| (*t, v.as_str())).collect();
         let direct = ctx.block().call(DOUBLE, &direct_fn, &call_args_ref);
         let direct_end = ctx.block_label(ctx.current_block);
         ctx.block().br(&join_l);
