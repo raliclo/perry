@@ -1,0 +1,191 @@
+name: programs of the open performance issues against Node (temporary)
+
+# Temporary, fork-only. It measures; no result of it is a release. How to read it: doe/issue-validation/README.md
+on:
+  push:
+    branches: ['doe/issue-validation-1230']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  BEFORE: 3e5c4b35ee6c60f7542188bc65b97776d437e141
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [main, before]
+        arch: [x64, mac]
+    runs-on: ${{ matrix.arch == 'mac' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 180
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"; git remote add upstream https://github.com/PerryTS/perry.git
+          if [ ${{ matrix.arm }} = main ]; then from=origin; ref=$GITHUB_SHA; else from=upstream; ref=$BEFORE; fi
+          for i in 1 2 3; do git fetch -q --no-tags --depth 1 $from "$ref" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: kit-${{ matrix.arm }}-${{ matrix.arch }}
+          path: kit/
+          retention-days: '14'
+
+  programs:
+    needs: build
+    if: always() && needs.build.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, mac]
+    runs-on: ${{ matrix.arch == 'mac' && 'macos-15' || 'ubuntu-24.04' }}
+    timeout-minutes: 120
+    steps:
+      - &checkout
+        name: Checkout this commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do git fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: kit-*-${{ matrix.arch }}
+          path: kits
+      - name: The official release v0.5.1665, with the LLVM 22 it was made for
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            f=perry-linux-x86_64.tar.gz
+            echo "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm22.list > /dev/null
+            sudo apt-get update -qq || true; sudo apt-get install -y -qq clang-22 > /dev/null; clang=$(command -v clang-22)
+          else f=perry-macos-aarch64.tar.gz; brew install llvm@22 > /dev/null; clang=$(brew --prefix llvm@22)/bin/clang; fi
+          "$clang" --version | head -1; echo "CLANG_old=$clang" >> "$GITHUB_ENV"
+          u=https://github.com/PerryTS/perry/releases/download/v0.5.1665; curl -fsSLO "$u/$f"; curl -fsSLO "$u/$f.sha256"
+          want=$(grep -oE '[0-9a-f]{64}' "$f.sha256" | head -1); [ "$want" = "$(shasum -a 256 "$f" | cut -c1-64)" ] || { echo "::error::checksum"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/old"; tar -xzf "$f" -C "$RUNNER_TEMP/dl"; rm "$f"
+          find "$RUNNER_TEMP/dl" -type f \( -name perry -o -name '*.a' -o -name '*.gc-effects' \) | tee files.txt; while read -r x; do mv "$x" "$RUNNER_TEMP/old/"; done < files.txt
+          "$RUNNER_TEMP/old/perry" --version
+      - name: Compile every program with every arm
+        shell: bash
+        run: |
+          set -euo pipefail; arms=()
+          for a in main before; do
+            d="$RUNNER_TEMP/$a"; mkdir -p "$d"; zstd -dc kits/kit-$a-${{ matrix.arch }}/perry.tar.zst | tar -C "$d" -xf - || { echo "::warning::no kit $a"; continue; }
+            "$d/perry" --version; arms+=("$a=$d/perry")
+          done
+          [ -x "$RUNNER_TEMP/main/perry" ]; arms+=("nofacts=$RUNNER_TEMP/main/perry"); [ ! -x "$RUNNER_TEMP/old/perry" ] || arms+=("old=$RUNNER_TEMP/old/perry")
+          python3 doe/issue-validation/run.py compile "${arms[@]}" --bin bin; tar -cf - bin | zstd -T0 -10 -o bin.tar.zst; ls -la bin.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: bin-${{ matrix.arch }}
+          path: bin.tar.zst
+          retention-days: '14'
+
+  measure:
+    needs: programs
+    if: always() && needs.programs.result != 'skipped' && needs.programs.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04, block: 1 }
+          - { arch: x64, os: ubuntu-24.04, block: 2 }
+          - { arch: x64, os: ubuntu-24.04, block: 3 }
+          - { arch: mac, os: macos-15, block: 4 }
+          - { arch: mac, os: macos-15, block: 5 }
+          - { arch: mac, os: macos-15, block: 6 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 340
+    steps:
+      - *checkout
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/issue-validation/hw-info.sh results/hw-info.json
+      - &node
+        uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - &bin
+        uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: bin-${{ matrix.arch }}
+          path: .
+      - name: Measure
+        shell: bash
+        run: |
+          set -euo pipefail; zstd -dc bin.tar.zst | tar -xf -; rm bin.tar.zst; node --version
+          python3 doe/issue-validation/run.py measure --bin bin --rounds 10 --seed ${{ matrix.block }} --out results/result.json
+          if perf stat -e instructions:u true > /dev/null 2>&1; then python3 doe/issue-validation/run.py count --tool perf --shrink 1 --bin bin --out results/counts-perf.json; else echo "no instruction counter on this runner"; fi
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.block }}-${{ matrix.arch }}
+          path: results/
+          retention-days: '14'
+
+  count:
+    needs: programs
+    if: always() && needs.programs.result != 'skipped' && needs.programs.result != 'cancelled'
+    strategy:
+      matrix:
+        include: [{ arch: x64 }]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - *checkout
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/issue-validation/hw-info.sh results/hw-info.json
+      - *node
+      - *bin
+      - name: Count instructions under callgrind
+        shell: bash
+        run: |
+          set -euo pipefail; sudo apt-get update -qq || true; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version
+          zstd -dc bin.tar.zst | tar -xf -; python3 doe/issue-validation/run.py count --tool callgrind --shrink 40 --bin bin --out results/counts-callgrind.json
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: count-x64
+          path: results/
+          retention-days: '14'
+
+  report:
+    needs: [measure, count]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: block-*
+          path: all
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: count-x64
+          path: all/count-x64
+      - name: Tables
+        shell: bash
+        run: set -o pipefail; python3 -I doe/issue-validation/report.py all | tee -a "$GITHUB_STEP_SUMMARY"
