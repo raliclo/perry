@@ -36,6 +36,7 @@ def interval(v):
     h = T.get(len(v), 1.96) * st.stdev(v) / math.sqrt(len(v)); return f"{pct(m):+.1f} ({pct(m - h):+.1f} to {pct(m + h):+.1f})", m, h
 
 
+STEADY = 0.001  # four counts of one treatment; above it the effect is taken without the collector
 verdict = {}
 for kind, load in sorted({(r["kind"], l) for _, _, rs in blocks for r in rs for l in r["loads"]}):
     print(f"\n## {kind} / {load}")
@@ -44,8 +45,8 @@ for kind, load in sorted({(r["kind"], l) for _, _, rs in blocks for r in rs for 
         if not mine: continue
         print(f"\n### {system}\n")
         for n, hw, r in mine:
-            med = lambda rows: st.median(x[load] for x in rows); b = empty(r); i, again = b["instructions"][load], r["again"][load]
-            print(f"- {n} ({hw['cpu_model']}): {i or 0:,.0f} instructions" + (f" (counted twice: {pct(math.log(again / i)):+.2f} %)" if i and again else "") + f"; CPU {med(b['cpu']) * 1e6:,.1f} us, Node {med(r['node_cpu']) * 1e6:,.1f}; wall {med(b['wall']) * 1e6:,.1f} us, Node {med(r['node_wall']) * 1e6:,.1f}")
+            med = lambda rows: st.median(x[load] for x in rows); b = empty(r); i, sp = b["instructions"][load], r["spread"].get(load)
+            print(f"- {n} ({hw['cpu_model']}): {i[0] if i else 0:,.0f} instructions" + (f", {i[1]:,.0f} without the collector (four counts differ by {100 * sp[0]:.3f} % and {100 * sp[1]:.3f} %; effects {'of all' if sp[0] <= STEADY else 'WITHOUT the collector'}{'' if sp[1] <= STEADY else ', NOT STEADY'})" if i else "") + f"; CPU {med(b['cpu']) * 1e6:,.1f} us, Node {med(r['node_cpu']) * 1e6:,.1f}; wall {med(b['wall']) * 1e6:,.1f} us, Node {med(r['node_wall']) * 1e6:,.1f}")
         calls = {}
         if load in mine[0][2]["rows"][0]["calls"]:
             names = sorted({k for _, _, r in mine for x in r["rows"] for k in x["calls"][load]})
@@ -54,7 +55,7 @@ for kind, load in sorted({(r["kind"], l) for _, _, rs in blocks for r in rs for 
                 v = [st.mean(next(y for y in r["rows"] if y["treatment"] == x["treatment"])["calls"][load].get(k, 0) for _, _, r in mine) for k in names]
                 calls[x["treatment"]] = sum(v); print(f"| {x['treatment'] or '(none)'} | " + " | ".join(f"{y:.3f}" for y in v) + " |")
         counted = [r for _, _, r in mine if all(x["instructions"][load] for x in r["rows"])]
-        ins = [effects(r, lambda x: x["instructions"][load]) for r in counted]
+        ins = [effects(r, lambda x: x["instructions"][load][r["spread"][load][0] > STEADY]) for r in counted]
         cpu, wall = ([effects(r, lambda x: st.median(c[load] for c in x[k])) for _, _, r in mine] for k in ("cpu", "wall"))
         print("\n| effect | instructions %, each runner | CPU time % (95 % over runners) | wall time % |\n|---|---|---|---|")
         for e in cpu[0]:

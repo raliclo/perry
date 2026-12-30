@@ -24,16 +24,7 @@ impl Wake for KqueueWake {
         loop {
             self.calls.fetch_add(1, Ordering::Relaxed);
             // SAFETY: kqueue is owned by this Arc; the change is valid for the call.
-            let n = unsafe {
-                libc::kevent(
-                    self.fd.as_raw_fd(),
-                    &ev,
-                    1,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null(),
-                )
-            };
+            let n = unsafe { change(self.fd.as_raw_fd(), &ev, 1) };
             if n >= 0 {
                 return Ok(());
             }
@@ -52,10 +43,63 @@ impl Wake for KqueueWake {
 /// the CPU before it returns empty.
 #[cfg(target_vendor = "apple")]
 fn poll_fast() -> bool {
-    std::env::var("PERRY_DOE").is_ok_and(|text| text.split(',').any(|name| name == "pollfast"))
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        std::env::var("PERRY_DOE").is_ok_and(|text| text.split(',').any(|name| name == "pollfast"))
+    })
 }
 #[cfg(target_vendor = "apple")]
 const KEVENT_FLAG_IMMEDIATE: libc::c_uint = 1;
+
+/// Apply `count` changes, without a wait. A kqueue takes either `kevent` or
+/// `kevent64` calls for its whole life (`EINVAL` otherwise), so the switch
+/// moves the changes as well.
+///
+/// # Safety
+/// `changes` points to `count` records, and `fd` is a kqueue of this module.
+pub(super) unsafe fn change(
+    fd: RawFd,
+    changes: *const libc::kevent,
+    count: libc::c_int,
+) -> libc::c_int {
+    #[cfg(target_vendor = "apple")]
+    if poll_fast() {
+        // SAFETY: the caller's; a zeroed record is a plain C record of integers.
+        unsafe {
+            let mut wide: [libc::kevent64_s; 2] = std::mem::zeroed();
+            for (to, from) in wide
+                .iter_mut()
+                .zip(std::slice::from_raw_parts(changes, count as usize))
+            {
+                to.ident = from.ident as u64;
+                to.filter = from.filter;
+                to.flags = from.flags;
+                to.fflags = from.fflags;
+                to.udata = from.udata as usize as u64;
+            }
+            return libc::kevent64(
+                fd,
+                wide.as_ptr(),
+                count,
+                std::ptr::null_mut(),
+                0,
+                0,
+                std::ptr::null(),
+            );
+        }
+    }
+    // SAFETY: the caller's.
+    unsafe {
+        libc::kevent(
+            fd,
+            changes,
+            count,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    }
+}
 
 pub(crate) struct Kqueue {
     /// Output of `kevent64`; empty when the switch is off.
@@ -90,17 +134,7 @@ impl Poller for Kqueue {
         }
         let ev = event(0, libc::EVFILT_USER, libc::EV_ADD | libc::EV_CLEAR, 0, 0);
         // SAFETY: valid change record; no event output and therefore no wait.
-        if unsafe {
-            libc::kevent(
-                fd.as_raw_fd(),
-                &ev,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        } < 0
-        {
+        if unsafe { change(fd.as_raw_fd(), &ev, 1) } < 0 {
             return Err(last_error());
         }
         Ok(Self {
@@ -149,17 +183,7 @@ impl Poller for Kqueue {
             _ => (0, 2),
         };
         // SAFETY: descriptors and selected initialized input records are valid.
-        if unsafe {
-            libc::kevent(
-                self.fd(),
-                changes[offset..].as_ptr(),
-                count,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        } < 0
-        {
+        if unsafe { change(self.fd(), changes[offset..].as_ptr(), count) } < 0 {
             return Err(last_error());
         }
         Ok(())
@@ -178,9 +202,7 @@ impl Poller for Kqueue {
             }
             let ev = event(fd as usize, filter, libc::EV_DELETE, 0, 0);
             // SAFETY: live kqueue and initialized deletion, with no wait/output.
-            if unsafe { libc::kevent(self.fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) }
-                < 0
-            {
+            if unsafe { change(self.fd(), &ev, 1) } < 0 {
                 let e = last_error();
                 if e.os != Some(libc::ENOENT) {
                     return Err(e);
@@ -198,8 +220,7 @@ impl Poller for Kqueue {
             key,
         );
         // SAFETY: live kqueue, initialized process filter, no output wait.
-        if unsafe { libc::kevent(self.fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0
-        {
+        if unsafe { change(self.fd(), &ev, 1) } < 0 {
             return Err(last_error());
         }
         Ok(None)
@@ -208,14 +229,15 @@ impl Poller for Kqueue {
         let ev = event(pid as usize, libc::EVFILT_PROC, libc::EV_DELETE, 0, 0);
         // SAFETY: live kqueue; deleting an expired one-shot may return ENOENT.
         unsafe {
-            libc::kevent(self.fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null());
+            change(self.fd(), &ev, 1);
         }
     }
     fn wait(&mut self, timeout: Option<Duration>, out: &mut Vec<Ready>) -> Result<PollInfo> {
         #[cfg(target_vendor = "apple")]
-        if timeout == Some(Duration::ZERO) && !self.fast.is_empty() {
-            // SAFETY: output storage holds fast.len() initialized records, and
-            // the call does not wait.
+        if !self.fast.is_empty() {
+            let zero = timeout == Some(Duration::ZERO);
+            let ts = timeout.map(timespec);
+            // SAFETY: as below, with fast.len() initialized records.
             let n = unsafe {
                 libc::kevent64(
                     self.fd(),
@@ -223,8 +245,10 @@ impl Poller for Kqueue {
                     0,
                     self.fast.as_mut_ptr(),
                     self.fast.len() as i32,
-                    KEVENT_FLAG_IMMEDIATE,
-                    std::ptr::null(),
+                    if zero { KEVENT_FLAG_IMMEDIATE } else { 0 },
+                    ts.as_ref()
+                        .filter(|_| !zero)
+                        .map_or(std::ptr::null(), |v| v),
                 )
             };
             if n < 0 {

@@ -513,17 +513,7 @@ fn vnode<P: Poller>(h: Handle, path: &FsPath, poller: &mut P) -> Result<std::os:
         | libc::NOTE_REVOKE;
     change.udata = h.key() as usize as _;
     // SAFETY: live kqueue and descriptor, one initialized change, no output wait.
-    if unsafe {
-        libc::kevent(
-            poller.fd(),
-            &change,
-            1,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    } < 0
-    {
+    if unsafe { super::kqueue::change(poller.fd(), &change, 1) } < 0 {
         return Err(super::poller::last_error());
     }
     Ok(fd)

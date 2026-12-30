@@ -116,8 +116,19 @@ def once(cmd, treatment, n, tool=(), **more):
     return p.stdout, p.stderr, time.perf_counter() - t0
 
 
-CALLGRIND = ["valgrind", "--tool=callgrind", "--callgrind-out-file=/dev/null"]
-collected = lambda text: int(re.search(r"Collected : (\d+)", text)[1])
+CALLGRIND = ["valgrind", "--tool=callgrind", f"--callgrind-out-file={tmp}/callgrind"]
+COLLECTOR = re.compile(r"perry_runtime::gc::|13perry_runtime2gc")
+
+
+def collected(text):
+    """Instructions of a whole process, and those without the collector's own
+    functions: on x64 the number of collections differs from run to run.
+    全部的指令數，以及扣除回收器自己函式後的指令數；x64 上每次執行的回收次數不同。"""
+    total = int(re.search(r"Collected : (\d+)", text)[1])
+    table = subprocess.run(["callgrind_annotate", "--threshold=100", "--auto=no", tmp + "/callgrind"], capture_output=True, text=True, check=True).stdout; os.remove(tmp + "/callgrind")
+    rows = [(int(n.replace(",", "")), f) for n, f in re.findall(r"^\s*([\d,]+) \([^)]*\)\s+(\S.*)$", table, re.M) if "PROGRAM TOTALS" not in f]
+    if len(rows) < 100: sys.exit(f"::error::the program has no function names: {len(rows)} rows")
+    return total, total - sum(n for n, f in rows if COLLECTOR.search(f))
 
 
 def answers(cmd, treatment):
@@ -147,21 +158,23 @@ def calls(cmd, treatment):
 
 
 def instructions(cmd, treatment):
+    """Per load, per request: all instructions, and those without the collector (macOS: the same number)."""
+    less = lambda x, y, n: [(p - q) / n for p, q in zip(x, y)]
     out = {}
     if a.kind == "never":
         (path, c, low, high, _), = LOADS.values()
         if MAC: return {"never": None}
-        x = [collected(once(cmd, treatment, n, CALLGRIND, PERRY_GC_IDLE_RECLAIM="0")[1]) for n in (low, high)]; return {"never": (x[1] - x[0]) / (high - low)}
+        x = [collected(once(cmd, treatment, n, CALLGRIND, PERRY_GC_IDLE_RECLAIM="0")[1]) for n in (low, high)]; return {"never": less(x[1], x[0], high - low)}
     if MAC:
         p = server(cmd, treatment)
-        for l, (path, c, warm, n, _) in LOADS.items(): requests(path, c, warm); u = usage(p)[1]; requests(path, c, n * 2); out[l] = (usage(p)[1] - u) / (n * 2) or None
+        for l, (path, c, warm, n, _) in LOADS.items(): requests(path, c, warm); u = usage(p)[1]; requests(path, c, n * 2); out[l] = [(usage(p)[1] - u) / (n * 2)] * 2
         stop(p); return out
     def run(more):
         p = server(CALLGRIND + cmd, treatment, 900, PERRY_GC_IDLE_RECLAIM="0")
         for l, (path, c, warm, n, _) in LOADS.items(): requests(path, c, warm + (n if l == more else 0))
         return collected(stop(p))
     base = run(None)
-    return {l: (run(l) - base) / v[3] for l, v in LOADS.items()}
+    return {l: less(run(l), base, v[3]) for l, v in LOADS.items()}
 
 
 def timing(cmd, treatment):
@@ -189,9 +202,11 @@ for row in rng.sample(rows, len(rows)):
     row["calls"] = calls(program, row["treatment"]); print(row["treatment"] or "(none)", json.dumps(row["calls"]), flush=True)
 for row in rng.sample(rows, len(rows)):
     row["instructions"] = instructions(program, row["treatment"]); print(row["treatment"] or "(none)", row["instructions"], flush=True)
-again, node_cpu, node_wall = instructions(program, ""), [], []
+repeats, node_cpu, node_wall = [next(r["instructions"] for r in rows if not r["treatment"])] + [instructions(program, "") for _ in range(3)], [], []
+spread = {l: [max(x[l][i] for x in repeats) / min(x[l][i] for x in repeats) - 1 for i in (0, 1)] for l in LOADS if repeats[0][l]}
+print("four counts of no treatment differ by (all, without the collector):", json.dumps(spread), flush=True)
 for _ in range(a.rounds):
     for row in rng.sample(rows, len(rows)): c, w = timing(program, row["treatment"]); row["cpu"].append(c); row["wall"].append(w)
     c, w = timing(node, None); node_cpu.append(c); node_wall.append(w)
-json.dump({"kind": a.kind, "seed": a.seed, "factors": FACTORS, "loads": list(LOADS), "rows": rows, "again": again, "node_cpu": node_cpu, "node_wall": node_wall}, open(a.out, "w"), indent=1)
+json.dump({"kind": a.kind, "seed": a.seed, "factors": FACTORS, "loads": list(LOADS), "rows": rows, "spread": spread, "node_cpu": node_cpu, "node_wall": node_wall}, open(a.out, "w"), indent=1)
 shutil.rmtree(tmp); sys.exit(bool(wrong))
