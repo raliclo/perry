@@ -7,13 +7,14 @@
 //! GiB array). glibc moves a block of that size by remapping its pages
 //! (`mremap`), with no second copy resident. macOS copies too, and its
 //! allocator keeps the freed blocks resident, a gigabyte after the solve:
-//! there the buffer comes from the global allocator, which gives them back.
+//! there a large buffer is a mapping of its own (`mapped`), copied piece by
+//! piece, and each piece of the old one goes back as soon as it is copied.
 //! Same elements, same order, same ids: only where the
 //! bytes live changes. Reads go through the slice (`Deref`).
 
-use std::alloc::{Layout, handle_alloc_error};
 #[cfg(target_os = "macos")]
-use std::alloc::{alloc, dealloc, realloc};
+use mapped::{alloc, dealloc, realloc};
+use std::alloc::{Layout, handle_alloc_error};
 use std::ptr::NonNull;
 #[cfg(not(target_os = "macos"))]
 use system::{alloc, dealloc, realloc};
@@ -39,6 +40,99 @@ mod system {
     /// As [`GlobalAlloc::dealloc`].
     pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// `std::alloc`'s functions with a mapping of its own for each large block:
+/// one that grows never has a second copy of itself resident.
+#[cfg(target_os = "macos")]
+mod mapped {
+    use std::alloc::{self as global, Layout};
+    use std::ptr::null_mut;
+
+    /// A block of this size or more is a mapping.
+    pub const MAPPED: usize = 4 << 20;
+    /// What a growing mapping copies before it gives that part of the old
+    /// one back (a multiple of the page size).
+    pub const PIECE: usize = 4 << 20;
+
+    fn map(size: usize) -> *mut u8 {
+        // SAFETY: a new private mapping at an address the kernel picks.
+        let p = unsafe {
+            libc::mmap(
+                null_mut(),
+                size,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANON,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            null_mut()
+        } else {
+            p.cast()
+        }
+    }
+
+    /// # Safety
+    /// `size` bytes at `ptr` are mapped by `map` and no longer used; `ptr`
+    /// is `PIECE`-steps into the mapping.
+    unsafe fn unmap(ptr: *mut u8, size: usize) {
+        // SAFETY: the caller's.
+        let r = unsafe { libc::munmap(ptr.cast(), size) };
+        debug_assert_eq!(r, 0, "munmap");
+    }
+
+    /// # Safety
+    /// As [`global::alloc`].
+    pub unsafe fn alloc(layout: Layout) -> *mut u8 {
+        if layout.size() < MAPPED {
+            unsafe { global::alloc(layout) }
+        } else {
+            map(layout.size())
+        }
+    }
+
+    /// # Safety
+    /// As [`global::realloc`]; the block grows.
+    pub unsafe fn realloc(ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if size < MAPPED {
+            return unsafe { global::realloc(ptr, layout, size) };
+        }
+        let new = map(size);
+        if new.is_null() {
+            return new;
+        }
+        let old = layout.size();
+        if old < MAPPED {
+            // SAFETY: `old` bytes of either block, which do not overlap.
+            unsafe {
+                new.copy_from_nonoverlapping(ptr, old);
+                global::dealloc(ptr, layout);
+            }
+            return new;
+        }
+        for at in (0..old).step_by(PIECE) {
+            let len = PIECE.min(old - at);
+            // SAFETY: as above; the piece is not read again.
+            unsafe {
+                new.add(at).copy_from_nonoverlapping(ptr.add(at), len);
+                unmap(ptr.add(at), len);
+            }
+        }
+        new
+    }
+
+    /// # Safety
+    /// As [`global::dealloc`].
+    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        if layout.size() < MAPPED {
+            unsafe { global::dealloc(ptr, layout) }
+        } else {
+            // SAFETY: a mapping of `alloc` or `realloc`.
+            unsafe { unmap(ptr, layout.size()) }
+        }
     }
 }
 
@@ -189,5 +283,35 @@ mod tests {
         v.push((1, rc.clone()));
         drop(v);
         assert_eq!(std::rc::Rc::strong_count(&rc), 1);
+    }
+
+    /// macOS: a growing array is a new mapping, and the old one is gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn node_vec_grows_across_mappings() {
+        use super::mapped::{MAPPED, PIECE};
+        // 24 bytes: no power of two, so the last piece is a part of one.
+        const N: usize = 5 * (MAPPED + PIECE) / 24;
+        let at = |i: usize| (i as u64, !(i as u64), i as u64 * 3);
+        let mut v = NodeVec::new();
+        let mut old = Vec::new();
+        for i in 0..N {
+            let from = v.as_ptr() as usize;
+            let bytes = v.capacity() * 24;
+            v.push(at(i));
+            if bytes >= MAPPED && v.as_ptr() as usize != from {
+                old.push((from, bytes));
+            }
+        }
+        assert!(old.len() >= 2, "{old:?}");
+        assert!(v.iter().enumerate().all(|(i, x)| *x == at(i)));
+        // `mincore` fails with ENOMEM on a page that is not mapped; the
+        // latest old mapping is the least likely to be in use again.
+        let &(from, bytes) = old.last().unwrap();
+        let mut state = 0i8;
+        for page in [from, from + bytes / 2] {
+            let r = unsafe { libc::mincore(page as *mut _, 1, &mut state) };
+            assert!(r == -1 || state == 0, "{page:#x} is still resident");
+        }
     }
 }
