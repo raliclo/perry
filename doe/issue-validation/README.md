@@ -41,3 +41,12 @@ cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh targ
 python3 doe/issue-validation/run.py compile main=$PWD/target/release/perry nofacts=$PWD/target/release/perry --bin /tmp/bin --only 14978
 python3 doe/issue-validation/run.py measure --bin /tmp/bin --out /tmp/result.json --only 14978
 ```
+
+## The run, and what differs from the rules / 執行結果與偏差
+
+`RESULTS.md` is the output of `report.py` for https://github.com/raliclo/perry/actions/runs/52677054732 (commit 7dc0b54290b).
+`RESULTS.md` 是該次執行的 `report.py` 輸出。
+
+- One of the three macOS jobs was cancelled after about an hour without a log, so arm64 has 2 runners, not 3. The run is red for that reason. / 三個 macOS job 有一個被取消且沒有 log，因此 arm64 只有 2 台，整次執行也因此顯示失敗。
+- v0.5.1665 has numbers on arm64 only. On x64 the workflow unpacked the release into one flat folder, where the wasm32 `libperry_runtime.a` replaced the native one, so nothing compiled. That is a mistake of this workflow, not of the release. / v0.5.1665 只有 arm64 的數字：workflow 把 x64 發行版解到同一個資料夾，wasm32 的 `libperry_runtime.a` 蓋掉原生版本。這是本 workflow 的錯，不是發行版的問題。
+- Two open claims, the package checks of #10511 and #10871, were missing in `claims.py` and were added after the run. This changed #10871 from SOLVED to PARTLY. No limit was changed. / 執行後補上 #10511 與 #10871 漏列的套件檢查，#10871 因此由 SOLVED 改為 PARTLY；門檻沒有更動。

@@ -31,6 +31,7 @@ add(10496, 'default_param_add at most 500 instructions', 'abs', b + 'default_par
 b = '10511/bench.ts:'
 for v in ('destructure', 'annotated', 'prop'): add(10511, f'{v} within 2x of or0', 'isn', b + v, b + 'or0', 2)
 for v in ('destructure', 'annotated', 'prop', 'bigmask'): add(10511, f'{v} within 2x of Node', 'node', b + v, None, 2)
+add(10511, 'no regression on node-forge, big.js, bignumber.js, decimal.js and nanoid (package suite, not run here)', 'open')
 b = '10505/dyn.ts:'
 add(10505, 'fnproto_any within 2x of fn_direct', 'isn', b + 'fnproto_any', b + 'fn_direct', 2); add(10505, 'fnproto_any at most 500 instructions', 'abs', b + 'fnproto_any', None, 500)
 add(10505, 'fn_call within 3x of fn_direct', 'isn', b + 'fn_call', b + 'fn_direct', 3); add(10505, 'push_any within 2x of push_typed', 'isn', b + 'push_any', b + 'push_typed', 2)
@@ -55,6 +56,7 @@ add(10509, 'no side-table entries for strict escaping objects; no regression in 
 b = '10871/fixture.js:'
 add(10871, 'desc within 1.1x of plain', 'isn', b + 'desc', b + 'plain', 1.1)
 for v in ('plain', 'desc'): add(10871, f'{v} within 2x of Node', 'node', b + v, None, 2)
+add(10871, 'no regression on node-forge, commander, decimal.js and big.js (package suite, not run here)', 'open')
 for f, limits in (('regex-test-literal', (4.8, 5.1, 5.3, 5.5, 5.4)), ('regex-test-literal-unicode', (4.8, 5.5, 5.3, 5.4, 5.5))):
     for n, l in zip((100, 1000, 10000, 100000, 1000000), limits): add(10166, f'{f} n={n:,}: the ratio to Node of the old engine', 'node', f'10166/{f}.ts:{n}', None, l)
 b = '10166/standalone.ts#test '
