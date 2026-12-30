@@ -55,7 +55,6 @@ jobs:
       PERRY_NO_AUTO_OPTIMIZE: '1'
       PERRY_NO_CACHE: '1'
       PERRY_KEEP_SYMBOLS: '1'
-      PERRY_PROGRAM_FACTS: '0'
     steps:
     - uses: actions/checkout@v4
       with:
@@ -89,9 +88,9 @@ jobs:
         set -euo pipefail
         P="$PWD/target/release/perry" O="$RUNNER_TEMP/out"; export PERRY_RUNTIME_DIR="$PWD/target/release"
         mkdir "$RUNNER_TEMP/apps"; cd "$RUNNER_TEMP/apps"; tar -I zstd -xf "$RUNNER_TEMP/app.tar.zst"
-        cd next; PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$P" compile --no-auto-optimize server.js -o server-perry \
+        cd next; PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$P" compile --facts off --no-auto-optimize server.js -o server-perry \
           --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > "$O/next.log" 2>&1 || { tail -40 "$O/next.log"; exit 1; }
-        cd ../small; for p in http.ts unit.ts plain.ts; do "$P" compile $p -o ${p%.*} --define 'process.env.NODE_ENV="production"' > c.log 2>&1 || { tail -30 c.log; exit 1; }; done; cd ..
+        cd ../small; for p in http.ts unit.ts plain.ts; do "$P" compile --facts off $p -o ${p%.*} --define 'process.env.NODE_ENV="production"' > c.log 2>&1 || { tail -30 c.log; exit 1; }; done; cd ..
         { grep -E 'Maximum resident|Elapsed|User time' "$O/next.log"; stat -c '%s %n' next/server-perry small/http small/unit; cp next/server-perry s; strip s; stat -c '%s %n stripped' s; rm s; } | tee "$O/compile-cost.txt"
         tar -I 'zstd -T0 -10' -cf "$RUNNER_TEMP/apps.tar.zst" next small
     - uses: actions/upload-artifact@v4
