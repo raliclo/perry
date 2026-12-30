@@ -353,8 +353,8 @@ pub(super) fn emit_string_pool(
         if let Some(literal) = &image {
             if runtime_boxed_images {
                 // One word for every agent, so no thread-local slot: the
-                // literal lies in the image. Each agent stores that same word
-                // before it reads it (its own ready guard).
+                // literal lies in the image. The first agent that prepares
+                // the pool stores it (`emit_prepare_agent_strings`).
                 llmod.add_internal_global(&entry.handle_global, DOUBLE, "0.0");
                 continue;
             }
@@ -620,6 +620,7 @@ pub(super) fn emit_string_pool(
         module_prefix,
         true,
         agent_strings_tls,
+        runtime_boxed_images,
         &string_chunks,
     );
 
