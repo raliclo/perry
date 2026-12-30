@@ -42,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: mac, os: macos-15 }]
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
         of: [{ arm: base, sha: 12d60d9614ac4389437f24266fef2a813e4e0bfb }, { arm: store, sha: d78668954911ce95166a43db56fb406c9e35224e }, { arm: guard, sha: e34b1a8aef1d8b90bd59270344f8896b1511a1fe }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
@@ -86,7 +86,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: mac, os: macos-15 }]
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
         block: [1, 2, 3]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
