@@ -22,6 +22,12 @@ const strings: [string, any][] = [
   ["pair", "a\u{1f600}b".repeat(9)], ["lone high", "ascii text " + "\ud83d"], ["lone low", "\ude00" + " ascii text"], ["nul", "\0".repeat(9)],
 ];
 for (const [name, s] of strings) show("fnv " + name, fnv(s));
+// Long strings that are not ASCII: runs of ASCII between other characters, a
+// built string, and two strings of one byte length after each other.
+const page = "<p class=\"r\">\u8fb2\u5834 caf\u00e9 \u{1f600} text</p>\n".repeat(50);
+show("fnv page", fnv(page), fnv(page.slice(5, 400)), fnv(rope(40) + "\u6f22"), fnv("\ud83d" + page), fnv(page + "\ud83d"), fnv("\u007f\u0080\u07ff\u0800\uffff".repeat(9)));
+for (const s of ["\u00e9bcdefgh", "abcdefg\u00e9", "abc\u00e9defg", "\u6f22abcdef"]) show("fnv same bytes", fnv(s));
+for (const start of [0, 1, 3, 9, 60]) show("page start " + start, from(page, start, 200), from(page, start, page.length + 3));
 
 // The bound is past the end, not a whole number, not a number, or negative.
 for (const b of [0, 1, 7, 8, 9, 40, 2.5, -1, -0, NaN, "8", "x", null, undefined, true]) show("bound " + String(b), fnv("eight ch", b));
@@ -66,6 +72,18 @@ function zero(s: string) {
   for (let i = 0; i < s.length; i++) { z = -1 * (s.charCodeAt(i) & 0); o = (o + i) & 7; }
   return [z, o];
 }
+// Parts beyond 2^31 at the entry and in the loop, and a product at 2^53.
+function parts(s: any, a: any, b: any) {
+  let c = a, d = b, x = 0, y = 0;
+  for (let i = 0; i < s.length; i++) {
+    x = c * 4194304 + s.charCodeAt(i);
+    y = d * 137438953472 + (x >>> 7);
+    c = (x ^ y) & 65535;
+    d = (x >>> 16) & 65535;
+  }
+  return [c, d, x, y];
+}
+for (const s of [long, page, "abcdef", "abcde\u00e9"]) for (const [a, b] of dyn([0, 0], [65535, 65535], [2 ** 31, 1], [1, 2 ** 53], [-1, 0.5])) show("parts " + a + " " + b, ...parts(s, a, b));
 show("negative zero", ...zero("abc"), ...zero(dyn("abc")[0]), ...zero(dyn("abcdefghi")[0]));
 
 // The string changes in the loop, and the counter is not the tested one.
@@ -92,7 +110,7 @@ function two(s: string, t: string) {
   for (let i = 0; i < s.length; i++) { if (s.charCodeAt(i) === t.charCodeAt(i)) same = (same + 1) & 255; else x = (x + i) & 255; }
   return [same, x];
 }
-show("two strings", ...two("abcdefgh", "abcxefgh"), ...two("abcdefgh", "abc"), ...two("abcdefgh", "\u00e9bcdefgh"));
+show("two strings", ...two("abcdefgh", "abcxefgh"), ...two("abcdefgh", "abc"), ...two("abcdefgh", "\u00e9bcdefgh"), ...two(page, page.replaceAll("text", "next")), ...two(page, long));
 { const [s, t, u] = dyn("abcdefgh", "abcxefgh", "abc"); show("two read strings", ...two(s, t), ...two(s, u), ...two(t, s)); }
 
 // Integers without a string.

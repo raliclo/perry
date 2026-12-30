@@ -344,8 +344,8 @@ impl Walk<'_> {
                     return None;
                 }
                 self.value(index)?;
-                // An ASCII payload.
-                Span::new(0, 127)
+                // A UTF-16 code unit.
+                Span::new(0, 0xffff)
             }
             Node::Length(_) => Some(Span::LENGTH),
             Node::Literal(n) => Span::new(n, n),

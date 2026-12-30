@@ -172,13 +172,20 @@ fn nested_ir(
     String::from_utf8(ir).expect("LLVM IR is UTF-8")
 }
 
-/// The blocks whose label starts with `for.int_lane.cond` or `.body`.
+/// The clone's blocks for an ASCII string.
 fn clone_blocks(ir: &str) -> String {
+    blocks(ir, &["cond", "body", "byte", "read"])
+}
+
+/// The blocks whose label starts with `for.int_lane.` and one of `names`.
+fn blocks(ir: &str, names: &[&str]) -> String {
     let mut inside = false;
     let mut out = String::new();
     for line in ir.lines() {
         if !line.starts_with(' ') && line.contains(':') {
-            inside = line.starts_with("for.int_lane.cond") || line.starts_with("for.int_lane.body");
+            inside = names
+                .iter()
+                .any(|name| line.starts_with(&format!("for.int_lane.{name}")));
         }
         if inside {
             out.push_str(line);
@@ -199,6 +206,16 @@ fn the_clone_is_integer_code_without_a_call() {
             "the clone holds {unwanted:?}\n{clone}"
         );
     }
+    // A string that is not ASCII is read by the decoder, which allocates
+    // nothing, and by no other call.
+    let unit = blocks(&ir, &["unit"]);
+    let decoder = "call i32 @js_string_utf16_unit_at_cursor(";
+    assert!(unit.contains(decoder), "{unit}");
+    assert_eq!(
+        unit.matches(" call ").count(),
+        unit.matches(decoder).count(),
+        "{unit}"
+    );
     // The ordinary loop is still there for every other value.
     assert!(ir.contains("for.int_lane.slow"), "{ir}");
     // Its read of an unproven receiver ends in the checked entry, or in the

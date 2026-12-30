@@ -13,14 +13,15 @@
 //!
 //! * each written local holds an integer of its interval (not `-0`), each
 //!   local the loop only reads holds an int32;
-//! * each receiver of `charCodeAt` or `length` is a heap string with an ASCII
-//!   payload, `String.prototype` is unmodified, and the bound of the loop
-//!   (`c < b`) is at most the length of every receiver.
+//! * each receiver of `charCodeAt` or `length` is a heap string with a
+//!   validated payload, `String.prototype` is unmodified, and the bound of the
+//!   loop (`c < b`) is at most the length of every receiver.
 //!
 //! When a test fails, the loop runs in its ordinary lowering. Inside the clone
 //! every value is an integer below 2^53, so 64-bit integer arithmetic gives
 //! the exact Number, and the low 32 bits are its `ToInt32`. The clone makes no
-//! call and no allocation: nothing can move a receiver or replace a method.
+//! allocation, and its one call, the decoder of a payload that is not ASCII,
+//! makes none either: nothing can move a receiver or replace a method.
 
 mod ranges;
 
@@ -33,7 +34,7 @@ use perry_hir::{BinaryOp, CompareOp, Expr, LogicalOp, Stmt, UpdateOp};
 
 use crate::expr::{FnCtx, SlotRep, int64_local, lower_expr, with_non_escaping_read};
 use crate::nanbox::{POINTER_MASK_I64, double_literal};
-use crate::types::{DOUBLE, I1, I8, I32, I64};
+use crate::types::{DOUBLE, I1, I8, I32, I64, PTR};
 use ranges::{Bound, Node, Plan, Span};
 
 /// Bytes of a string header in front of its payload
@@ -178,11 +179,11 @@ pub(super) fn lower(
     for id in &plan.indexed {
         let bound = match plan.bound {
             Bound::Length(owner) if owner == *id => continue,
-            Bound::Length(owner) => lane.strings[&owner].1.clone(),
+            Bound::Length(owner) => lane.strings[&owner].length.clone(),
             Bound::Local(local) => lane.inputs[&local].clone(),
             Bound::Literal(n) => n.to_string(),
         };
-        let length = lane.strings[id].1.clone();
+        let length = lane.strings[id].length.clone();
         let inside = ctx.block().icmp_sle(I64, &bound, &length);
         ok = ctx.block().and(I1, &ok, &inside);
     }
@@ -193,6 +194,13 @@ pub(super) fn lower(
         let slot = ctx.func.alloca_entry(I64);
         ctx.block().store(I64, value, &slot);
         lane.slots.insert(*id, slot);
+    }
+    // The offsets of a cursor belong to one string, and this run of the loop
+    // may have another one than the last.
+    for id in &plan.indexed {
+        let cursor = ctx.func.alloca_entry("[3 x i32]");
+        ctx.block().store("[3 x i32]", "zeroinitializer", &cursor);
+        lane.cursors.insert(*id, cursor);
     }
     ctx.block().br(&cond_label);
 
@@ -223,8 +231,8 @@ pub(super) fn lower(
     Ok(true)
 }
 
-/// Test that the local `id` is a heap string with an ASCII payload, and keep
-/// its payload and length for the clone. Continues in a new block that a heap
+/// Test that the local `id` is a heap string with a validated payload, and
+/// keep what the clone reads of it. Continues in a new block that a heap
 /// string alone reaches, and only if `ok` held.
 fn emit_receiver(
     ctx: &mut FnCtx<'_>,
@@ -234,15 +242,23 @@ fn emit_receiver(
     slow_label: &str,
 ) -> Result<()> {
     let value = read(ctx, id)?;
-    *ok = crate::lower_string_method::emit_string_receiver_entry_test(ctx, ok, &value, slow_label);
+    let (ascii, validated) =
+        crate::lower_string_method::emit_heap_string_entry_test(ctx, ok, &value, slow_label);
     let blk = ctx.block();
+    *ok = validated;
     let bits = blk.bitcast_double_to_i64(&value);
     let handle = blk.and(I64, &bits, POINTER_MASK_I64);
     let header = blk.inttoptr(I64, &handle);
     let units = blk.load(I32, &header);
     let length = blk.zext(I32, &units, I64);
     let bytes = blk.gep_inbounds(I8, &header, &[(I64, STRING_HEADER_SIZE)]);
-    lane.strings.insert(id, (bytes, length));
+    let text = Text {
+        handle,
+        bytes,
+        length,
+        ascii,
+    };
+    lane.strings.insert(id, text);
     Ok(())
 }
 
@@ -284,6 +300,17 @@ fn store_back(ctx: &mut FnCtx<'_>, id: u32, value: &str) {
     }
 }
 
+/// A receiver of the clone.
+struct Text {
+    handle: String,
+    /// The address of the payload.
+    bytes: String,
+    /// The length in UTF-16 code units.
+    length: String,
+    /// Whether the payload is ASCII, an `i1`: byte `i` is then unit `i`.
+    ascii: String,
+}
+
 /// Where the clone keeps its values.
 #[derive(Default)]
 struct Lane {
@@ -291,8 +318,9 @@ struct Lane {
     slots: BTreeMap<u32, String>,
     /// Locals the loop only reads: their value.
     inputs: BTreeMap<u32, String>,
-    /// Receivers: payload address and length.
-    strings: BTreeMap<u32, (String, String)>,
+    strings: BTreeMap<u32, Text>,
+    /// Receivers with a `charCodeAt`: the decoder's cursor.
+    cursors: BTreeMap<u32, String>,
 }
 
 impl Lane {
@@ -371,17 +399,51 @@ impl Lane {
         }
     }
 
+    /// The code unit at `index`, which is inside the string.
+    fn char_code(&self, ctx: &mut FnCtx<'_>, receiver: u32, index: &str) -> String {
+        let text = &self.strings[&receiver];
+        let byte_idx = ctx.new_block("for.int_lane.byte");
+        let unit_idx = ctx.new_block("for.int_lane.unit");
+        let read_idx = ctx.new_block("for.int_lane.read");
+        let byte_label = ctx.block_label(byte_idx);
+        let unit_label = ctx.block_label(unit_idx);
+        let read_label = ctx.block_label(read_idx);
+        ctx.block().cond_br(&text.ascii, &byte_label, &unit_label);
+
+        ctx.current_block = byte_idx;
+        let blk = ctx.block();
+        let at = blk.gep_inbounds(I8, &text.bytes, &[(I64, index)]);
+        let byte = blk.load(I8, &at);
+        let byte = blk.zext(I8, &byte, I64);
+        blk.br(&read_label);
+
+        ctx.current_block = unit_idx;
+        let blk = ctx.block();
+        let at = blk.trunc(I64, index, I32);
+        let unit = blk.call(
+            I32,
+            "js_string_utf16_unit_at_cursor",
+            &[
+                (I64, &text.handle),
+                (I32, &at),
+                (PTR, &self.cursors[&receiver]),
+            ],
+        );
+        let unit = blk.zext(I32, &unit, I64);
+        blk.br(&read_label);
+
+        ctx.current_block = read_idx;
+        ctx.block()
+            .phi(I64, &[(&byte, &byte_label), (&unit, &unit_label)])
+    }
+
     fn value(&self, ctx: &mut FnCtx<'_>, e: &Expr) -> String {
         match ranges::node(e).expect("ranges::plan admits no other expression") {
             Node::CharCode { receiver, index } => {
                 let index = self.value(ctx, index);
-                let bytes = &self.strings[&receiver].0;
-                let blk = ctx.block();
-                let at = blk.gep_inbounds(I8, bytes, &[(I64, &index)]);
-                let byte = blk.load(I8, &at);
-                blk.zext(I8, &byte, I64)
+                self.char_code(ctx, receiver, &index)
             }
-            Node::Length(receiver) => self.strings[&receiver].1.clone(),
+            Node::Length(receiver) => self.strings[&receiver].length.clone(),
             Node::Literal(n) => n.to_string(),
             Node::Read(id) => self.local(ctx, id),
             Node::Write(id, value) => {
