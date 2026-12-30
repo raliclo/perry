@@ -1845,28 +1845,62 @@ pub(super) enum AdoptThen {
     With(f64, f64),
 }
 
-/// The reads of `then_action.call(thenable, ...)` when that is
-/// %Promise.prototype.then% on a subclass instance: `constructor` and its
-/// `@@species`, once each and in order (either can throw). `None`, having read
-/// nothing, for every other call.
-pub(super) fn adopt_subclass_instance(thenable: f64, then_action: f64) -> Option<AdoptThen> {
-    let backing = super::subclass::subclass_backing_promise(thenable)?;
+/// Is `then_action` this realm's %Promise.prototype.then%? A native realm has
+/// its own.
+pub(super) fn is_intrinsic_then(then_action: f64) -> bool {
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active() {
+        return false;
+    }
     let then = crate::value::JSValue::from_bits(then_action.to_bits());
-    if !then.is_pointer()
-        || crate::closure::closure_info(then.as_pointer())?.code
-            != promise_prototype_then_thunk as *const u8
-        || crate::async_hook_slots::promise_hooks_active()
-        || crate::v8::promise_hooks_active()
+    then.is_pointer()
+        && crate::closure::closure_info(then.as_pointer())
+            .is_some_and(|info| info.code == promise_prototype_then_thunk as *const u8)
+}
+
+/// Whether a promise the intrinsic `then` makes for nobody would be reported.
+fn derived_promise_is_observed() -> bool {
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active() {
+        return true;
+    }
+    crate::async_hook_slots::promise_hooks_active() || crate::v8::promise_hooks_active()
+}
+
+/// [`AdoptThen::Direct`] of a subclass instance, when its layouts answer
+/// `constructor` and the classes `@@species`: no getter runs, nothing throws.
+pub(super) fn adopt_plain_instance(thenable: f64) -> Option<f64> {
+    if derived_promise_is_observed() {
+        return None;
+    }
+    let obj = crate::object::field_get_set::runtime_read_site::object_receiver(thenable)?;
+    // SAFETY: a live ordinary object.
+    let c = unsafe { crate::runtime_state_key!(b"constructor").probe_object(obj) }?;
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let thenable = scope.root_nanbox_f64(thenable);
+    if !crate::object::default_derived_constructor::constructs_only_promise(c)
+        || !crate::object::default_derived_constructor::has_promise_species(c)
     {
         return None;
     }
-    #[cfg(feature = "native-host-objects")]
-    if crate::gc::host_active() {
+    let backing = super::subclass::subclass_backing_promise(thenable.get_nanbox_f64())?;
+    Some(crate::value::js_nanbox_pointer(backing as i64))
+}
+
+/// The reads of %Promise.prototype.then% on a subclass instance:
+/// `constructor` and its `@@species`, once each and in order (either can
+/// throw). `None`, having read nothing, for every other call.
+pub(super) fn adopt_subclass_instance(thenable: f64) -> Option<AdoptThen> {
+    let backing = super::subclass::subclass_backing_promise(thenable)?;
+    if derived_promise_is_observed() {
         return None;
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let backing = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(backing as i64));
-    let c = scope.root_nanbox_f64(promise_species_constructor(thenable, then_action));
+    let c = scope.root_nanbox_f64(promise_species_constructor(
+        thenable,
+        f64::from_bits(crate::value::TAG_UNDEFINED),
+    ));
     let direct = standalone_default_capability(c.get_nanbox_f64())
         || crate::object::default_derived_constructor::constructs_only_promise(c.get_nanbox_f64());
     Some(if direct {
