@@ -9,14 +9,14 @@ permissions:
   actions: read
 env:
   CARGO_TERM_COLOR: never
+# A mac runner may never come, so the mac jobs are a chain of their own. The Linux
+# kits and the parity cases are those of run 52638998482: same code, only this file differs.
 jobs:
-  build:
+  build-mac:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arch: x64, os: ubuntu-24.04 }
-          - { arch: arm64, os: ubuntu-24.04-arm }
           - { arch: mac, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
@@ -55,20 +55,18 @@ jobs:
           retention-days: '14'
 
   programs:
-    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
           - { arch: x64, os: ubuntu-24.04 }
           - { arch: arm64, os: ubuntu-24.04-arm }
-          - { arch: mac, os: macos-15 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
       PERRY_NO_AUTO_OPTIMIZE: '1'
       PERRY_NO_CACHE: '1'
-    steps:
+    steps: &programs
       - name: Checkout this commit
         shell: bash
         env:
@@ -83,10 +81,11 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with:
           node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-${{ matrix.arch }}
-          path: kit
+      - name: The built compiler
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download ${{ matrix.arch == 'mac' && github.run_id || '52638998482' }} -R "$GITHUB_REPOSITORY" -n kit-${{ matrix.arch }} -D kit
       - name: The small programs
         shell: bash
         run: |
@@ -124,6 +123,19 @@ jobs:
           path: apps.tar.zst
           retention-days: '14'
 
+  programs-mac:
+    needs: build-mac
+    strategy:
+      matrix:
+        include:
+          - { arch: mac, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      PERRY_NO_AUTO_OPTIMIZE: '1'
+      PERRY_NO_CACHE: '1'
+    steps: *programs
+
   measure:
     needs: programs
     if: always() && needs.programs.result != 'skipped' && needs.programs.result != 'cancelled'
@@ -137,12 +149,9 @@ jobs:
           - { arch: arm64, os: ubuntu-24.04-arm, block: 5 }
           - { arch: arm64, os: ubuntu-24.04-arm, block: 6 }
           - { arch: arm64, os: ubuntu-24.04-arm, block: 7 }
-          - { arch: mac, os: macos-15, block: 8 }
-          - { arch: mac, os: macos-15, block: 9 }
-          - { arch: mac, os: macos-15, block: 10 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 330
-    steps:
+    steps: &measure
       - name: Checkout this commit
         shell: bash
         env:
@@ -181,8 +190,22 @@ jobs:
           path: results/
           retention-days: '14'
 
+  measure-mac:
+    needs: programs-mac
+    if: always() && needs.programs-mac.result != 'skipped' && needs.programs-mac.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: mac, os: macos-15, block: 8 }
+          - { arch: mac, os: macos-15, block: 9 }
+          - { arch: mac, os: macos-15, block: 10 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    steps: *measure
+
   analyze:
-    needs: measure
+    needs: [measure, measure-mac]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -203,83 +226,3 @@ jobs:
       - name: Effects
         shell: bash
         run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
-
-  # Do the cases that pass with every switch off still pass with a switch on?
-  parity:
-    needs: build
-    if: always() && needs.build.result != 'cancelled'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arm: 'off', shard: 1, doe: '' }
-          - { arm: 'off', shard: 2, doe: '' }
-          - { arm: 'off', shard: 3, doe: '' }
-          - { arm: 'on', shard: 1, doe: 'coarsetime,tailjoin' }
-          - { arm: 'on', shard: 2, doe: 'coarsetime,tailjoin' }
-          - { arm: 'on', shard: 3, doe: 'coarsetime,tailjoin' }
-    runs-on: ubuntu-24.04
-    timeout-minutes: 330
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-x64
-          path: kit
-      - name: Cases
-        shell: bash
-        env:
-          PERRY_DOE: ${{ matrix.doe }}
-        run: |
-          set +e
-          mkdir -p "$RUNNER_TEMP/perry" results; zstd -dc kit/perry.tar.zst | tar -C "$RUNNER_TEMP/perry" -xf -; rm -r kit
-          npm ci --ignore-scripts --no-audit --no-fund || exit 1
-          export PERRY_BIN="$RUNNER_TEMP/perry/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
-          python3 scripts/parity.py run node-suite/{http,https,http2,net,tls,fetch,stream,events,timers,worker_threads} perry/native --mode fast --jobs 2 --shard ${{ matrix.shard }}/3 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
-          [ -s results/parity.json ]
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: parity-${{ matrix.arm }}-${{ matrix.shard }}
-          path: results/
-          retention-days: '14'
-
-  parity-gate:
-    needs: parity
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Artifacts by name
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: for a in off-1 off-2 off-3 on-1 on-2 on-3; do gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n parity-$a -D all/$a || exit 1; done
-      - name: Compare by name
-        shell: bash
-        run: |
-          python3 -I - <<'PY'
-          import json, sys
-          load = lambda a: {x['id']: x['status'] for n in '123' for x in json.load(open(f'all/{a}-{n}/parity.json'))['results']}
-          off, bad = load('off'), 0
-          if len(off) < 500: print('::error::too few cases ran'); bad = 1
-          for arm in ('on',):
-              on = load(arm); print(arm, len(on), 'cases, off', len(off))
-              for i in sorted(off.keys() | on.keys()):
-                  if off.get(i) != on.get(i):
-                      worse = off.get(i) == 'pass'; bad |= worse
-                      print(('::error::' if worse else '') + f'{i}: off {off.get(i)}, {arm} {on.get(i)}')
-          sys.exit(bad)
-          PY
