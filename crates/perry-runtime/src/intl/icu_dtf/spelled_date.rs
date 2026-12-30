@@ -8,6 +8,7 @@ use super::kept::{self, Again, Kept, Key};
 use super::numeric_date::{date_chain, walk};
 use super::*;
 use crate::intl::cldr::INTERVALS;
+use std::rc::Rc;
 
 /// The fields in ICU's order.
 const ERA: usize = 0;
