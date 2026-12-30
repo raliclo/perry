@@ -1510,6 +1510,22 @@ unsafe fn replay_class_object_constructor_impl(
             );
         }
     });
+    // A default derived constructor passes on the list it got: the padded slots
+    // of its compiled entry cannot tell a missing argument from `undefined`.
+    // `construct_class_object_resolved` has asked this for its entry.
+    if entry.is_none()
+        && let Some(value) = inst_handle.with_mut_ptr::<ObjectHeader, _>(|inst| {
+            super::default_derived_constructor::try_construct(
+                class_cid,
+                Some(classobj_handle.get_nanbox_f64()),
+                crate::value::js_nanbox_pointer(inst as i64),
+                args_ptr,
+                args_len,
+            )
+        })
+    {
+        return value;
+    }
     // Spec: a derived class with no own `constructor` gets the implicit
     // `constructor(...args) { super(...args) }` — the nearest ancestor's ctor
     // must run with the same argument list. `lookup_class_constructor` holds
