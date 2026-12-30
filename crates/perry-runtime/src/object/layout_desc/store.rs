@@ -35,6 +35,30 @@ pub(crate) unsafe fn fill_out_of_order(
     later_late_key_present(obj, keys, count, pos, cap)
 }
 
+/// [`fill_out_of_order`] for the key stored at slot `slot` of the first
+/// `count` keys of `keys`, whose position the caller does not know. `true`
+/// when no key is stored there.
+///
+/// # Safety
+/// As [`fill_out_of_order`].
+pub(crate) unsafe fn slot_fill_out_of_order(
+    obj: *const ObjectHeader,
+    keys: *const crate::array::ArrayHeader,
+    count: u32,
+    slot: u32,
+    cap: u32,
+) -> bool {
+    let (words, len) = super::super::key_attrs::storage_slot_words(keys);
+    let pos = (0..count).find(|&p| {
+        slot == if (p as usize) < len {
+            super::super::key_attrs::slot_of_word(*words.add(p as usize), p)
+        } else {
+            p
+        }
+    });
+    pos.is_none_or(|pos| later_late_key_present(obj, keys, count, pos, cap))
+}
+
 /// Is a key after position `pos` of `obj`'s list present (its slot
 /// written) that a fill of `pos` in place would put out of order?
 /// OrdinaryOwnPropertyKeys (10.1.11.1) orders each category on its own:
