@@ -196,7 +196,7 @@ impl<'a> Parents<'a> {
         self.class(module, name)
     }
 
-    pub fn native(&self, c: &Class) -> Option<(u32, &'static [&'static str])> {
+    pub fn native(&self, c: &Class) -> Option<(u32, [FamilyKey; 5])> {
         let module = *self.owners.get(&c.id)?;
         let n = c.extends_name.as_deref()?;
         if !node_event_emitter_heritage(c)
@@ -206,7 +206,7 @@ impl<'a> Parents<'a> {
         }
         Some((
             crate::expr::builtin_parent_reserved_class_id(n)?,
-            &crate::expr::EVENT_EMITTER_INIT_KEYS[..],
+            crate::expr::event_emitter_init_keys(),
         ))
     }
 

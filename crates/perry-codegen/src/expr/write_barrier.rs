@@ -1295,10 +1295,21 @@ pub(crate) fn lower_array_super_init(ctx: &mut FnCtx<'_>, super_args: &[Expr]) -
 /// native-shim path is intentionally off.
 /// The own keys node's `EventEmitter.init` adds to a fresh `this`, in order
 /// (`perry-runtime` `js_event_emitter_subclass_init`; `_maxListeners` only
-/// when the prototype's is falsy). A subclass's family layout leads with
+/// when the prototype's is falsy), its two symbols included: a key the layout
+/// did not list would move every instance to an overflow in `super()`. A subclass's family layout leads with
 /// them (`layout_families`); a birth that adds anything else gets the
 /// object's overflow, so this list decides speed only.
-pub(crate) const EVENT_EMITTER_INIT_KEYS: [&str; 3] = ["_events", "_eventsCount", "_maxListeners"];
+pub(crate) fn event_emitter_init_keys() -> [crate::layout_families::FamilyKey; 5] {
+    use crate::layout_families::FamilyKey;
+    let symbol = |number: u32| FamilyKey::Symbol(format!("@@rt:{number}"));
+    [
+        "_events".into(),
+        "_eventsCount".into(),
+        symbol(perry_abi::RUNTIME_SYMBOL_SHAPE_MODE),
+        "_maxListeners".into(),
+        symbol(perry_abi::RUNTIME_SYMBOL_K_CAPTURE),
+    ]
+}
 
 pub(crate) fn lower_event_emitter_subclass_init(
     ctx: &mut FnCtx<'_>,
