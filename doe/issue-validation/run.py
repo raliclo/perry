@@ -98,7 +98,7 @@ def count(a):
     out = {}; bad = 0
     for j in jobs(a.only):
         if not j['n'] or j['read'] == 'bench': continue
-        n = max(j['n'] // a.shrink, 200); warm = 1.0 if j['read'] == 'proc' else 1.2; out[j['id']] = {}
+        n = max(j["n"] // a.shrink, 25); warm = 1.0 if j['read'] == 'proc' else 1.2; out[j['id']] = {}
         for arm in ([] if a.tool == 'callgrind' else ['node']) + j['arms']:
             if arm != 'node' and not os.path.exists(binary(a.bin, arm, j)): continue
             try: lo, hi = (min(instructions(a.tool, *command(a.bin, arm, j, m)) for _ in range(1 if a.tool == 'callgrind' else 3)) for m in (n, 2 * n))
