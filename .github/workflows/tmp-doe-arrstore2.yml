@@ -54,7 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        of: [{ arm: base, sha: eb89a6db71a847d9361bc78b48f674167ff029f7 }, { arm: store, sha: 1b64bce69e1d40a05c4171b818e0683473840679 }]
+        of: [{ arm: base, sha: eb89a6db71a847d9361bc78b48f674167ff029f7 }, { arm: store, sha: 22b32f629007c0e2d3952121828149f8847947cf }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     steps:
@@ -171,6 +171,8 @@ jobs:
           ls -la target/perry-dev/*_instr.a*
       - name: Forced collections
         shell: bash
+        env:
+          ARM: ${{ matrix.of.arm }}
         run: |
           set -o pipefail; mkdir -p results
           python3 doe/gc.py target/perry-dev results/gc.json 2>&1 | tee results/gc.txt
@@ -231,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: eb89a6db71a847d9361bc78b48f674167ff029f7 }, { arm: store, sha: 1b64bce69e1d40a05c4171b818e0683473840679 }, { arm: guard, sha: 6c6d6871f5b206ef018205bfe58f10a9ba156203 }]
+        of: [{ arm: base, sha: eb89a6db71a847d9361bc78b48f674167ff029f7 }, { arm: store, sha: 22b32f629007c0e2d3952121828149f8847947cf }, { arm: guard, sha: 3a0d55f22ba93df75c747ba92e4299edcb59b9fc }]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
