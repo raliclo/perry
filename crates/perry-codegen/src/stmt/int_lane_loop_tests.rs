@@ -211,11 +211,14 @@ fn the_clone_is_integer_code_without_a_call() {
     let unit = blocks(&ir, &["unit."]);
     let decoder = "call i32 @js_string_utf16_unit_at_cursor(";
     assert!(unit.contains(decoder), "{unit}");
-    assert_eq!(
-        unit.matches(" call ").count(),
-        unit.matches(decoder).count(),
-        "{unit}"
-    );
+    // The empty `asm` is the reload of the string's address from its slot.
+    let calls = unit.lines().filter(|line| line.contains(" call "));
+    for call in calls {
+        assert!(
+            call.contains(decoder) || call.contains("asm \"\""),
+            "{call}\n{unit}"
+        );
+    }
     // The ordinary loop is still there for every other value.
     assert!(ir.contains("for.int_lane.slow"), "{ir}");
     // Its read of an unproven receiver ends in the checked entry, or in the

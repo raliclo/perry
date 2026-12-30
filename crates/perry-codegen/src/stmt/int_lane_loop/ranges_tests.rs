@@ -274,3 +274,20 @@ fn an_operator_stays_in_its_interval() {
         }
     }
 }
+
+/// Between two writes a local can hold more than at the head of an iteration.
+#[test]
+fn a_local_that_leaves_int32_inside_an_iteration_is_not_narrow() {
+    // y = 1048576 * (65535 & y), x = y ^ a.charCodeAt(c), y = 65535 & y, x = 65535 & x
+    let masked = |id| bin(BinaryOp::BitAnd, int(65535), get(id));
+    let body = [
+        set(Y, bin(BinaryOp::Mul, int(1_048_576), masked(Y))),
+        set(X, bin(BinaryOp::BitXor, get(Y), code(get(C)))),
+        set(Y, masked(Y)),
+        set(X, masked(X)),
+    ];
+    let plan = counted(&body).expect("provable inside the loop");
+    assert_eq!(span_of(&plan, Y), Span { lo: 0, hi: 65535 });
+    assert!(!plan.narrow.contains(&Y), "{plan:?}");
+    assert!(plan.narrow.contains(&X) && plan.narrow.contains(&C));
+}

@@ -93,6 +93,36 @@ function replaced(s: string, other: string) {
   return x;
 }
 show("replaced", replaced("abcdefghijkl", "\u6f22"), replaced("abcdefghijkl", "zyxwvutsrqpo"));
+// One function reads two strings of one byte length, one after the other.
+function rebound(s: string, other: string) {
+  let x = 0;
+  for (let i = 0; i < 9; i++) x = (x * 3 + s.charCodeAt(i)) & 0xffff;
+  s = other;
+  for (let round = 0; round < 2; round++) for (let i = 5; i < 9; i++) x = (x * 3 + s.charCodeAt(i)) & 0xffff;
+  return x;
+}
+show("rebound", rebound("\u6f22abcdefghij", "abcdefghij\u6f22"), rebound("abcdefghij\u6f22", "a\u00e9\u00e9bcdefgh"), rebound("a\u{1f600}\u{1f601}bcdefgh", "\u6f22\u5b57\u6f22\u5b57abcdef"));
+// A number that passes 2^31 between two writes and is small again after them.
+function between(s: string) {
+  let x = 1, y = 0;
+  for (let i = 0; i < s.length; i++) {
+    x = 1048576 * (x & 65535) + s.charCodeAt(i);
+    y = (y ^ (x / 1 - 1048575 * (y & 255))) & 65535;
+    x = (x >>> 3) & 65535;
+  }
+  return [x, y];
+}
+function high(s: string) {
+  let x = 1, y = 0;
+  for (let i = 0; i < s.length; i++) { x = 1048576 * (x & 65535) + s.charCodeAt(i); y = (y * 3 + (x > 4294967296 ? 1 : 2)) & 65535; x = (x >>> 3) & 65535; }
+  return [x, y];
+}
+function higher(s: string) {
+  let x = 1, y = 0;
+  for (let i = 0; i < s.length; i++) { x = 1048576 * (x & 65535) + s.charCodeAt(i); if (x > 4294967296) y = (y * 3 + 1) & 65535; x = (x >>> 3) & 65535; }
+  return [x, y];
+}
+for (const s of [long, page, "abcdefgh"]) show("between", ...between(s), ...high(s), ...higher(s));
 function pairs(s: string) {
   let x = 0;
   for (let i = 0; i < s.length; ) x = (x * 5 + s.charCodeAt(i++) + (s.charCodeAt(i++) | 0)) & 0xffff;
