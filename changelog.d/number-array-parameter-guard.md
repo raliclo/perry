@@ -1,0 +1,1 @@
+- A function with a `number[]` parameter no longer tests every element on each call when the array holds plain numbers only: the array's header already says so. Calls with long arrays cost the same as calls with short ones.
