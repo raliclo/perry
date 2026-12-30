@@ -1,0 +1,236 @@
+name: arguments by value and private members, a designed experiment (temporary)
+# Temporary, fork-only: every arm is a commit. No result of it is a release.
+on:
+  push:
+    branches: ['doe/argspriv-1230']
+permissions: { contents: read, actions: read }
+env: { CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: '0' }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: Every arm compiles
+        run: bad=0; for s in 0001907460d60afb78ecc47b44b4f07b97afdcd9 85517ee12125b742ddccc0fe12925948b2b50dad; do git checkout -q --force --detach $s && RUSTFLAGS= cargo check --locked --tests -p perry-codegen -p perry-runtime -p perry-wpfacts || bad=1; done; exit $bad
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04, arm: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b }
+          - { arch: x64, os: ubuntu-24.04, arm: 1-arguments, sha: 0001907460d60afb78ecc47b44b4f07b97afdcd9 }
+          - { arch: x64, os: ubuntu-24.04, arm: 2-private, sha: 85517ee12125b742ddccc0fe12925948b2b50dad }
+          - { arch: arm64, os: ubuntu-24.04-arm, arm: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b }
+          - { arch: arm64, os: ubuntu-24.04-arm, arm: 1-arguments, sha: 0001907460d60afb78ecc47b44b4f07b97afdcd9 }
+          - { arch: arm64, os: ubuntu-24.04-arm, arm: 2-private, sha: 85517ee12125b742ddccc0fe12925948b2b50dad }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 200
+    env: { CARGO_BUILD_JOBS: '4' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - name: HW_INFO
+        run: mkdir -p "$RUNNER_TEMP/doe" results && cp -R doe/. "$RUNNER_TEMP/doe" && bash doe/hw-info.sh results/hw-info.json
+      - name: The commit of this arm, with the cases of the change
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in ${{ matrix.sha }} 85517ee12125b742ddccc0fe12925948b2b50dad; do for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done; git cat-file -e "$s^{commit}"; done
+          git checkout -q --force --detach ${{ matrix.sha }}; git log --oneline -1
+          git checkout -q 85517ee12125b742ddccc0fe12925948b2b50dad -- tests/parity
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release), the archives and the measured program
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          mkdir -p "arms/${{ matrix.arm }}" kit; export PERRY_NO_AUTO_OPTIMIZE=1 PERRY_NO_CACHE=1
+          target/release/perry compile "$RUNNER_TEMP/doe/unit.cjs" -o "arms/${{ matrix.arm }}/unit-on"
+          target/release/perry compile --facts off "$RUNNER_TEMP/doe/unit.cjs" -o "arms/${{ matrix.arm }}/unit-off"
+          tar -cf arms.tar arms
+          (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "arm-${{ matrix.arch }}-${{ matrix.arm }}", path: "arms.tar", retention-days: 14 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "kit-${{ matrix.arch }}-${{ matrix.arm }}", path: "kit/", retention-days: 14 }
+  measure:
+    needs: build
+    if: always() && needs.build.result != 'cancelled' && needs.build.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-24.04, block: 1 }
+          - { arch: x64, os: ubuntu-24.04, block: 2 }
+          - { arch: x64, os: ubuntu-24.04, block: 3 }
+          - { arch: x64, os: ubuntu-24.04, block: 4 }
+          - { arch: arm64, os: ubuntu-24.04-arm, block: 5 }
+          - { arch: arm64, os: ubuntu-24.04-arm, block: 6 }
+          - { arch: arm64, os: ubuntu-24.04-arm, block: 7 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - name: HW_INFO
+        run: mkdir -p "$RUNNER_TEMP/doe" results && cp -R doe/. "$RUNNER_TEMP/doe" && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "arm-${{ matrix.arch }}-*", path: got }
+      - name: Measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          for t in got/*/arms.tar; do tar -xf "$t"; done; ls arms; [ "$(ls arms | wc -l)" -eq 3 ]
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; valgrind --version; fi
+          python3 doe/run.py results/result.json --arms arms --node doe/unit.cjs --seed ${{ matrix.block }} --rounds 10
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "block-${{ matrix.block }}-${{ matrix.arch }}", path: "results/", retention-days: 14 }
+  analyze:
+    needs: measure
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: "block-*", path: all }
+      - run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+
+  tests:
+    needs: build
+    if: always() && needs.build.result != 'cancelled' && needs.build.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: language1 }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: language2 }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: node }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: typescript }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: stress }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: gc }
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b, kit: base, part: t262 }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: language1 }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: language2 }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: node }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: typescript }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: stress }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: gc }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad, kit: 2-private, part: t262 }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - name: HW_INFO
+        run: mkdir -p "$RUNNER_TEMP/doe" results && cp -R doe/. "$RUNNER_TEMP/doe" && bash doe/hw-info.sh results/hw-info.json
+      - name: The commit of this arm, with the cases of the change
+        shell: bash
+        run: |
+          set -euo pipefail
+          for s in ${{ matrix.sha }} 85517ee12125b742ddccc0fe12925948b2b50dad; do for i in 1 2 3 4; do git fetch -q --no-tags --depth 1 origin "$s" && break; sleep 20; done; git cat-file -e "$s^{commit}"; done
+          git checkout -q --force --detach ${{ matrix.sha }}; git log --oneline -1
+          git checkout -q 85517ee12125b742ddccc0fe12925948b2b50dad -- tests/parity
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@v4
+        with: { name: "kit-x64-${{ matrix.kit }}", path: kit }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+        if: matrix.part == 'gc'
+      - name: Cases
+        shell: bash
+        run: |
+          set +e; mkdir -p target/release; zstd -dc kit/perry.tar.zst | tar -C target/release -xf -; rm -r kit; O=$PWD/results; export PERRY_BIN="$PWD/target/release/perry"
+          par() { timeout 19000 python3 scripts/parity.py run "$@" --mode fast --report "$O/report-$n.json" >> "$O/parity.log" 2>&1; echo "$n exit $?"; }
+          case ${{ matrix.part }} in
+            language1) n=1 par language/{class,object,symbol,proxy,reflect-construct,error};;
+            language2) n=1 par language/{function,generator,iteration,async,promise,module,array};;
+            node) n=1 par node-suite/{async_hooks,events,util,stream,globals,test};;
+            typescript) n=1 par typescript;;
+            stress) for v in PERRY_GC_FORCE_EVACUATE=1 PERRY_VERIFY_FACTS=1 PERRY_PROGRAM_FACTS=0; do export "$v"; n=${v%=*} par language/class language/function; unset "${v%=*}"; done;;
+            gc) bash "$RUNNER_TEMP/doe/gcstress.sh" "$PERRY_BIN" "$O" tests/parity/language/function/arg*.{ts,cts,mts} tests/parity/language/class/{private-family-layout,class-family-private-fields,repeated-private-evaluations,generic-private-brand}.ts; exit $?;;
+            t262)
+              git init -q vendor/test262; git -C vendor/test262 fetch -q --depth 1 https://github.com/tc39/test262 "$(cat tests/compat/test262/pinned-sha.txt)" && git -C vendor/test262 checkout -q FETCH_HEAD
+              # --full-corpus replaces --dir by every folder; keep its judging, not that.
+              python3 -c "
+          p='scripts/test/test262_subset.py'; s=open(p).read(); k='    if args.full_corpus:\n        args.dir = '; assert s.count(k)==1
+          open(p,'w').write(s.replace(k,'    if False:\n        args.dir = '))"
+              timeout 15000 python3 scripts/test/test262_subset.py --full-corpus --quiet --jobs 4 --perry-bin "$PERRY_BIN" --report "$O/t262.json" --dir language/arguments-object language/function-code language/statements/function language/expressions/function language/expressions/call language/expressions/in language/statements/class language/expressions/class built-ins/Function built-ins/Reflect > "$O/t262.log" 2>&1; echo "t262 exit $?"; tail -8 "$O/t262.log";;
+          esac
+          python3 - "$O" <<'PY'
+          import glob, json, sys
+          o = sys.argv[1]; bad, n = set(), 0
+          for f in glob.glob(o + '/report-*.json'):
+              for x in json.load(open(f))['results']:
+                  n += x['status'] == 'pass'
+                  if x['status'] not in ('pass', 'skipped'): bad.add(f"{f.split('report-')[1][:-5]} {x['id']}")
+          for f in glob.glob(o + '/t262.json'):
+              r = json.load(open(f)); print(r['totals']); n += r['totals']['pass']; bad |= {x['test'] for x in r['failures']}
+          open(o + '/fail.txt', 'w').write(''.join(b + '\n' for b in sorted(bad))); open(o + '/pass.txt', 'w').write(f'{n}\n'); print(n, 'pass', len(bad), 'do not')
+          sys.exit(not n)
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "tests-${{ matrix.leg }}-${{ matrix.part }}", path: "results/", retention-days: 14 }
+  unit:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { leg: base, sha: f9fdc30393ddbdf390ba76da171c08439d7ff27b }
+          - { leg: fix, sha: 85517ee12125b742ddccc0fe12925948b2b50dad }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - name: The commit of this arm
+        run: mkdir -p "$RUNNER_TEMP/r" && bash doe/hw-info.sh "$RUNNER_TEMP/r/hw-info.json" && git checkout -q --force --detach ${{ matrix.sha }} && git log --oneline -1
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Unit tests of the runtime, and the source gates
+        shell: bash
+        run: |
+          set +e; O="$RUNNER_TEMP/r"; python3 -m pip install -q PyYAML==6.0.2
+          RUST_TEST_THREADS=1 timeout 12000 cargo test --profile perry-dev --no-fail-fast -p perry-runtime --lib > "$O/unit.log" 2>&1; RUST_TEST_THREADS=4 timeout 5000 cargo test --profile perry-dev --no-fail-fast -p perry-codegen -p perry-wpfacts >> "$O/unit.log" 2>&1; echo "unit exit $?"; grep -E '^test result|^error' "$O/unit.log"
+          BASE_SHA=f9fdc30393ddbdf390ba76da171c08439d7ff27b SKIP_COMPILE_GATES=1 timeout 1800 scripts/run_lint_gates.sh > "$O/lint.log" 2>&1; echo "lint exit $?"; grep -a FAIL "$O/lint.log" | head -30
+          { grep -aE '^test .*FAILED$' "$O/unit.log" | sed -E 's/^test ([^ ]+) .*/unit \1/'; grep -a FAIL "$O/lint.log" | sed 's/^/lint /'; } | sort -u > "$O/fail.txt"; cat "$O/fail.txt"
+          grep -q '^test result' "$O/unit.log" && grep -c ' ok$' "$O/unit.log" > "$O/pass.txt"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "tests-${{ matrix.leg }}-unit", path: "${{ runner.temp }}/r", retention-days: 14 }
+  compare:
+    needs: [tests, unit]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "tests-*", path: all }
+      - shell: bash
+        run: |
+          : > bad.txt
+          for p in language1 language2 node typescript stress gc t262 unit; do
+            for l in base fix; do [ -s all/tests-$l-$p/pass.txt ] || { echo "::error::no result $l $p"; echo 1 >> bad.txt; mkdir -p all/tests-$l-$p; touch all/tests-$l-$p/fail.txt; }; done
+            echo "== $p: pass $(cat all/tests-base-$p/pass.txt) / $(cat all/tests-fix-$p/pass.txt); fails only with the change:"; LC_ALL=C comm -13 <(LC_ALL=C sort all/tests-base-$p/fail.txt) <(LC_ALL=C sort all/tests-fix-$p/fail.txt) | tee new.txt; [ -s new.txt ] && echo 1 >> bad.txt
+            echo "== $p: fails on main only:"; LC_ALL=C comm -23 <(LC_ALL=C sort all/tests-base-$p/fail.txt) <(LC_ALL=C sort all/tests-fix-$p/fail.txt)
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+          [ ! -s bad.txt ]
