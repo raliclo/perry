@@ -572,10 +572,8 @@ unsafe fn char_fast(recv: f64, idx: Option<f64>, op: CharOp) -> Option<f64> {
         }
         return Some(match op {
             CharOp::CharAt => growing::read_unit(recv, i, |h, i| boxed(js_string_char_at(h, i))),
-            CharOp::CharCodeAt => growing::read_unit(recv, i, |h, i| js_string_char_code_at(h, i)),
-            CharOp::CodePointAt => {
-                growing::read_unit(recv, i, |h, i| js_string_code_point_at(h, i))
-            }
+            CharOp::CharCodeAt => growing::read_unit(recv, i, js_string_char_code_at),
+            CharOp::CodePointAt => growing::read_unit(recv, i, js_string_code_point_at),
             CharOp::At => growing::at(recv, i),
         });
     };
