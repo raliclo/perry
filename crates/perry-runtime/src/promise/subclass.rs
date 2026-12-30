@@ -124,15 +124,56 @@ pub extern "C" fn js_promise_subclass_init(this: f64, executor: f64) -> f64 {
         crate::promise::host_calls::call1(reject, crate::closure::plain_call_receiver(), reason);
     }
 
+    stash_backing(&this, &promise);
+    this.get_nanbox_f64()
+}
+
+/// Put the native promise `backing` holds on the instance `this` holds.
+fn stash_backing(this: &crate::gc::RuntimeHandle<'_>, backing: &crate::gc::RuntimeHandle<'_>) {
     // #7795: arm the probe gate before the field exists, so no reader can
     // observe a stashed backing cell while the flag still says "never".
     PROMISE_SUBCLASS_EVER.store(true, std::sync::atomic::Ordering::Relaxed);
     let obj = unsafe { instance_object_ptr(this.get_nanbox_f64()) }
         .expect("rooted Promise subclass receiver must remain an object");
-    let backing_bits = promise.get_nanbox_f64().to_bits();
-    // SAFETY: the live receiver, read from its root after the executor ran.
+    // SAFETY: the live receiver, read from its root.
     unsafe {
-        crate::runtime_state_key!(BACKING_KEY).put_object(obj, f64::from_bits(backing_bits));
+        crate::runtime_state_key!(BACKING_KEY).put_object(obj, backing.get_nanbox_f64());
     }
+}
+
+/// Whether `new ctor(executor)` is [`construct`]. The first instance of a
+/// program takes the general road, so that a program without a subclass of
+/// Promise pays one load for the question.
+#[inline]
+pub(crate) fn constructs_directly(ctor: f64) -> bool {
+    PROMISE_SUBCLASS_EVER.load(std::sync::atomic::Ordering::Relaxed) && makes_plain_instances(ctor)
+}
+
+/// Whether an instance of `ctor` is its prototype and a promise, with no code
+/// of the program run to make it. A native realm constructs for real.
+pub(super) fn makes_plain_instances(ctor: f64) -> bool {
+    #[cfg(feature = "native-host-objects")]
+    if crate::gc::host_active() {
+        return false;
+    }
+    crate::object::default_derived_constructor::constructs_only_promise(ctor)
+}
+
+/// `new ctor(executor)` for a class [`constructs_directly`] accepts.
+pub(crate) fn construct(ctor: f64, executor: f64) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let executor = scope.root_nanbox_f64(executor);
+    let this = crate::object::allocate_plain_instance(ctor);
+    js_promise_subclass_init(this, executor.get_nanbox_f64())
+}
+
+/// The instance of `ctor` whose promise is the native `backing`, for a class
+/// [`makes_plain_instances`] accepts: what `NewPromiseCapability(ctor)` makes,
+/// without the executor and the functions nobody else can hold.
+pub(super) fn instance_over(ctor: f64, backing: *mut Promise) -> f64 {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let backing = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(backing as i64));
+    let this = scope.root_nanbox_f64(crate::object::allocate_plain_instance(ctor));
+    stash_backing(&this, &backing);
     this.get_nanbox_f64()
 }

@@ -1807,6 +1807,20 @@ fn then_with_constructor(promise: f64, on_fulfilled: f64, on_rejected: f64, c: f
         ));
     }
 
+    // The derived instance is the native derived promise with C's prototype.
+    // Without a fulfillment handler the value itself resolves it, and its
+    // `then` is read again: only the capability's `resolve` does that.
+    if super::spec_combinators::is_callable_value(on_fulfilled_h.get_nanbox_f64())
+        && super::subclass::makes_plain_instances(c_h.get_nanbox_f64())
+    {
+        let next = js_promise_then(
+            crate::value::js_nanbox_get_pointer(promise_h.get_nanbox_f64()) as *mut Promise,
+            arg_to_closure(on_fulfilled_h.get_nanbox_f64()),
+            arg_to_closure(on_rejected_h.get_nanbox_f64()),
+        );
+        return super::subclass::instance_over(c_h.get_nanbox_f64(), next);
+    }
+
     // Slow path: NewPromiseCapability(C) + PerformPromiseThen.
     let cap = super::spec_combinators::new_promise_capability(c_h.get_nanbox_f64());
     let promise = crate::value::js_nanbox_get_pointer(promise_h.get_nanbox_f64()) as *mut Promise;
