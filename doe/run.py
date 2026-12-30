@@ -128,7 +128,10 @@ def collected(text):
     table = subprocess.run(["callgrind_annotate", "--threshold=100", "--auto=no", tmp + "/callgrind"], capture_output=True, text=True, check=True).stdout; os.remove(tmp + "/callgrind")
     rows = [(int(n.replace(",", "")), f) for n, f in re.findall(r"^\s*([\d,]+) \([^)]*\)\s+(\S.*)$", table, re.M) if "PROGRAM TOTALS" not in f]
     if len(rows) < 100: sys.exit(f"::error::the program has no function names: {len(rows)} rows")
-    return total, total - sum(n for n, f in rows if COLLECTOR.search(f))
+    own = sum(n for n, f in rows if COLLECTOR.search(f))
+    # A stripped program (no PERRY_KEEP_SYMBOLS) has rows without names: say so instead of taking nothing off.
+    if not own and a.kind != "never": sys.exit("::error::no function of the collector is named in the counts: was the program stripped?")
+    return total, total - own
 
 
 def answers(cmd, treatment):
