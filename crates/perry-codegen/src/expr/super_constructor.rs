@@ -355,10 +355,8 @@ pub(crate) fn call_live(
 }
 
 /// How many of a default constructor's parameters its `super(...args)` passes
-/// on. The parameters are a fixed band and whoever fills them pads the missing
-/// ones with `undefined`, so the band ends at the last one that is not. A
-/// parent that counts its arguments (`Array`) otherwise sees the padding:
-/// `new L(3)` had length 8 over two classes that extend Array.
+/// on: callers pad the fixed band with `undefined`, which a parent that counts
+/// its arguments (`Array`) must not see.
 fn passed_count(ctx: &mut FnCtx<'_>, values: &[String]) -> String {
     let mut count = "0".to_string();
     for (index, value) in values.iter().enumerate() {

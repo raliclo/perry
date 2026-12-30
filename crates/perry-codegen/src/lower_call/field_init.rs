@@ -642,9 +642,8 @@ fn imported_constructor_installs_root(ctx: &FnCtx<'_>, chain: &[String]) -> bool
 }
 
 /// Is `name` a class of this module that extends something and writes no
-/// constructor? As the root of a chain it extends a native constructor: its
-/// implicit `super(...args)` is that constructor, and its fields follow it.
-/// They are never staged ahead of a body. Whoever runs the native constructor
+/// constructor? As a chain's root its implicit `super(...args)` is a native
+/// constructor. Its fields are never staged: whoever runs that constructor
 /// applies them (`AfterRoot`, or the walk after `Expr::SuperCall`).
 pub(crate) fn fields_follow_native_super(ctx: &FnCtx<'_>, name: &str) -> bool {
     ctx.classes.get(name).is_some_and(|class| {
@@ -814,9 +813,6 @@ pub(crate) fn apply_field_initializers_recursive(
             {
                 chain[1..].to_vec()
             } else {
-                // A root that extends a native constructor was not staged: its
-                // fields come first, after that constructor.
-                //
                 // The leaf directly extends a NON-user parent (a built-in like
                 // `Error`, or an imported class) — such a parent is not in the
                 // user-class `chain`, so there is no root ancestor to skip. Its

@@ -1670,10 +1670,8 @@ fn lower_impl(ctx: &mut FnCtx<'_>, expr: &Expr, heritage_checked: bool) -> Resul
                 // the pre-super ReferenceError.
                 bind_derived_this_after_super(ctx)?;
                 // Spec: derived-class field initializers run AFTER `super()`
-                // returns. No class above writes a constructor, so none has a
-                // `super()` of its own and nothing was staged: every class of
-                // the chain is still to be initialized, from the one that
-                // extends the native base through this one.
+                // returns. No class above writes a constructor, so nothing was
+                // staged and the whole chain is still to be initialized.
                 crate::lower_call::apply_field_initializers_recursive(
                     ctx,
                     &current_class_name,
