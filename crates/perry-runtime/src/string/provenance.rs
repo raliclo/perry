@@ -10,6 +10,18 @@ pub(crate) unsafe fn header_proves_utf8(s: *const StringHeader) -> bool {
         == STRING_FLAG_WTF8_VALIDATED
 }
 
+/// `bytes`, the payload of the string at `s`, as text: taken as it is when the
+/// header proves it, else validated. `None` when it is not UTF-8.
+///
+/// # Safety
+/// `s` is a live string and `bytes` its payload.
+#[inline]
+pub unsafe fn utf8_payload(s: *const StringHeader, bytes: &[u8]) -> Option<&str> {
+    // SAFETY: the header's proof, or the validation just made.
+    (unsafe { header_proves_utf8(s) } || is_utf8(bytes))
+        .then(|| unsafe { std::str::from_utf8_unchecked(bytes) })
+}
+
 /// Metadata for arbitrary incoming bytes. Invalid input keeps the legacy
 /// bounded decoder's count, but cannot grant any unchecked Unicode borrow.
 pub(crate) fn raw_string_metadata(data: *const u8, len: u32) -> (u32, u32) {
