@@ -21,12 +21,17 @@
 //! none ([`js_growing_strings_off`]).
 //!
 //! A program that takes a text apart from the front (`s = s.slice(n)`) gets it
-//! too: from the fourth rest in a row on ([`STRING_RESTS`]), the rest is a cell
-//! that starts inside the buffer of the string before it ([`rest`]). It ends
-//! where the buffer ends, so a position in it is a position in the buffer
+//! too: after 63 rests in a row ([`STRING_RESTS`]), the rest is a cell that
+//! starts inside the buffer of the string before it ([`rest`]). It ends where
+//! the buffer ends, so a position in it is a position in the buffer
 //! ([`lend_from`]). A rest shorter than half of the buffer is copied instead:
 //! a string keeps at most twice its own bytes alive, and the copies of a whole
 //! text add up to one more copy of it.
+//!
+//! Emitted code reads a character of a flat string in place and calls for one
+//! of a cell. So a rest under [`MIN_REST_BYTES`] is a copy, and so is the rest
+//! of a cell that was read unit by unit for longer than a copy takes
+//! ([`UNIT_READ`]); that copy starts to count from zero.
 //!
 //! `PERRY_GROWING_STRINGS=1` in the instrumented archives makes it wherever it
 //! can express a result. Set it while compiling too: emitted code asks for a
@@ -42,7 +47,8 @@ pub struct GrowingString {
     utf16_len: u32,
     byte_len: u32,
     start: u32,
-    /// The `STRING_FLAG_*` facts of the range.
+    /// The `STRING_FLAG_*` facts of the range, and how many units were read one
+    /// by one ([`UNIT_READ`]).
     flags: u32,
     buffer: *mut StringHeader,
 }
@@ -59,17 +65,38 @@ pub(crate) const STRING_APPENDS: u32 = 31 << APPENDS_SHIFT;
 const APPENDS_SHIFT: u32 = 8;
 const FIRST_APPEND: u32 = 29 << APPENDS_SHIFT;
 
-/// How many times in a row a flat string is the copied rest of another. A full
-/// count makes the next rest a cell; a rest that is read through a header, and
-/// so copied after all, starts again at zero.
-pub(crate) const STRING_RESTS: u32 = 3 << RESTS_SHIFT;
-/// Between the append count and an atom's colour.
-const RESTS_SHIFT: u32 = 13;
+/// How many times in a row a flat string is the copied rest of another. That
+/// many copies take about as long as one loop over the characters of a cell
+/// loses, so taking a header off a text and then reading the text gains and
+/// loses nothing. A full count makes the next rest a cell; a rest that is read through a header, and
+/// so copied after all, starts again at zero. The bits lie on both sides of
+/// the append count, above the atom flags and below an atom's colour.
+pub(crate) const STRING_RESTS: u32 = 7 << 13 | 7 << 5;
+const ONE_REST: u32 = 1 << 5;
 
 /// The count of the copied rest of a string with these `flags`.
 #[inline(always)]
 pub(crate) fn next_rest(flags: u32) -> u32 {
-    ((flags & STRING_RESTS) + (1 << RESTS_SHIFT)).min(STRING_RESTS)
+    if flags & STRING_RESTS == STRING_RESTS {
+        return STRING_RESTS;
+    }
+    // The bits between the two parts are set, so a carry crosses them.
+    ((flags | !STRING_RESTS) + ONE_REST) & STRING_RESTS
+}
+
+/// The shortest rest that is worth a cell: a shorter one is copied in less time
+/// than the calls for a few of its characters take.
+pub(crate) const MIN_REST_BYTES: u32 = 4096;
+
+/// One unit read by its index, in the upper half of the flags of a cell.
+const UNIT_READ: u32 = 1 << 16;
+/// How many bytes a copy moves in the extra time of one such read.
+const BYTES_PER_UNIT_READ: u32 = 64;
+
+/// The facts of a cell about its text.
+#[inline(always)]
+unsafe fn text_flags(c: *const GrowingString) -> u32 {
+    (*c).flags & (UNIT_READ - 1)
 }
 
 /// The count of a cell that started a buffer. A header that closes the buffer
@@ -153,7 +180,7 @@ pub(crate) fn utf16_len(bits: u64) -> u32 {
 /// `(utf16 length, flags)`, without closing the buffer.
 #[inline]
 pub(crate) fn facts(bits: u64) -> (u32, u32) {
-    unsafe { ((*cell_of(bits)).utf16_len, (*cell_of(bits)).flags) }
+    unsafe { ((*cell_of(bits)).utf16_len, text_flags(cell_of(bits))) }
 }
 
 unsafe fn set_buffer(c: *mut GrowingString, buffer: *mut StringHeader, start: u32) {
@@ -181,7 +208,7 @@ pub(crate) fn flatten(bits: u64) -> *const StringHeader {
             if (*buffer).refcount == OPEN {
                 (*buffer).refcount = 0;
                 (*buffer).utf16_len = (*c).utf16_len;
-                (*buffer).flags = (*c).flags;
+                (*buffer).flags = text_flags(c);
             }
             return buffer;
         }

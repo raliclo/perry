@@ -5,6 +5,37 @@
 
 use super::*;
 
+/// The unit at `index` of an ASCII string, read without a call for the header.
+/// `None`: another text, or no such unit.
+#[inline(always)]
+pub(crate) fn ascii_unit(value: f64, index: u32) -> Option<u8> {
+    unsafe {
+        let c = cell_of(value.to_bits());
+        note_unit_read(c);
+        if index >= (*c).utf16_len
+            || (*c).utf16_len != (*c).byte_len
+            || (*c).flags & STRING_FLAG_WTF8_VALIDATED == 0
+        {
+            return None;
+        }
+        Some(*string_data((*c).buffer).add(((*c).start + index) as usize))
+    }
+}
+
+#[inline(always)]
+unsafe fn note_unit_read(c: *mut GrowingString) {
+    (*c).flags = (*c).flags.checked_add(UNIT_READ).unwrap_or((*c).flags);
+}
+
+/// Whether the reads of single units of this string took longer than a copy.
+#[inline(always)]
+pub(crate) fn mostly_by_units(bits: u64) -> bool {
+    unsafe {
+        let c = cell_of(bits);
+        (*c).flags / UNIT_READ > (*c).byte_len / BYTES_PER_UNIT_READ
+    }
+}
+
 /// The code unit at `index` of the string, as a position in the header.
 /// `None` when the string has no such unit.
 #[inline(always)]
@@ -32,6 +63,12 @@ pub(crate) fn read_unit<R>(
     }
 }
 
+/// The one-character string of an ASCII byte.
+#[inline(always)]
+pub(crate) fn ascii_char(byte: u8) -> f64 {
+    f64::from_bits(crate::value::JSValue::short_string_unchecked(&[byte]).bits())
+}
+
 /// `value.at(index)`, where a negative index counts from the end.
 #[cold]
 #[inline(never)]
@@ -45,6 +82,17 @@ pub(crate) fn at(value: f64, index: i32) -> f64 {
         Some((s, at)) => js_string_at(s, at),
         None => f64::from_bits(crate::value::TAG_UNDEFINED),
     }
+}
+
+/// `value[key]` where `value` is an ASCII growing string that has the unit;
+/// `None` for anything else.
+#[inline(always)]
+pub(crate) fn ascii_index(value: f64, key: f64) -> Option<f64> {
+    let index = key as u32;
+    if !is_growing_string_bits(value.to_bits()) || f64::from(index) != key {
+        return None;
+    }
+    ascii_unit(value, index).map(ascii_char)
 }
 
 /// `value[key]` for a Number `key`: a character, or `undefined`.

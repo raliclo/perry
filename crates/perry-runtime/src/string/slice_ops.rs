@@ -373,7 +373,7 @@ fn trim_impl(s: *const StringHeader, trim_start: bool, trim_end: bool) -> *mut S
     let flags =
         unsafe { (*s).flags } & (STRING_FLAG_WTF8_VALIDATED | STRING_FLAG_HAS_LONE_SURROGATES);
     // A step of a program that takes a text apart from the front.
-    let rests = if end == bytes.len() && end - start >= perry_abi::GROWING_STRING_MIN_BYTES {
+    let rests = if end == bytes.len() && end - start >= super::growing::MIN_REST_BYTES as usize {
         super::growing::next_rest(unsafe { (*s).flags })
     } else {
         0

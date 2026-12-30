@@ -87,7 +87,11 @@ pub(super) fn growing_range_value(value: f64, start: u32, end: u32) -> f64 {
     if start == 0 && end == super::growing::utf16_len(bits) {
         return value;
     }
+    let read_by_units = super::growing::read::mostly_by_units(bits);
     let (s, skip) = super::growing::lend_from(bits);
+    if read_by_units && end - start > crate::value::SHORT_STRING_MAX_LEN as u32 {
+        return crate::value::js_nanbox_string(copy_utf16_range(s, skip + start, skip + end) as i64);
+    }
     range_value(s, skip + start, skip + end, Some(skip))
 }
 
