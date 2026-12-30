@@ -213,6 +213,8 @@ cd ../site && NODE_ENV=production PORT=3000 ./server-perry
 
 - Perry does not run `next build` and does not change the project. It copies
   `.next/standalone`, `.next/static` and `public` to the new folder.
+- The program finds its files from its own folder, so you can move or copy the whole
+  folder, also to another machine of the same system. Keep the program inside it.
 - `.env` files are not copied; Perry names each one. Pass their values as environment
   variables when you start the program.
 - The copy goes without Next's development server. Packages are looked for only in the
