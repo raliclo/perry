@@ -79,3 +79,37 @@ pub unsafe extern "C" fn js_node_http_plain_fields(value: f64, out: *mut u64, ca
     }
     found as i32
 }
+
+/// The place of `name`, in any case, among the names of the dense array
+/// `state`: they are every second element from `start` on. -1 without one.
+/// Allocates nothing.
+///
+/// # Safety
+/// `state` is a live dense array and `name` has `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn js_node_http_find_name(
+    state: f64,
+    start: u32,
+    name: *const u8,
+    len: usize,
+) -> i32 {
+    let array = JSValue::from_bits(state.to_bits()).as_pointer::<crate::array::ArrayHeader>();
+    let (words, count) = crate::object::keys_array_dense_slots_resolved(array);
+    let name = std::slice::from_raw_parts(name, len);
+    let is_name = |word: JSValue| {
+        if word.is_short_string() {
+            let mut short = [0; crate::value::SHORT_STRING_MAX_LEN];
+            let n = word.short_string_to_buf(&mut short);
+            return short[..n].eq_ignore_ascii_case(name);
+        }
+        let string = word.as_string_ptr();
+        word.is_string()
+            && (*string).byte_len as usize == len
+            && std::slice::from_raw_parts(crate::string::string_data(string), len)
+                .eq_ignore_ascii_case(name)
+    };
+    (start as usize..count)
+        .step_by(2)
+        .position(|i| is_name(JSValue::from_bits((*words.add(i)).to_bits())))
+        .map_or(-1, |at| at as i32)
+}
