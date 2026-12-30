@@ -7,13 +7,14 @@
 //! GiB array). glibc moves a block of that size by remapping its pages
 //! (`mremap`), with no second copy resident. macOS copies too, and its
 //! allocator keeps the freed blocks resident, a gigabyte after the solve:
-//! there the buffer comes from the global allocator, which gives them back.
+//! there a large buffer is a mapping of its own (`mapped`), which moves its
+//! pages and is given back at once.
 //! Same elements, same order, same ids: only where the
 //! bytes live changes. Reads go through the slice (`Deref`).
 
-use std::alloc::{Layout, handle_alloc_error};
 #[cfg(target_os = "macos")]
-use std::alloc::{alloc, dealloc, realloc};
+use mapped::{alloc, dealloc, realloc};
+use std::alloc::{Layout, handle_alloc_error};
 use std::ptr::NonNull;
 #[cfg(not(target_os = "macos"))]
 use system::{alloc, dealloc, realloc};
@@ -39,6 +40,90 @@ mod system {
     /// As [`GlobalAlloc::dealloc`].
     pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+/// `std::alloc`'s functions with a mapping of its own for each large block:
+/// one that grows takes its pages along (`mach_vm_copy` shares them, and
+/// the old mapping goes), so it never has a second copy of itself resident.
+#[cfg(target_os = "macos")]
+mod mapped {
+    use mach2::kern_return::KERN_SUCCESS;
+    use mach2::traps::mach_task_self;
+    use mach2::vm::{mach_vm_allocate, mach_vm_copy, mach_vm_deallocate};
+    use mach2::vm_statistics::VM_FLAGS_ANYWHERE;
+    use std::alloc::{self as global, Layout};
+    use std::ptr::null_mut;
+
+    /// A block of this size or more is a mapping.
+    pub const MAPPED: usize = 4 << 20;
+
+    /// A new mapping; null when there is none to get.
+    fn map(size: usize) -> *mut u8 {
+        let mut at = 0;
+        // SAFETY: the kernel picks an address where nothing is mapped.
+        let r =
+            unsafe { mach_vm_allocate(mach_task_self(), &mut at, size as u64, VM_FLAGS_ANYWHERE) };
+        if r == KERN_SUCCESS {
+            at as *mut u8
+        } else {
+            null_mut()
+        }
+    }
+
+    /// # Safety
+    /// `ptr` is a mapping of `size` bytes (`map`) that nothing uses.
+    unsafe fn unmap(ptr: *mut u8, size: usize) {
+        // SAFETY: the caller's.
+        let r = unsafe { mach_vm_deallocate(mach_task_self(), ptr as u64, size as u64) };
+        debug_assert_eq!(r, KERN_SUCCESS);
+    }
+
+    /// # Safety
+    /// As [`global::alloc`].
+    pub unsafe fn alloc(layout: Layout) -> *mut u8 {
+        if layout.size() < MAPPED {
+            unsafe { global::alloc(layout) }
+        } else {
+            map(layout.size())
+        }
+    }
+
+    /// # Safety
+    /// As [`global::realloc`]; the block grows.
+    pub unsafe fn realloc(ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        if size < MAPPED {
+            return unsafe { global::realloc(ptr, layout, size) };
+        }
+        let new = map(size);
+        if new.is_null() {
+            return new;
+        }
+        let old = layout.size();
+        // SAFETY: `old` bytes of either block, which do not overlap. A
+        // mapped block starts on a page, as `mach_vm_copy` asks; where the
+        // kernel refuses, the bytes are copied.
+        unsafe {
+            let moved = old >= MAPPED
+                && mach_vm_copy(mach_task_self(), ptr as u64, old as u64, new as u64)
+                    == KERN_SUCCESS;
+            if !moved {
+                new.copy_from_nonoverlapping(ptr, old);
+            }
+            dealloc(ptr, layout);
+        }
+        new
+    }
+
+    /// # Safety
+    /// As [`global::dealloc`].
+    pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
+        if layout.size() < MAPPED {
+            unsafe { global::dealloc(ptr, layout) }
+        } else {
+            // SAFETY: a mapping of `alloc` or `realloc`.
+            unsafe { unmap(ptr, layout.size()) }
+        }
     }
 }
 
@@ -189,5 +274,27 @@ mod tests {
         v.push((1, rc.clone()));
         drop(v);
         assert_eq!(std::rc::Rc::strong_count(&rc), 1);
+    }
+
+    /// macOS: a large array moves from mapping to mapping, whole and in
+    /// order. 24 bytes an element, so no mapping ends with one.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn node_vec_grows_across_mappings() {
+        const N: usize = 5 * super::mapped::MAPPED / 24;
+        let at = |i: usize| (i as u64, !(i as u64), i as u64 * 3);
+        let mut v = NodeVec::new();
+        let mut moves = 0;
+        for i in 0..N {
+            let from = v.as_ptr();
+            let mapped = v.capacity() * 24 >= super::mapped::MAPPED;
+            v.push(at(i));
+            moves += usize::from(mapped && v.as_ptr() != from);
+        }
+        assert!(moves >= 2, "{moves}");
+        assert!(v.iter().enumerate().all(|(i, x)| *x == at(i)));
+        v.clear();
+        v.push(at(1));
+        assert_eq!(v[..], [at(1)]);
     }
 }
