@@ -164,6 +164,9 @@ impl VisitMut for Rewrite {
 /// `module` with every member key that names a constant string of its
 /// statement list written as that string. `None` when nothing changes.
 pub(crate) fn name_constant_member_keys(module: &ast::Module) -> Option<ast::Module> {
+    if !doe("constkey") {
+        return None;
+    }
     let mut named = NamedKeys::default();
     module.visit_with(&mut named);
     if !named.0 {
@@ -173,6 +176,11 @@ pub(crate) fn name_constant_member_keys(module: &ast::Module) -> Option<ast::Mod
     let mut rewrite = Rewrite::default();
     module.visit_mut_with(&mut rewrite);
     rewrite.changed.then_some(module)
+}
+
+/// DOE switch: is `name` in `PERRY_DOE`? (Experiment branch only.)
+fn doe(name: &str) -> bool {
+    std::env::var("PERRY_DOE").is_ok_and(|on| on.split(',').any(|x| x == name))
 }
 
 #[cfg(test)]

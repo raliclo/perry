@@ -98,7 +98,7 @@ fn prefix(body: &[Stmt], has_operand: &impl Fn(u32) -> bool) -> Vec<Key> {
                     continue;
                 }
                 // `this.a = x, this.b = y;`, the form minifiers emit.
-                Stmt::Expr(Expr::Sequence(items)) => {
+                Stmt::Expr(Expr::Sequence(items)) if crate::layout_families::doe("seqbirth") => {
                     if !items.iter().all(|e| store(e, has_operand, keys)) {
                         return false;
                     }

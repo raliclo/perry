@@ -1764,6 +1764,11 @@ mod census;
 use census::ReflectUse;
 pub use census::{Births, FromHir, Heritage, KeyUse, ModuleCensus, Receivers};
 
+/// DOE switch: is `name` in `PERRY_DOE`? (Experiment branch only.)
+pub(crate) fn doe(name: &str) -> bool {
+    std::env::var("PERRY_DOE").is_ok_and(|on| on.split(',').any(|x| x == name))
+}
+
 /// The `this.k = ...` keys a function body stores, in the order it adds them
 /// (closures not entered: their `this` is another binding unless an arrow,
 /// and an arrow's stores follow the body's own anyway). A value is evaluated
@@ -1784,18 +1789,24 @@ fn this_store_keys(body: &[Stmt]) -> Vec<String> {
                 value,
                 ..
             } if matches!(object.as_ref(), Expr::This) => {
-                stores(value, keys);
+                if crate::layout_families::doe("colour") {
+                    stores(value, keys);
+                }
                 note(property, keys);
             }
             Expr::PutValueSet {
                 target, key, value, ..
             } if matches!(target.as_ref(), Expr::This) => {
-                stores(value, keys);
+                if crate::layout_families::doe("colour") {
+                    stores(value, keys);
+                }
                 if let Expr::String(k) = key.as_ref() {
                     note(k, keys);
                 }
             }
-            Expr::Sequence(items) => items.iter().for_each(|i| stores(i, keys)),
+            Expr::Sequence(items) if crate::layout_families::doe("colour") => {
+                items.iter().for_each(|i| stores(i, keys))
+            }
             _ => {}
         }
     }
