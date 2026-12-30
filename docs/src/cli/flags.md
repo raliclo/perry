@@ -18,6 +18,7 @@ perry main.ts -o app            # the same, shorter
 | `--debug-symbols` | Keep function names and line numbers for debuggers and crash reports. See [Source-level debugging](debugging.md). |
 | `--type-check` | Check types with the project's own TypeScript before compiling. See [Type checking](../language/supported-features.md#type-checking). |
 | `--embed <PATTERN>` | Put a file, directory or glob pattern inside the program (repeatable). See [Embedding files](embedding.md). |
+| `--next` | Compile a finished Next.js standalone build: `--next PROJECT_DIR -o OUT_DIR`. See [Next.js servers](#nextjs-servers). |
 | `--no-cache` | Compile everything again instead of reusing earlier results. |
 
 ## Global options
@@ -192,6 +193,36 @@ They work, but few people need them.
 | `--host-surface`, `--native-…` | For libraries that a native host program links. See [Native host programs](native-hosts.md). |
 | `--print-api-manifest[=json\|markdown\|dts]` | Print the list of Node and Perry APIs that this version supports. Works without a command. |
 | `--no-auto-optimize`, `--minimal-stdlib` | Turn off the small runtime of [very small programs](performance.md#smaller-programs). |
+
+## Next.js servers
+
+`--next` compiles a finished [standalone build](https://nextjs.org/docs/app/api-reference/config/next-config-js/output)
+of Next.js 16, made with Turbopack or webpack. The first path is the project, and `-o`
+names a new folder outside it for the program and its files:
+
+```js
+// next.config.js; leave distDir at its default
+module.exports = { output: "standalone", outputFileTracingRoot: __dirname };
+```
+
+```bash
+npx next build --turbopack      # or --webpack
+perry compile --next . -o ../site
+cd ../site && NODE_ENV=production PORT=3000 ./server-perry
+```
+
+- Perry does not run `next build` and does not change the project. It copies
+  `.next/standalone`, `.next/static` and `public` to the new folder.
+- `.env` files are not copied; Perry names each one. Pass their values as environment
+  variables when you start the program.
+- The copy goes without Next's development server. Packages are looked for only in the
+  copy, not in the folders above it.
+- Perry adds `--facts off`, `--allow-computed-proto-writes` and the `--define` values of a
+  production server. Your own `--facts` and `--define` win.
+- One module compiles at a time, to need less memory. `PERRY_MODULE_JOBS=4` is faster and
+  needs more. After an interruption the same command goes on where it stopped.
+- Tested with Next.js 16.4.6 and 16.5.1. Other versions of 16 print a warning; older and
+  newer ones are refused. Compare the program with `node server.js` before you use it.
 
 ## Debug builds
 
