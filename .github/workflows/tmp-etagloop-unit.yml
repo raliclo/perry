@@ -1,0 +1,50 @@
+name: unit tests of the integer loops (temporary)
+
+# Temporary, fork-only: a designed experiment. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/etagloop-unit-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  ARM_base: 6d85a97f09d1854699502e92c820d003cefbd99d
+  ARM_step: dfcf00b91b3fa24bd629504ced00ff1e90e2988c
+  ARM_held: cb74199a7f9287470a090db1859743b7b7d3913b
+  ARM_new: e9956a029353739d4bef4e5be220f77bbc101ced
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail; bad=0
+          cargo test --locked -p perry-runtime --lib 2>&1 | tee runtime.log | grep -E '^(error|warning: unused|test result|test .*FAILED)|panicked|^  +-->|left:|right:' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          cargo test --locked -p perry-codegen --lib 2>&1 | tee codegen.log | grep -E '^(error|test result|test .*FAILED)|panicked' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: unit-logs
+          path: '*.log'
+          retention-days: '14'
+
