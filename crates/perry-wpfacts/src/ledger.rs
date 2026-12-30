@@ -461,6 +461,7 @@ pub(crate) fn classify(origin: &str) -> Option<Unknown> {
             || starts("native-library export")
             || starts("exports of a native addon")
             || starts("native module ref")
+            || starts("import() of native module")
             // A declared member no arm models (`unmodelled_member`).
             || starts("undescribed realm member")
             // R-UNSTATED: an absence no self-checked realm declaration

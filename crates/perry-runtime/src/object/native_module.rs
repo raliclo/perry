@@ -1512,6 +1512,9 @@ unsafe fn installed_property_by_name(
     {
         return value;
     }
+    if let Some(value) = package_exports::package_export(module_name, property_name) {
+        return value;
+    }
     // For native modules whose surface includes known callable methods or
     // class exports, return a bound-method closure so `typeof` and property
     // capture (`const f = tty.isatty`) match Node's "function" shape. The
@@ -2074,6 +2077,8 @@ pub(crate) unsafe fn copy_native_module_exports(
 }
 
 mod cjs_default;
+mod package_exports;
+pub(crate) use package_exports::{call_package_export, package_export};
 // Re-exported so the existing paths keep resolving: `native_module/constants.rs`
 // reaches `cjs_default_export_value` through this module, and `process.rs` reaches
 // `native_module_get_builtin_module_value` via `crate::object::`.
