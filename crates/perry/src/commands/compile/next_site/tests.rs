@@ -234,7 +234,7 @@ fn another_major_version() {
     let project = Project::new();
     for version in ["15.5.29", "17.0.0", "160.0.0"] {
         project.next_version(version);
-        has(&project.refusal(), &[version, "npm install next@16.5.1"]);
+        has(&project.refusal(), &[version, "npm install next@16.5.3"]);
     }
 }
 
@@ -293,6 +293,20 @@ fn code_of_next_that_is_not_the_known_one() {
         let project = Project::new();
         project.put_dist(file, "something else");
         has(&project.refusal(), &[file, "npm install next@"]);
+    }
+}
+
+/// On Windows the selector compiled into Perry and the one that npm unpacked
+/// can end their lines differently.
+#[test]
+fn a_selector_with_other_line_ends() {
+    let selector = include_str!("app-page.selector.js").replace('\r', "");
+    for text in [selector.replace('\n', "\r\n"), selector] {
+        let project = Project::new();
+        project.put_dist(SELECTOR, &text);
+        let edits = lean(&inspect(&project.root()).unwrap()).unwrap();
+        let file = Path::new(DIST).join(SELECTOR);
+        assert!(edits.iter().any(|(to, _)| *to == file));
     }
 }
 

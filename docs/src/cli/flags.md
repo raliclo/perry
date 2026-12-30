@@ -221,7 +221,7 @@ cd ../site && NODE_ENV=production PORT=3000 ./server-perry
   production server. Your own `--facts` and `--define` win.
 - One module compiles at a time, to need less memory. `PERRY_MODULE_JOBS=4` is faster and
   needs more. After an interruption the same command goes on where it stopped.
-- Tested with Next.js 16.4.6 and 16.5.1. Other versions of 16 print a warning; older and
+- Tested with Next.js 16.4.6, 16.5.1 and 16.5.3. Other versions of 16 print a warning; older and
   newer ones are refused. Compare the program with `node server.js` before you use it.
 
 ## Debug builds
