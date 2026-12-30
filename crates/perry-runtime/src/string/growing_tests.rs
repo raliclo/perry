@@ -524,6 +524,232 @@ fn a_program_that_turned_the_form_off_makes_none() {
     assert_eq!(text(v).len(), 340);
 }
 
+fn rest_of(v: f64, from: i32) -> f64 {
+    if is_growing(v) {
+        read::slice(v, from, i32::MAX, false)
+    } else {
+        js_string_slice_value(
+            js_string_lend_pointer(v) as *const StringHeader,
+            from,
+            i32::MAX,
+        )
+    }
+}
+
+/// `s = s.slice(n)`: three copies, then cells, and a copy again when the rest
+/// is less than half of what the buffer holds.
+#[test]
+fn rests_in_a_row_share_a_buffer_of_at_most_twice_their_size() {
+    for unit in ["abcdefghij", "ab\u{e9}d\u{754c}\u{1F600}hij"] {
+        let whole: Vec<u16> = unit.repeat(400).encode_utf16().collect();
+        // Never inside a surrogate pair.
+        let step = unit.encode_utf16().count();
+        let mut v = heap(&unit.repeat(400));
+        let (mut at, mut copies, mut cells) = (0, 0, 0);
+        while at + step < whole.len() {
+            let before = is_growing(v).then(|| buffer_of(v));
+            v = rest_of(v, step as i32);
+            at += step;
+            let want = String::from_utf16(&whole[at..]).unwrap();
+            assert_eq!(text(v), want);
+            if !is_growing(v) {
+                copies += 1;
+                continue;
+            }
+            cells += 1;
+            assert!(want.len() >= perry_abi::GROWING_STRING_MIN_BYTES);
+            let b = buffer_of(v);
+            assert!(unsafe { (*b).capacity } as usize <= 2 * want.len() + 1);
+            assert_eq!(utf16_len(v.to_bits()) as usize, whole.len() - at);
+            if before.is_some_and(|before| before != b) {
+                copies += 1;
+            }
+        }
+        assert!(cells > 300, "{cells}");
+        // Three to start, one per halving, and the short end.
+        assert!(copies < 3 + 5 + 256 / unit.len() + 2, "{copies}");
+    }
+}
+
+#[test]
+fn one_rest_of_a_long_text_does_not_keep_it() {
+    let base = long(4000);
+    for from in 1..20 {
+        assert!(!is_growing(rest_of(base, from)));
+    }
+}
+
+#[test]
+fn trims_count_as_rests() {
+    let mut v = heap(&" x".repeat(1000));
+    for _ in 0..2 {
+        v = unsafe { crate::object::builtin_proto_entries::js_string_b_trimStart0(v) };
+        assert!(!is_growing(v));
+        v = rest_of(v, 1);
+    }
+    assert!(is_growing(v));
+    v = unsafe { crate::object::builtin_proto_entries::js_string_b_trimStart0(v) };
+    assert!(is_growing(v) && text(v).starts_with('x'));
+}
+
+#[test]
+fn a_rest_that_was_copied_for_a_header_counts_again() {
+    let mut v = long(4000);
+    for _ in 0..4 {
+        v = rest_of(v, 1);
+    }
+    assert!(is_growing(v));
+    assert_eq!(
+        js_get_string_pointer_unified(v),
+        js_get_string_pointer_unified(v)
+    );
+    for _ in 0..3 {
+        v = rest_of(v, 1);
+        assert!(!is_growing(v));
+    }
+    assert!(is_growing(rest_of(v, 1)));
+}
+
+#[test]
+fn a_rest_that_grows_is_still_read_in_place() {
+    let mut a = appended(3000);
+    for _ in 0..2 {
+        a = plus(a, heap("\u{e9}nd"));
+    }
+    let view = suffix_of_cell(a, 100);
+    let own = append(view, heap("t\u{e4}il")).expect("room behind the buffer");
+    assert_eq!(buffer_of(own), buffer_of(a));
+    let units = utf16_len(own.to_bits()) as i32;
+    assert_eq!(lend_from(own.to_bits()), (buffer_of(own).cast_const(), 100));
+    let needle = js_string_from_str("t\u{e4}il");
+    assert_eq!(read::index_of(own, needle, 0), units - 4);
+    assert_eq!(read::ends_with(own, needle, i32::MAX), 1);
+    assert_eq!(text(read::slice(own, -4, i32::MAX, false)), "t\u{e4}il");
+}
+
+/// The rest of a growing string, as a cell that starts at unit `from`.
+fn suffix_of_cell(v: f64, from: i32) -> f64 {
+    let rest = rest_of(v, from);
+    if is_growing(rest) {
+        return rest;
+    }
+    // The first rests in a row are copies; make the cell itself.
+    unsafe {
+        let c = cell_of(v.to_bits());
+        make::test_cell(
+            (*c).buffer,
+            from as u32,
+            (*c).byte_len - from as u32,
+            (*c).utf16_len - from as u32,
+            (*c).flags,
+        )
+    }
+}
+
+/// Every method that reads a rest in place answers as it does for a flat copy.
+#[test]
+fn a_rest_reads_as_a_flat_string_does() {
+    use crate::object::builtin_proto_entries as e;
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+    for unit in ["ab, cd ", "a\u{e9}, \u{1F600}\u{754c} "] {
+        let body = format!("  {}\u{a0} ", unit.repeat(60));
+        let flat = heap(&body);
+        let whole = heap(&format!("{unit}{body}"));
+        let h = JSValue::from_bits(whole.to_bits()).as_string_ptr();
+        let flags = unsafe { (*h).flags };
+        let units = body.encode_utf16().count() as u32;
+        let cell = || {
+            make::test_cell(
+                h.cast_mut(),
+                unit.len() as u32,
+                body.len() as u32,
+                units,
+                flags,
+            )
+        };
+        let same = |what: &str, f: &dyn Fn(f64) -> f64| {
+            let (want, view) = (f(flat), cell());
+            let got = f(view);
+            assert_eq!(buffer_of(view).cast_const(), h, "{what} copied the rest");
+            match (string_text(want), string_text(got)) {
+                (None, None) => assert_eq!(want.to_bits(), got.to_bits(), "{what} of {unit}"),
+                (want, got) => assert_eq!(want, got, "{what} of {unit}"),
+            }
+        };
+        let n = f64::from(units);
+        let places = [
+            0.0,
+            1.0,
+            5.0,
+            6.0,
+            7.0,
+            -1.0,
+            -3.0,
+            n - 1.0,
+            n,
+            n + 5.0,
+            f64::NAN,
+            f64::INFINITY,
+        ];
+        let needles = [
+            unit,
+            "a",
+            ",",
+            " ",
+            "zz",
+            "",
+            "\u{1F600}",
+            unit.trim_start_matches('a'),
+        ];
+        unsafe {
+            same("trim", &|s| e::js_string_b_trim0(s));
+            same("trimStart", &|s| e::js_string_b_trimStart0(s));
+            same("trimEnd", &|s| e::js_string_b_trimEnd0(s));
+            for a in places {
+                same("charAt", &|s| e::js_string_b_charAt1(s, a));
+                same("charCodeAt", &|s| e::js_string_b_charCodeAt1(s, a));
+                same("codePointAt", &|s| e::js_string_b_codePointAt1(s, a));
+                same("at", &|s| e::js_string_b_at1(s, a));
+                same("slice", &|s| e::js_string_b_slice1(s, a));
+                same("substring", &|s| e::js_string_b_substring1(s, a));
+                same("substr", &|s| e::js_string_b_substr1(s, a));
+                for b in places.into_iter().chain([undefined]) {
+                    same("slice", &|s| e::js_string_b_slice2(s, a, b));
+                    same("substring", &|s| e::js_string_b_substring2(s, a, b));
+                    same("substr", &|s| e::js_string_b_substr2(s, a, b));
+                }
+                for needle in needles.map(heap) {
+                    same("indexOf", &|s| e::js_string_b_indexOf2(s, needle, a));
+                    same("lastIndexOf", &|s| {
+                        e::js_string_b_lastIndexOf2(s, needle, a)
+                    });
+                    same("includes", &|s| e::js_string_b_includes2(s, needle, a));
+                    same("startsWith", &|s| e::js_string_b_startsWith2(s, needle, a));
+                    same("endsWith", &|s| e::js_string_b_endsWith2(s, needle, a));
+                }
+            }
+            // Past the end the prototype is asked, with a flat receiver.
+            for a in [0.0, 1.0, 6.0, n - 1.0] {
+                same("index", &|s| js_string_index_get_boxed(s, a));
+                same("index", &|s| {
+                    char_ops::property_get::js_string_index_get_number(s, a)
+                });
+            }
+            for needle in needles.map(heap) {
+                same("indexOf", &|s| e::js_string_b_indexOf1(s, needle));
+                same("lastIndexOf", &|s| e::js_string_b_lastIndexOf1(s, needle));
+                same("startsWith", &|s| e::js_string_b_startsWith1(s, needle));
+                same("endsWith", &|s| e::js_string_b_endsWith1(s, needle));
+            }
+        }
+    }
+}
+
+fn string_text(v: f64) -> Option<Vec<u8>> {
+    crate::value::string_word::with_string_value_bytes(v, <[u8]>::to_vec)
+}
+
 /// An atom is compared by address and has its hash behind the text, so a plain
 /// string that looks like one loses the property it names.
 #[test]

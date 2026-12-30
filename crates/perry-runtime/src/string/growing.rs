@@ -20,6 +20,14 @@
 //! read closes waits longer. A program that links native code of a package makes
 //! none ([`js_growing_strings_off`]).
 //!
+//! A program that takes a text apart from the front (`s = s.slice(n)`) gets it
+//! too: from the fourth rest in a row on ([`STRING_RESTS`]), the rest is a cell
+//! that starts inside the buffer of the string before it ([`rest`]). It ends
+//! where the buffer ends, so a position in it is a position in the buffer
+//! ([`lend_from`]). A rest shorter than half of the buffer is copied instead:
+//! a string keeps at most twice its own bytes alive, and the copies of a whole
+//! text add up to one more copy of it.
+//!
 //! `PERRY_GROWING_STRINGS=1` in the instrumented archives makes it wherever it
 //! can express a result. Set it while compiling too: emitted code asks for a
 //! growing string where it compares a literal only from
@@ -50,6 +58,19 @@ pub(crate) const STRING_APPENDS: u32 = 31 << APPENDS_SHIFT;
 /// Above the atom flags (bits 3 and 4) and below an atom's colour (from bit 16).
 const APPENDS_SHIFT: u32 = 8;
 const FIRST_APPEND: u32 = 29 << APPENDS_SHIFT;
+
+/// How many times in a row a flat string is the copied rest of another. A full
+/// count makes the next rest a cell; a rest that is read through a header, and
+/// so copied after all, starts again at zero.
+pub(crate) const STRING_RESTS: u32 = 3 << RESTS_SHIFT;
+/// Between the append count and an atom's colour.
+const RESTS_SHIFT: u32 = 13;
+
+/// The count of the copied rest of a string with these `flags`.
+#[inline(always)]
+pub(crate) fn next_rest(flags: u32) -> u32 {
+    ((flags & STRING_RESTS) + (1 << RESTS_SHIFT)).min(STRING_RESTS)
+}
 
 /// The count of a cell that started a buffer. A header that closes the buffer
 /// before the next append carries it, and the string waits longer for the next
@@ -194,6 +215,22 @@ pub(crate) fn lend(bits: u64) -> *const StringHeader {
     flatten(bits)
 }
 
+/// The header under the contract of [`lend`] whose text ends with this string,
+/// and how many code units come before it there. A string that starts inside
+/// its buffer needs no copy, unlike with [`lend`].
+#[cold]
+#[inline(never)]
+pub(crate) fn lend_from(bits: u64) -> (*const StringHeader, u32) {
+    unsafe {
+        let c = cell_of(bits);
+        let b = (*c).buffer;
+        if (*c).start + (*c).byte_len == (*b).byte_len {
+            return (b, (*b).utf16_len - (*c).utf16_len);
+        }
+    }
+    (flatten(bits), 0)
+}
+
 /// The receiver's or an operand's header under the contract of [`lend`].
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_lend_pointer(value: f64) -> i64 {
@@ -205,9 +242,13 @@ pub extern "C" fn js_string_lend_pointer(value: f64) -> i64 {
 }
 
 mod make;
-pub(crate) use make::append_long;
+pub(crate) mod read;
 #[cfg(any(test, perry_gc_instruments))]
-pub(crate) use make::{append, suffix};
+pub(crate) use make::append;
+pub(crate) use make::append_long;
+pub(super) use make::rest;
+#[cfg(test)]
+pub(crate) use make::suffix;
 
 /// Hands a fresh result of `+` or of a slice out as a growing string when the
 /// switch is on. In an ordinary build this is `value` and costs nothing.
@@ -226,16 +267,6 @@ pub(crate) fn switched_append(_l: f64, _r: f64) -> Option<f64> {
     #[cfg(any(test, perry_gc_instruments))]
     if make::switch_is_on() {
         return append(_l, _r);
-    }
-    None
-}
-
-/// The code units `start..end` of `s` as a view of `s` under the switch.
-#[inline(always)]
-pub(super) fn switched_suffix(_s: *const StringHeader, _start: u32, _end: u32) -> Option<f64> {
-    #[cfg(any(test, perry_gc_instruments))]
-    if make::switch_is_on() && unsafe { (*_s).utf16_len } == _end {
-        return suffix(crate::value::js_nanbox_string(_s as i64), _start);
     }
     None
 }
