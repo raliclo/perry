@@ -1078,13 +1078,22 @@ fn lower_unguarded(
             // every statically-typed array / typed-array / object fast path below
             // is preserved.
             let recv_ty = crate::type_analysis::static_type_of(ctx, object);
+            let recv_untyped = matches!(
+                recv_ty,
+                None | Some(perry_hir::types::Type::Any) | Some(perry_hir::types::Type::Unknown)
+            );
+            // The entry guard of a loop copy tests the array itself, so its
+            // store needs no declared type. Both stores below keep a runtime
+            // call, and a copy that holds one is never entered.
+            if recv_untyped
+                && let Some(value) = try_lower_loop_proven_array_store(ctx, object, index, value)?
+            {
+                return Ok(value);
+            }
             // A receiver the facts give an Arr rep with Number elements takes
             // the rep-keyed store (`index_set_rep`) below, whatever its key.
             let rep_store = super::index_set_rep::fact(ctx, object.as_ref(), expr);
-            let recv_unknown = matches!(
-                recv_ty,
-                None | Some(perry_hir::types::Type::Any) | Some(perry_hir::types::Type::Unknown)
-            ) && rep_store.is_none();
+            let recv_unknown = recv_untyped && rep_store.is_none();
             // The index may be numeric, a runtime string, or (rarely) a runtime
             // symbol — `js_dyn_index_set` triages all three. We only keep the
             // statically-known string-literal / symbol keys on their dedicated

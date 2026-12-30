@@ -1,0 +1,67 @@
+//! A number store into an untyped receiver inside the guarded copy of a loop.
+
+use std::sync::Arc;
+
+use crate::codegen::{ElisionFacts, FactsArrRep, FactsElemRep, FactsRep, ProgramFactsView};
+use crate::{CompileOptions, compile_module};
+
+const SRC: &str = "export function fill(a: any, n: number): void {\n  \
+                   for (let i = 0; i < n; i++) a[i] = (i * 7) & 1023;\n}\n";
+
+/// The code of `fill`, whose `a` has the rep `rep` when one is given.
+fn ir(rep: Option<FactsArrRep>) -> String {
+    let module = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let mut cache = perry_diagnostics::SourceCache::new();
+            let parsed = perry_parser::parse_typescript_with_cache(SRC, "fill.ts", &mut cache)
+                .expect("parses");
+            perry_hir::lower_module(&parsed.module, "fill", "fill.ts").expect("lowers")
+        })
+        .expect("spawn")
+        .join()
+        .expect("lowering thread");
+    let mut elision = ElisionFacts::default();
+    if let Some(rep) = rep {
+        let array = module.functions[0].params[0].id;
+        elision.local_reps.insert(array, FactsRep::Arr(rep));
+    }
+    let opts = CompileOptions {
+        emit_ir_only: true,
+        program_facts: ProgramFactsView {
+            elision: Arc::new(elision),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    String::from_utf8(compile_module(&module, opts).expect("compiles")).expect("UTF-8")
+}
+
+/// The preheader of the copy goes to the copy's own loop, not to the ordinary
+/// one: no store in the copy keeps a runtime call.
+fn assert_copy_entered(ir: &str) {
+    let at = ir
+        .find("\npacked_f64_range.loop.fast.preheader")
+        .unwrap_or_else(|| panic!("the loop has a guarded copy:\n{ir}"));
+    let block = &ir[at..at + 1 + ir[at + 1..].find("\n\n").expect("a block ends")];
+    assert!(!block.contains("label %packed_f64_range.loop.slow"), "{ir}");
+}
+
+#[test]
+fn an_untyped_receiver_enters_the_guarded_copy() {
+    assert_copy_entered(&ir(None));
+}
+
+/// The facts know an array of Numbers that may move and has no least length.
+#[test]
+fn a_receiver_with_an_array_rep_enters_the_guarded_copy() {
+    assert_copy_entered(&ir(Some(FactsArrRep {
+        elem: FactsElemRep::F64,
+        floor: 0,
+        dense: false,
+        fixed: false,
+        im: false,
+        at_rest: false,
+        noptr: true,
+    })));
+}

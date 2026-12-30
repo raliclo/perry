@@ -3630,6 +3630,8 @@ mod null_default_numeric_add_tests;
 pub(crate) mod number_shadow;
 #[cfg(test)]
 mod packed_loop_sum_tests;
+#[cfg(test)]
+mod packed_loop_untyped_store_tests;
 pub(crate) mod string_length;
 pub(crate) mod string_window;
 pub(crate) mod suffix_cursor;
