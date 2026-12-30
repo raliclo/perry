@@ -52,7 +52,7 @@ def requests(load, n):
             else: c.sendall(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n".encode())
         for c in cs: last = answer(c)
     for c in cs: c.close()
-    return re.sub(rb"(?i)date: [^\r]*", b"", last)
+    return re.sub(rb"(?i)\r\ndate: [^\r]*", b"", last)
 
 
 def answer_after(c, path): c.sendall(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n".encode()); answer(c)
@@ -85,7 +85,8 @@ p = server(["node", node_server], False); want = {l: shape(requests(l, 20)) for 
 for a, cmd in arms.items():
     p = server([cmd], False)
     for l in LOADS:
-        if shape(requests(l, 20)) != want[l]: bad = True; print(f"::error::{a} {l} answers otherwise than Node")
+        got = shape(requests(l, 20))
+        if got != want[l]: bad = True; print(f"::error::{a} {l} answers otherwise than Node: {got[0]} {len(got[1])} bytes, Node {want[l][0]} {len(want[l][1])} bytes")
     stop(p)
 result = {a: {l: {"instructions": [], "calls": None} for l in LOADS} for a in arms}
 for _ in range(3):

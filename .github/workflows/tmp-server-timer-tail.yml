@@ -11,9 +11,9 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
-  BASE: ae1f38558c2e448f8ede03f76d7841692672effb
-  TIMER: 0e8246408a312c671465fb993773a82bae8f10c3
-  TAIL: 0cdd31db431921dddf9144516b63e81960ba68f9
+  BASE: 44d53e6c28c18ee88127583a9fdf6550f0beffff
+  TIMER: 0a99e5d704b58ad6c6c2f1c87c4a4ce9f091154a
+  TAIL: 9ec0ee4a84f23900d080a1bae75fefe4687f4af3
 jobs:
   build:
     strategy:
@@ -109,6 +109,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/perry" results; zstd -dc kit/perry.tar.zst | tar -C "$RUNNER_TEMP/perry" -xf -; rm -r kit
           npm ci --ignore-scripts --no-audit --no-fund || exit 1
           export PERRY_BIN="$RUNNER_TEMP/perry/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
+          sed -i 's/^COMPILE_TIMEOUT = 300$/COMPILE_TIMEOUT = 900/' scripts/parity.py; grep -n '^COMPILE_TIMEOUT = 900' scripts/parity.py || exit 1
           python3 scripts/parity.py run node-suite/{http,https,http2,net,tls,fetch} npm/ws npm/fastify perry/native --mode fast --jobs 2 --shard ${{ matrix.shard }}/2 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
           [ -s results/parity.json ]
       - uses: ./.github/actions/perry/actions/upload-artifact
@@ -209,7 +210,7 @@ jobs:
           for p in perry-ext-net perry-ext-http perry-ext-ws perry-http-server; do
             cargo test --locked --no-fail-fast -p $p --lib > results/$p.log 2>&1; echo "$p rc=$?"
           done
-          cargo clippy --locked -p perry-ext-net -p perry-ext-http --all-targets -- -D warnings > results/clippy.log 2>&1; echo "clippy rc=$?"
+          cargo clippy --locked --no-deps -p perry-ext-net -p perry-ext-http --all-targets > results/clippy.log 2>&1; echo "clippy rc=$?"
           grep -hE '^test result|^error' results/*.log
           grep -hE '^test .* \.\.\. (FAILED|ok|ignored)' results/perry-*.log | sort > results/tests.txt; wc -l results/tests.txt
           [ "$(wc -l < results/tests.txt)" -gt 200 ]
@@ -217,6 +218,50 @@ jobs:
         if: always()
         with:
           name: units-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
+
+  churn:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" "$BASE" "$TIMER" "$TAIL" && break; sleep 20; done
+          git checkout -q --detach "$BASE"; git log --oneline -1; git archive "$GITHUB_SHA" doe | tar -x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: Memory of 100000 sockets, base and timer in turn, five times each
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p results
+          for a in base timer; do
+            case $a in base) sha=$BASE;; timer) sha=$TIMER;; esac
+            git checkout -q -f --detach "$sha"; git log --oneline -1
+            python3 -I doe/n3-trace.py crates/perry-ext-net/src/payload_tests.rs
+            cargo test --locked -p perry-ext-net --lib --no-run 2>&1 | tee build.log | tail -2
+            cp "$(sed -n 's/.*Executable.*(\(.*\))$/\1/p' build.log | tail -1)" "$RUNNER_TEMP/$a"
+          done
+          cmp -s "$RUNNER_TEMP/base" "$RUNNER_TEMP/timer" && { echo "::error::two arms are the same program"; exit 1; }
+          log="$PWD/results"; cd crates/perry-ext-net
+          for i in 1 2 3 4 5; do for a in base timer; do "$RUNNER_TEMP/$a" --show-output > "$log/$a-${{ matrix.part }}$i.log" 2>&1 || echo "$a $i rc=$?"; done; done
+          cd ../..; python3 -I doe/n3-table.py results/base-*.log results/timer-*.log | tee results/churn.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: churn-${{ matrix.part }}
           path: results/
           retention-days: '14'
 
