@@ -1,0 +1,35 @@
+name: heap attribution, printing only (temporary)
+on:
+  push:
+    branches: ['doe/factsmem-attr-1230']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  print:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Print the recorded profile
+        shell: bash {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq heaptrack zstd > /dev/null
+          gh run download 52739173128 -R "$GITHUB_REPOSITORY" -n attribution -D a; ls -la a
+          mkdir -p results; heaptrack_print -f a/zod4.zst -m 1 -F results/zod4.stacks --flamegraph-cost-type peak -p 1 -a 0 -T 0 -l 0 -n 60 -s 3 > results/zod4.peaks.txt 2>&1
+          heaptrack_print -f a/zod4.zst -F results/zod4.allocs --flamegraph-cost-type allocations -p 0 -a 0 -T 0 -l 0 > /dev/null 2>&1
+          ls -la results; tail -8 results/zod4.peaks.txt
+      - name: Checkout for the upload action
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA"; git checkout -q "$GITHUB_SHA" -- .github
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: printed
+          path: results/
+          retention-days: '14'
