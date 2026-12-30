@@ -1,0 +1,108 @@
+name: React and fiber programs, a designed experiment (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/react-1230']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+  NODE_ENV: production
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Packages
+        run: cd doe && echo '{"private":true}' > package.json && npm install --ignore-scripts --no-audit --no-fund react@19.2.6 react-dom@19.2.6 react-test-renderer@19.2.6 scheduler@0.27.0 react-is@19.2.7 effect@4.0.4
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Programs of every arm
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir bin; export PERRY_RUNTIME_DIR=$PWD/target/release
+          one() { # PROGRAM ARM FACTS
+            o=$1; PERRY_DOE=${2//+/,} target/release/perry compile $([ $3 = off ] && echo --facts off) doe/$1 -o bin/${o%.*}.$2.$3 > c.log 2>&1 || { tail -30 c.log; exit 1; }; }
+          for p in fiber.ts react.ts ssr.cjs chained.cjs comma.cjs; do
+            for a in off constkey colour seqbirth constkey+colour constkey+seqbirth colour+seqbirth constkey+colour+seqbirth; do one $p $a off; done
+            for a in off constkey+colour+seqbirth; do one $p $a on; done
+          done
+          tar -c bin | zstd -T0 -10 -o bin.tar.zst; ls -l bin bin.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: bin-${{ matrix.on.arch }}
+          path: bin.tar.zst
+          retention-days: '14'
+
+  measure:
+    needs: programs
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        block: [1, 2, 3]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Packages
+        run: cd doe && echo '{"private":true}' > package.json && npm install --ignore-scripts --no-audit --no-fund react@19.2.6 react-dom@19.2.6 react-test-renderer@19.2.6 scheduler@0.27.0 react-is@19.2.7 effect@4.0.4
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: bin-${{ matrix.on.arch }}
+      - name: Measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          zstd -dc bin.tar.zst | tar -xf -
+          python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.on.arch }}-${{ matrix.block }}
+          path: results/
+          retention-days: '14'
