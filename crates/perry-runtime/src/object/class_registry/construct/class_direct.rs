@@ -1,5 +1,4 @@
-//! `new C(…)` of a class value at a site
-//! that has resolved `C` once. The steps of
+//! `new C(…)` of a class value at a site that has resolved `C` once. The steps of
 //! [`construct_registered_class_ref_entry`] that can still have an effect, in
 //! its order, with the arguments and captures laid out once, on the stack.
 
@@ -11,6 +10,8 @@ const CLASS_VALUE: u64 = u64::MAX - 1;
 /// Site word 1, above the class id: the constructor is the class's own and its
 /// arguments, captures included, fit [`SLOTS`]. Storing another class clears it.
 const DIRECT: u64 = 1 << 32;
+/// Beside [`DIRECT`]: the class was looked at and keeps the general path.
+const DECLINED: u64 = 1 << 33;
 /// `this`, the parameters and the captures.
 const SLOTS: usize = 24;
 
@@ -21,13 +22,15 @@ pub(super) unsafe fn admit(site: *const AtomicU64, cid: u32, entry: Option<(usiz
     };
     // SAFETY: a site that resolved an entry is not null and has four words.
     let word = &*site.add(1);
-    if word.load(Ordering::Relaxed) == cid as u64
-        && caps <= params
-        && (params as usize) < SLOTS
-        && crate::object::class_constructors::constructor_takes_plain_arguments(cid)
-    {
-        word.store(cid as u64 | DIRECT, Ordering::Relaxed);
+    // Either bit: decided before.
+    if word.load(Ordering::Relaxed) != cid as u64 {
+        return;
     }
+    let direct = caps <= params
+        && (params as usize) < SLOTS
+        && crate::object::class_constructors::constructor_takes_plain_arguments(cid);
+    let verdict = if direct { DIRECT } else { DECLINED };
+    word.store(cid as u64 | verdict, Ordering::Relaxed);
 }
 
 /// `None` leaves everything to the general path, before any effect.
@@ -42,9 +45,11 @@ pub(super) unsafe fn construct(
         return None;
     }
     let word = (*site.add(1)).load(Ordering::Relaxed);
+    if word & DIRECT == 0 {
+        return None;
+    }
     let header = crate::value::addr_class::pointer_value_header(func_value.to_bits())?;
-    if word & DIRECT == 0
-        || header.obj_type != crate::gc::GC_TYPE_CLOSURE
+    if header.obj_type != crate::gc::GC_TYPE_CLOSURE
         || header.gc_flags & crate::gc::GC_FLAG_FORWARDED != 0
     {
         return None;
