@@ -1,0 +1,19 @@
+[package]
+name = "micro"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+[dependencies]
+aes = "0.9"
+des = "0.9"
+ctr = "0.10"
+chacha20 = "0.10"
+poly1305 = "0.9"
+ghash = "0.6"
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+opt-level = 3
+[profile.release.package.micro]
+opt-level = "s"

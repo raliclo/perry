@@ -1,0 +1,25 @@
+name: ciphers, block modes timed (temporary)
+on:
+  push:
+    branches: ['tmp/ciphers-micro-1230']
+permissions:
+  contents: read
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA"; git checkout -q FETCH_HEAD
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - run: cd micro && cargo +nightly-2026-11-15 build --release --locked
+      - run: python3 micro/bench.py micro/target/release/micro
