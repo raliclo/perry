@@ -587,20 +587,6 @@ pub(super) fn flow_buffered(stream: f64, mut replaced: bool) {
     super::write_state::readable_maybe_read_more(s.get_nanbox_f64());
 }
 
-pub(super) fn readable_data_listener_added(stream: f64) {
-    if get_hidden_value(stream, hidden_readable_flag_key()).is_none()
-        || super::async_iterator::note_data_reader(stream)
-        || readable_is_paused(stream)
-        || super::read_more::has_rest(stream)
-    {
-        return;
-    }
-    if !super::readable_from_iterator::read_by_listener(stream) {
-        set_readable_flowing(stream, f64::from_bits(TAG_TRUE));
-    }
-    schedule_readable_resume(stream);
-}
-
 pub(super) fn readable_listener_added(stream: f64) {
     if get_hidden_value(stream, hidden_readable_flag_key()).is_none() {
         return;

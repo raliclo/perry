@@ -808,7 +808,7 @@ fn push_chunk_as(stream: f64, chunk: f64, encoding: i32) -> f64 {
         // ends in that `resume_`, after an earlier stream's tick that pushed
         // its own EOF to an empty buffer.
         if pending_readable_chunk_count(stream) > 0 {
-            flow_waiting_chunks_at_eof(stream);
+            read_more::flow_waiting_chunks_at_eof(stream);
             return f64::from_bits(TAG_FALSE);
         }
         schedule_readable_end(stream);
@@ -834,21 +834,13 @@ fn push_chunk_as(stream: f64, chunk: f64, encoding: i32) -> f64 {
         return f64::from_bits(TAG_FALSE);
     }
     push_value(stream.get_nanbox_f64(), chunk, encoding);
-    let more = can_push_more(stream.get_nanbox_f64());
+    let more = read_more::can_push_more(stream.get_nanbox_f64());
     if reader.to_bits() != TAG_UNDEFINED {
         // A loop that waits for its source takes what was pushed from outside.
         async_iterator::read_for_waiting_read(stream.get_nanbox_f64());
     }
     maybe_read_more(stream.get_nanbox_f64(), answered);
     f64::from_bits(if more { TAG_TRUE } else { TAG_FALSE })
-}
-
-/// node's `onEofChunk` outside a `_read`: chunks that wait for a tick flow at
-/// once, which also puts 'end' in front of a Transform's 'finish'.
-fn flow_waiting_chunks_at_eof(stream: f64) {
-    if has_truthy_hidden(stream, Slot::ReadableFlowScheduled) && !read_is_sync(stream) {
-        flush_pending_readable_chunks(stream);
-    }
 }
 
 /// Buffer or emit a chunk as the mode of the stream has it, unless the decoder
@@ -1123,12 +1115,6 @@ fn non_string_chunk_len(chunk: f64) -> usize {
         });
     }
     1
-}
-
-/// node's `canPushMore`, asked once the listeners of the pushed chunk ran.
-fn can_push_more(stream: f64) -> bool {
-    let length = read_more::buffered(stream);
-    (length < read_more::high_water_mark(stream) || length == 0.0) && !stream_hidden_ended(stream)
 }
 
 /// `readable.push(chunk)` for the untyped/`as any` object-method path.
@@ -1753,7 +1739,7 @@ fn finish_stream(stream: f64, callback: Option<f64>) {
             // 'readable' listener is a write after end.
             mark_writable_ended(rooted.get_nanbox_f64());
             emit_transform_eof_readable(rooted.get_nanbox_f64());
-            flow_waiting_chunks_at_eof(rooted.get_nanbox_f64());
+            read_more::flow_waiting_chunks_at_eof(rooted.get_nanbox_f64());
             finish_stream_after_eof(
                 rooted.get_nanbox_f64(),
                 callback.map(|cb| cb.get_nanbox_f64()),

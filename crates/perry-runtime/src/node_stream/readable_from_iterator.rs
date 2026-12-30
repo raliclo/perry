@@ -412,6 +412,18 @@ pub(super) fn read_by_data(stream: f64) -> bool {
         || has_truthy_hidden(stream.get_nanbox_f64(), Slot::DataListenersDropped)
 }
 
+/// Did the stream hand its chunks on before it got its newest 'data' listener?
+pub(super) fn was_read_by_data(stream: f64) -> bool {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    stream_listener_count_for_event(stream.get_nanbox_f64(), literal_string_value(b"data")) > 1
+        || crate::array::js_array_length(raw_ptr_from_value(pipe_destinations(
+            stream.get_nanbox_f64(),
+        )) as *const crate::array::ArrayHeader)
+            > 0
+        || has_truthy_hidden(stream.get_nanbox_f64(), Slot::DataListenersDropped)
+}
+
 /// `removeAllListeners` is about to take the 'data' listeners of `stream`.
 pub(super) fn data_listeners_dropped(stream: f64) {
     if get_hidden_value(stream, hidden_readable_flag_key()).is_none() {

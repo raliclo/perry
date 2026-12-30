@@ -1177,7 +1177,7 @@ fn register_listener(stream: f64, event: f64, cb: f64, prepend: bool) {
 /// listener for it.
 fn listener_added(target: f64, event: f64) {
     if super::string_value_eq(event, b"data") {
-        super::readable_data_listener_added(target);
+        super::read_more::readable_data_listener_added(target);
     } else if super::string_value_eq(event, b"readable") {
         super::readable_listener_added(target);
     }

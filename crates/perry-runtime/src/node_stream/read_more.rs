@@ -252,6 +252,46 @@ pub(super) fn schedule_flow(stream: f64) {
     crate::builtins::js_queue_next_tick(tick as i64);
 }
 
+/// node's `on('data')`: the stream flows unless it is paused.
+pub(super) fn readable_data_listener_added(stream: f64) {
+    if get_hidden_value(stream, hidden_readable_flag_key()).is_none()
+        || async_iterator::note_data_reader(stream)
+        || readable_is_paused(stream)
+        || has_rest(stream)
+    {
+        return;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let stream = scope.root_nanbox_f64(stream);
+    let s = || stream.get_nanbox_f64();
+    // node's `resume()` leaves a stream that flows alone: another tick would
+    // hold back what is pushed until then.
+    if readable_is_flowing(s())
+        && pending_readable_chunk_count(s()) == 0
+        && readable_from_iterator::was_read_by_data(s())
+    {
+        return;
+    }
+    if !readable_from_iterator::read_by_listener(s()) {
+        set_readable_flowing(s(), f64::from_bits(TAG_TRUE));
+    }
+    schedule_readable_resume(s());
+}
+
+/// node's `onEofChunk` outside a `_read`: chunks that wait for a tick flow at
+/// once, which also puts 'end' in front of a Transform's 'finish'.
+pub(super) fn flow_waiting_chunks_at_eof(stream: f64) {
+    if has_truthy_hidden(stream, Slot::ReadableFlowScheduled) && !read_is_sync(stream) {
+        flush_pending_readable_chunks(stream);
+    }
+}
+
+/// node's `canPushMore`, asked once the listeners of the pushed chunk ran.
+pub(super) fn can_push_more(stream: f64) -> bool {
+    let length = buffered(stream);
+    (length < high_water_mark(stream) || length == 0.0) && !stream_hidden_ended(stream)
+}
+
 extern "C" fn flow_tick(c: *const ClosureHeader, _: crate::closure::JsThis) -> f64 {
     let stream = js_closure_get_capture_f64(c, 0);
     follow_replaced_state(stream);
