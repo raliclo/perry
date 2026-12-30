@@ -3,7 +3,7 @@ name: instanceof and new, a designed experiment (temporary)
 # Temporary, fork-only: a designed experiment. No result of it is a release.
 on:
   push:
-    branches: ['doe/instof-1230']
+    branches: ['doe/instof-factsoff-1230']
 permissions:
   contents: read
   actions: read
@@ -95,7 +95,7 @@ jobs:
           echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"; export PERRY_RUNTIME_DIR="$RUNNER_TEMP/perry"
           cp doe/lib.cjs doe/unit.cjs doe/edge.cjs apps/small; cd apps/small
           for p in unit edge; do
-            PERRY_PROGRAM_FACTS=0 "$PERRY_RUNTIME_DIR/perry" compile $p.cjs -o $p --define 'process.env.NODE_ENV="production"' > $p.log 2>&1 || { tail -30 $p.log; exit 1; }
+            "$PERRY_RUNTIME_DIR/perry" compile --facts off $p.cjs -o $p --define 'process.env.NODE_ENV="production"' > $p.log 2>&1 || { tail -30 $p.log; exit 1; }
           done
       - name: The Next app
         if: matrix.arch != 'mac'
@@ -106,7 +106,7 @@ jobs:
           npx next build --webpack; cp -R .next/static .next/standalone/.next/static; cp -R public .next/standalone/public
           cp -R .next/standalone "$GITHUB_WORKSPACE/apps/next"; cd "$GITHUB_WORKSPACE"
           node doe/lean-next.mjs apps/next; cd apps/next; start=$SECONDS
-          PERRY_PROGRAM_FACTS=0 PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$PERRY_RUNTIME_DIR/perry" compile --no-auto-optimize server.js -o server-perry \
+          PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 /usr/bin/time -v "$PERRY_RUNTIME_DIR/perry" compile --facts off --no-auto-optimize server.js -o server-perry \
             --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > ../next.log 2>&1 || { tail -40 ../next.log; exit 1; }
           echo $(((SECONDS - start) / 60)) > minutes
           echo "the Next app compiled in $(((SECONDS - start) / 60)) minutes" | tee -a "$GITHUB_STEP_SUMMARY"; grep -E 'Maximum resident' ../next.log
