@@ -573,6 +573,7 @@ unsafe fn open_addon(
     // portable file handle retained by verification. A local writer can
     // therefore race this open after hashing; the accepted trust boundary
     // and deployment mitigation are documented in node-api-host.md.
+    crate::process::note_foreign_code();
     let handle = match open_library(path, binding) {
         Ok(handle) => handle,
         Err(error) => {
