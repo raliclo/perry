@@ -1393,6 +1393,10 @@ fn promise_species_constructor(receiver: f64, method_owner: f64) -> f64 {
     // reload it from the rewritten handle before any later reuse below.
     let scope = crate::gc::RuntimeHandleScope::new();
     let c_handle = scope.root_nanbox_f64(c);
+    if crate::object::default_derived_constructor::has_promise_species(c) {
+        return c_handle.get_nanbox_f64();
+    }
+    let c = c_handle.get_nanbox_f64();
     let sp = crate::symbol::well_known_symbol("species");
     let s = if sp.is_null() {
         f64::from_bits(TAG_UNDEFINED)
