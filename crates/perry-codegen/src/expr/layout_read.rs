@@ -1075,9 +1075,10 @@ pub(crate) struct LayoutStore {
 /// holds `property` at its colour slot as a plain writable `Any`-lane data
 /// property of a store-admitted layout (the record's store mask), the object
 /// carries no metadata record (no prototype role, no exotic receiver) or one
-/// that only holds an overflow table of plain writable data entries, and
-/// the slot is present; then the assignment is one store plus the write
-/// barrier's bookkeeping. On `Some`, the caller lowers its ordinary store
+/// that only holds an overflow table of plain writable data entries; then the
+/// assignment is one store plus the write barrier's bookkeeping. A slot that
+/// holds the hole is an absent key: the store adds it at the site when
+/// `perry_hole_fill_admits` answers yes, else it takes the miss path. On `Some`, the caller lowers its ordinary store
 /// site in the current block (the miss path) and passes its value to
 /// [`finish_store`]. A store of `receiver`'s run in flight ([`RecvRun`]) is
 /// the run's follower: its bit (and lane), the metadata word once per run,
