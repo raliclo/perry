@@ -536,15 +536,15 @@ fn rest_of(v: f64, from: i32) -> f64 {
     }
 }
 
-/// `s = s.slice(n)`: three copies, then cells, and a copy again when the rest
+/// `s = s.slice(n)`: 63 copies, then cells, and a copy again when the rest
 /// is less than half of what the buffer holds.
 #[test]
 fn rests_in_a_row_share_a_buffer_of_at_most_twice_their_size() {
     for unit in ["abcdefghij", "ab\u{e9}d\u{754c}\u{1F600}hij"] {
-        let whole: Vec<u16> = unit.repeat(400).encode_utf16().collect();
+        let whole: Vec<u16> = unit.repeat(2000).encode_utf16().collect();
         // Never inside a surrogate pair.
         let step = unit.encode_utf16().count();
-        let mut v = heap(&unit.repeat(400));
+        let mut v = heap(&unit.repeat(2000));
         let (mut at, mut copies, mut cells) = (0, 0, 0);
         while at + step < whole.len() {
             let before = is_growing(v).then(|| buffer_of(v));
@@ -557,7 +557,7 @@ fn rests_in_a_row_share_a_buffer_of_at_most_twice_their_size() {
                 continue;
             }
             cells += 1;
-            assert!(want.len() >= perry_abi::GROWING_STRING_MIN_BYTES);
+            assert!(want.len() >= MIN_REST_BYTES as usize);
             let b = buffer_of(v);
             assert!(unsafe { (*b).capacity } as usize <= 2 * want.len() + 1);
             assert_eq!(utf16_len(v.to_bits()) as usize, whole.len() - at);
@@ -565,9 +565,10 @@ fn rests_in_a_row_share_a_buffer_of_at_most_twice_their_size() {
                 copies += 1;
             }
         }
-        assert!(cells > 300, "{cells}");
-        // Three to start, one per halving, and the short end.
-        assert!(copies < 3 + 5 + 256 / unit.len() + 2, "{copies}");
+        assert!(cells > 1400, "{cells}");
+        // 63 to start, one per halving, and the short end.
+        let most = 63 + 5 + MIN_REST_BYTES as usize / unit.len() + 2;
+        assert!(copies < most, "{copies}");
     }
 }
 
@@ -579,35 +580,73 @@ fn one_rest_of_a_long_text_does_not_keep_it() {
     }
 }
 
-#[test]
-fn trims_count_as_rests() {
-    let mut v = heap(&" x".repeat(1000));
-    for _ in 0..2 {
-        v = unsafe { crate::object::builtin_proto_entries::js_string_b_trimStart0(v) };
-        assert!(!is_growing(v));
+/// The `n`th rest of one unit, each cut from the one before.
+fn rest_after(mut v: f64, n: usize) -> f64 {
+    for _ in 0..n {
         v = rest_of(v, 1);
     }
-    assert!(is_growing(v));
-    v = unsafe { crate::object::builtin_proto_entries::js_string_b_trimStart0(v) };
+    v
+}
+
+#[test]
+fn trims_count_as_rests() {
+    use crate::object::builtin_proto_entries::js_string_b_trimStart0 as trim_start;
+    let mut v = heap(&" x".repeat(4000));
+    for _ in 0..31 {
+        v = rest_of(unsafe { trim_start(v) }, 1);
+        assert!(!is_growing(v));
+    }
+    v = rest_of(unsafe { trim_start(v) }, 1);
+    assert!(is_growing(v), "62 rests, a trim, and this one");
+    v = unsafe { trim_start(v) };
     assert!(is_growing(v) && text(v).starts_with('x'));
 }
 
 #[test]
 fn a_rest_that_was_copied_for_a_header_counts_again() {
-    let mut v = long(4000);
-    for _ in 0..4 {
-        v = rest_of(v, 1);
-    }
+    let v = rest_after(long(9000), 64);
     assert!(is_growing(v));
     assert_eq!(
         js_get_string_pointer_unified(v),
         js_get_string_pointer_unified(v)
     );
-    for _ in 0..3 {
-        v = rest_of(v, 1);
-        assert!(!is_growing(v));
-    }
+    let v = rest_after(v, 63);
+    assert!(!is_growing(v));
     assert!(is_growing(rest_of(v, 1)));
+}
+
+/// A program that looks at most characters by their index gets flat strings.
+#[test]
+fn a_rest_read_unit_by_unit_counts_again() {
+    use crate::object::builtin_proto_entries::js_string_b_charCodeAt1 as code_at;
+    let read = |v: f64, n: u32| {
+        for i in 0..n {
+            assert_eq!(unsafe { code_at(v, f64::from(i)) }, f64::from(b'x'));
+        }
+    };
+    let v = rest_after(long(9000), 64);
+    read(v, 20);
+    assert!(is_growing(rest_of(v, 1)), "a few reads change nothing");
+    read(v, 130);
+    let v = rest_of(v, 9);
+    assert!(!is_growing(v));
+    let v = rest_after(v, 63);
+    assert!(!is_growing(v));
+    assert!(is_growing(rest_of(v, 1)));
+}
+
+/// The count of reads is no fact about the text, and it does not run over.
+#[test]
+fn the_count_of_reads_stays_in_the_cell() {
+    let v = grown(&["some text ", "and more"]);
+    for i in 0..70_000u32 {
+        assert_eq!(read::ascii_unit(v, i % 4), Some(b"some"[i as usize % 4]));
+    }
+    assert_eq!(facts(v.to_bits()).1 >> 16, 0);
+    let more = append(v, heap("!")).unwrap();
+    assert!(!read::mostly_by_units(more.to_bits()));
+    let h = js_get_string_pointer_unified(more) as *const StringHeader;
+    assert_eq!(unsafe { (*h).flags } >> 16, 0);
 }
 
 #[test]

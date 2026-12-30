@@ -8,6 +8,9 @@ use crate::value::JSValue;
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_index_get_number(value: f64, key: f64) -> f64 {
     const UNDEFINED: f64 = f64::from_bits(crate::value::TAG_UNDEFINED);
+    if let Some(own) = super::growing::read::ascii_index(value, key) {
+        return own;
+    }
     let receiver = JSValue::from_bits(value.to_bits());
     if receiver.is_any_string() && JSValue::from_bits(key.to_bits()).is_number() {
         let own = if receiver.is_short_string() {
@@ -60,6 +63,9 @@ pub(crate) fn index_get_boxed(value: f64, key: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn js_string_index_get_boxed(value: f64, key: f64) -> f64 {
+    if let Some(own) = super::growing::read::ascii_index(value, key) {
+        return own;
+    }
     let receiver = JSValue::from_bits(value.to_bits());
     if !receiver.is_any_string() {
         return crate::value::js_dyn_index_get(value, key);

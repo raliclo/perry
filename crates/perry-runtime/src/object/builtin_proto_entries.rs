@@ -564,6 +564,12 @@ unsafe fn char_fast(recv: f64, idx: Option<f64>, op: CharOp) -> Option<f64> {
     let h = read_recv(recv)?;
     let i = opt_index(idx, 0)?;
     let Read::Flat(h) = h else {
+        if let Some(byte) = growing::ascii_unit(recv, i as u32) {
+            return Some(match op {
+                CharOp::CharAt | CharOp::At => growing::ascii_char(byte),
+                CharOp::CharCodeAt | CharOp::CodePointAt => f64::from(byte),
+            });
+        }
         return Some(match op {
             CharOp::CharAt => growing::read_unit(recv, i, |h, i| boxed(js_string_char_at(h, i))),
             CharOp::CharCodeAt => growing::read_unit(recv, i, |h, i| js_string_char_code_at(h, i)),

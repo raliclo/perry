@@ -46,7 +46,7 @@ fn parts(value: f64, sso: &mut [u8; SHORT_STRING_MAX_LEN]) -> Option<(*const u8,
         if is_growing_string_bits(bits) {
             let c = cell_of(bits);
             let data = string_data((*c).buffer).add((*c).start as usize);
-            return Some((data, (*c).byte_len, (*c).utf16_len, (*c).flags));
+            return Some((data, (*c).byte_len, (*c).utf16_len, text_flags(c)));
         }
         if crate::value::is_heap_string_bits(bits) {
             let h = JSValue::from_bits(bits).as_string_ptr();
@@ -232,7 +232,7 @@ fn min_rest_bytes() -> u32 {
     if switch_is_on() {
         return SHORT_STRING_MAX_LEN as u32 + 1;
     }
-    perry_abi::GROWING_STRING_MIN_BYTES as u32
+    MIN_REST_BYTES
 }
 
 #[inline(never)]
