@@ -1,8 +1,8 @@
-//! A Gregorian date with a spelled month, a weekday or an era, or
-//! with a year and a day alone, on the pattern ICU's `DateTimePatternGenerator` picks from the locale's
-//! CLDR `availableFormats` and date styles: of the listed skeletons the closest
-//! one wins, a field it lacks is appended, and each field takes the width asked
-//! for. Dates of digits are in [`super::numeric_date`].
+//! A Gregorian date with a spelled month, a weekday or an era, or with a year
+//! and a day alone, on the pattern ICU's `DateTimePatternGenerator` picks from
+//! the locale's CLDR `availableFormats` and date styles: of the listed skeletons
+//! the closest one wins, a field it lacks is appended, and each field takes the
+//! width asked for. Dates of digits are in [`super::numeric_date`].
 
 use super::kept::{self, Kept, Key};
 use super::numeric_date::{date_chain, walk};
