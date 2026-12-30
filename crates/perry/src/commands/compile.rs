@@ -87,6 +87,7 @@ mod native_addon_deps;
 mod native_addon_sidecar;
 mod native_class_ids;
 mod native_files;
+mod next_site;
 mod object_cache;
 mod object_staging;
 mod optimized_libs;
@@ -251,7 +252,7 @@ pub use run_pipeline::{run_in_session, run_with_parse_cache};
 // and native-instance fixup helpers.
 
 pub fn run(
-    args: CompileArgs,
+    mut args: CompileArgs,
     format: OutputFormat,
     use_color: bool,
     verbose: u8,
@@ -261,7 +262,16 @@ pub fn run(
     // reread and reparse every module during that pass. The driver releases
     // this batch cache once the final lowering pass is complete.
     let mut parse_cache = ParseCache::for_batch();
+    let next_site = if args.next {
+        Some(next_site::prepare(&mut args)?)
+    } else {
+        None
+    };
+    let next_site = next_site.filter(|_| !args.quiet);
     let result = run_with_parse_cache(args, Some(&mut parse_cache), format, use_color, verbose)?;
+    if let Some(out) = next_site {
+        next_site::tell_how_to_run(&out);
+    }
     // Batch builds retain a parse cache too. Report their object-cache
     // statistics here, as dev does for its separate long-lived parse cache.
     if std::env::var("PERRY_DEV_VERBOSE").ok().as_deref() == Some("1")
