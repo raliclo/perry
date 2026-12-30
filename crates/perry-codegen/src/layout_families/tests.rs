@@ -373,6 +373,31 @@ fn a_constructor_lists_its_keys_in_first_store_order() {
     assert_eq!(reserved("Exit"), ["e", "o", "r", "only"]);
 }
 
+/// A class with private methods or accessors is a family whose layout lists
+/// the brand ahead of the class's own fields and keeps its slot after them;
+/// a subclass keeps its parent's slots.
+#[cfg(not(feature = "native-frontend-host"))]
+#[test]
+fn private_brands_are_family_elements() {
+    let hir = lower(
+        "class B { a = 1; #x = 2; #m() { return this.#x; } run() { return this.#m(); } }\n\
+         class D extends B { b = 3; get #g() { return this.b; } read() { return this.#g; } }\n",
+    );
+    let id = |name: &str| hir.classes.iter().find(|c| c.name == name).unwrap().id;
+    let layouts = compute([("m.ts", &hir)], true, &BTreeMap::new());
+    let keys = |name: &str| layouts.families[&id(name)].keys.clone();
+    let brand = |c| FamilyKey::Brand(perry_hir::private_names::private_brand_key(c));
+    let name = |n: &str| FamilyKey::Name(n.to_string());
+    let (b, d) = (id("B"), id("D"));
+    let x = FamilyKey::Private(perry_hir::private_names::private_value_key(b, "#x"));
+    let base = vec![(brand(b), 2), (name("a"), 0), (x, 1)];
+    assert_eq!(keys("B"), base);
+    assert_eq!(
+        keys("D"),
+        [base, vec![(brand(d), 4), (name("b"), 3)]].concat()
+    );
+}
+
 /// A field keyed by a well-known or registered symbol follows the class's
 /// string keys, whose slots do not count it. A computed key that is a string,
 /// or a symbol only one module names, still refuses the class.

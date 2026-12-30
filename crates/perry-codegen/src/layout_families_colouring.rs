@@ -124,7 +124,7 @@ pub(super) fn colour_candidates<'a>(
 /// permutation of the layout's key positions and agree along a parent chain:
 /// an inherited key takes its parent's slot. A coloured key takes its colour
 /// slot when that is free and inside the layout; every other key the lowest
-/// free slot.
+/// free slot, a class brand after the rest.
 pub fn assign_slots(
     raw: &[(u32, u32, Vec<FamilyKey>, usize)],
     colored: &BTreeMap<String, (u32, u32)>,
@@ -181,17 +181,18 @@ pub fn assign_slots(
                 taken[c as usize] = true;
             }
         }
-        let mut out: Vec<u32> = Vec::with_capacity(n);
-        for (pos, s) in slots.into_iter().enumerate() {
-            let s = s.unwrap_or_else(|| {
-                let s = tier(pos)
-                    .find(|s| !taken[*s])
-                    .expect("a tier has a free slot for each of its keys");
-                taken[s] = true;
-                s as u32
-            });
-            out.push(s);
+        for trails in [false, true] {
+            for (pos, k) in keys.iter().enumerate() {
+                if slots[pos].is_none() && k.trails() == trails {
+                    let s = tier(pos)
+                        .find(|s| !taken[*s])
+                        .expect("a tier has a free slot for each of its keys");
+                    taken[s] = true;
+                    slots[pos] = Some(s as u32);
+                }
+            }
         }
+        let out: Vec<u32> = slots.into_iter().flatten().collect();
         done[i] = Some(out.clone());
         out
     }

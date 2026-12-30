@@ -61,6 +61,13 @@ pub enum FamilyKey {
     /// definition is the runtime's claim (`js_private_field_add`), which
     /// fills the slot's hole.
     Private(String),
+    /// The brand of a class with private methods or accessors on the chain
+    /// (#11791), an `ENTRY_PRIVATE` element like a private field, stored
+    /// under `perry_hir::private_names::private_brand_key`. Its slot holds
+    /// the hole until the class's brand add (`js_private_brand_add`), so an
+    /// instance a parent constructor hands out carries no brand of its
+    /// subclass yet.
+    Brand(String),
     /// A string-named property its constructor defines with a literal data
     /// descriptor (`Object.defineProperty(this, "k", {value, ...})`), whose
     /// attributes are not all default: the byte is the key's
@@ -96,7 +103,7 @@ impl FamilyKey {
     pub fn name(&self) -> Option<&str> {
         match self {
             FamilyKey::Name(n) | FamilyKey::Defined(n, _) => Some(n),
-            FamilyKey::Private(_) | FamilyKey::Symbol(_) => None,
+            FamilyKey::Private(_) | FamilyKey::Brand(_) | FamilyKey::Symbol(_) => None,
         }
     }
 
@@ -106,6 +113,7 @@ impl FamilyKey {
         match self {
             FamilyKey::Name(n)
             | FamilyKey::Private(n)
+            | FamilyKey::Brand(n)
             | FamilyKey::Defined(n, _)
             | FamilyKey::Symbol(n) => n,
         }
@@ -127,7 +135,14 @@ impl FamilyKey {
     }
 
     pub fn is_private(&self) -> bool {
-        matches!(self, FamilyKey::Private(_))
+        matches!(self, FamilyKey::Private(_) | FamilyKey::Brand(_))
+    }
+
+    /// Does the key take a slot after the layout's other keys of its tier
+    /// (`assign_slots`)? No compiled access of a program key names a brand's
+    /// slot, so the other keys keep their constructor-order ones.
+    fn trails(&self) -> bool {
+        matches!(self, FamilyKey::Brand(_))
     }
 }
 
@@ -910,6 +925,21 @@ fn own_keys(
     let mut symbols: Vec<(FamilyKey, bool)> = Vec::new();
     let receiver_free_init =
         |f: &perry_hir::ClassField| f.init.as_ref().is_none_or(|e| !mentions_receiver(e));
+    // Private elements keyed by the class's own id: a fresh evaluation's and
+    // a specialized class's carry another.
+    let own_private = class.specialized_from.is_none() && !fresh;
+    if class.has_private_instance_brand() {
+        if !own_private {
+            return Err("private brand of a fresh evaluation or specialized class".into());
+        }
+        // The brand is added before the class's first field definition.
+        defined.push((
+            FamilyKey::Brand(perry_hir::private_names::private_brand_key(class.id)),
+            false,
+        ));
+        defined_open = false;
+        unobserved = false;
+    }
     for f in &class.fields {
         // A class capture (`__perry_cap_*`) is never defined by the
         // field-initialisation phase (`field_init` skips it): the
@@ -924,16 +954,12 @@ fn own_keys(
             continue;
         }
         // A private field: its element joins the layout under its qualified
-        // storage name. A brand (private methods or accessors) would move
-        // the instance off its layout, and a specialized class's elements
-        // carry another class's id.
+        // storage name.
         if f.origin.is_definition()
             && f.is_private
             && f.key_expr.is_none()
             && f.decorators.is_empty()
-            && !class.has_private_instance_brand()
-            && class.specialized_from.is_none()
-            && !fresh
+            && own_private
         {
             unobserved &= receiver_free_init(f);
             let key = FamilyKey::Private(
@@ -1015,7 +1041,7 @@ fn own_keys(
                 let why = if f.key_expr.is_some() {
                     "computed key"
                 } else if f.is_private {
-                    "private name (brand, fresh evaluation, specialized class or decorator)"
+                    "private name (fresh evaluation, specialized class or decorator)"
                 } else if !f.decorators.is_empty() {
                     "decorator"
                 } else if f.origin.is_capture() {

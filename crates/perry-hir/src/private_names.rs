@@ -18,6 +18,16 @@ pub fn private_value_key(class_id: u32, name: &str) -> String {
     format!("#<perry:private-value:{class_id}:{name}>")
 }
 
+/// The storage key of the brand element of the class whose private elements
+/// carry `class_id`: the element a class family's layout lists for a class
+/// with private instance methods or accessors, present once the class's
+/// PrivateMethodOrAccessorAdd ran on the object. No source private name
+/// spells it (each starts with `#`). The runtime's
+/// `PRIVATE_BRAND_ELEMENT` is the same name.
+pub fn private_brand_key(class_id: u32) -> String {
+    private_value_key(class_id, "[[Brand]]")
+}
+
 /// The dispatch key of private method or accessor `name` (`#x`) of the class
 /// whose private elements carry `class_id`: the key lowering gives a guarded
 /// access to it (`lower::expr_member::private_storage_property`).

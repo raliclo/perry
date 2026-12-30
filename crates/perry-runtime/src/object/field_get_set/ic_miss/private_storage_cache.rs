@@ -194,6 +194,40 @@ impl PrivateStorageKey {
             })
     }
 
+    /// [`Self::fill_optional`] of a receiver on the layout this name was last
+    /// located on. `false` changes nothing and says nothing.
+    #[inline]
+    fn fill_cached(&self, receiver: f64, value: f64) -> bool {
+        let bits = receiver.to_bits();
+        let addr = (bits & crate::value::POINTER_MASK) as usize;
+        let Some((shape, slot, live, entry)) = self.slot.get() else {
+            return false;
+        };
+        if bits & !crate::value::POINTER_MASK != crate::value::POINTER_TAG
+            || addr < crate::value::addr_class::HANDLE_BAND_MAX
+            || entry
+                != crate::object::key_attrs::PRIVATE_FIELD_ENTRY
+                    | crate::object::key_attrs::ENTRY_OPTIONAL
+            || slot >= live
+            || value.to_bits() == crate::value::POINTER_TAG
+        {
+            return false;
+        }
+        let object = addr as *mut ObjectHeader;
+        // As in `locate`: the shape word admits only an ordinary object, and
+        // one with an overflow has another word.
+        unsafe {
+            if crate::object::shapes::object_shape_stamp(object) != shape
+                || crate::object::key_attrs::private_element_word(object, slot)
+                    != Some(crate::value::TAG_HOLE)
+            {
+                return false;
+            }
+            crate::object::store_object_field_slot(object, slot as usize, value.to_bits());
+        }
+        true
+    }
+
     /// Define this field on `receiver` whose holder's layout already lists
     /// its element as optional (a class family's, `ENTRY_OPTIONAL`) with the
     /// hole in its slot: the definition fills the slot, and the holder keeps
