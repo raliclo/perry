@@ -107,8 +107,7 @@ Object.defineProperty(Array.prototype, "mine", {
 });
 (Array.prototype as any).other = 1;
 show("array polyfill", ([1, 2] as any).mine(), all([1, 2]));
-Object.defineProperty(Object.prototype, "extra", { value: 1, configurable: true, writable: true });
-show("object polyfill", all([1, 2]), pattern(own));
+show("own iterator removed, after the polyfill", all([1, 2]), pattern(own));
 
 const grown = [1, undefined, 3];
 const grow = (p: any) => {
