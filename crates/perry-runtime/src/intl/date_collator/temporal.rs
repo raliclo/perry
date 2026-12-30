@@ -317,7 +317,6 @@ pub(crate) fn temporal_locale_string_at(
     #[cfg(feature = "intl-datetime")]
     if (instant.is_some() || era_only_instant)
         && !has_style
-        && weekday_opt.is_none()
         && day_period_opt.is_none()
         && tz_name_opt.is_none()
         && fractional_digits.is_none()
@@ -329,7 +328,8 @@ pub(crate) fn temporal_locale_string_at(
             TemporalLocaleCtx::PlainTime => (false, true),
             _ => (true, true),
         };
-        let has_date_field = year_opt.is_some() || month_opt.is_some() || day_opt.is_some();
+        let has_date_field =
+            weekday_opt.is_some() || year_opt.is_some() || month_opt.is_some() || day_opt.is_some();
         let has_time_field = hour_opt.is_some() || minute_opt.is_some() || second_opt.is_some();
         let defaults = !(want_date && has_date_field) && !(want_time && has_time_field);
         fn pick(given: &Option<String>, on: bool) -> Option<&str> {
@@ -345,12 +345,13 @@ pub(crate) fn temporal_locale_string_at(
         if let Some(parts) = super::icu::numeric_time_parts_at(
             &locale,
             secs,
-            [
-                pick(&year_opt, defaults && want_date),
-                pick(&month_opt, defaults && want_date),
-                pick(&day_opt, defaults && want_date),
-            ],
-            era_opt.as_deref(),
+            super::super::icu_dtf::SpelledDate {
+                era: era_opt.as_deref(),
+                year: pick(&year_opt, defaults && want_date),
+                month: pick(&month_opt, defaults && want_date),
+                weekday: weekday_opt.as_deref(),
+                day: pick(&day_opt, defaults && want_date),
+            },
             [
                 pick(&hour_opt, defaults && want_time),
                 pick(&minute_opt, defaults && want_time),

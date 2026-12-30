@@ -155,10 +155,12 @@ pub(super) fn range_parts(
         // Component options join the two in their own way (pt `{1}, {0}`).
         let own_glue = get_string_field(obj, KEY_DATE_STYLE)
             .is_none()
-            .then(|| crate::intl::icu_dtf::date_time_joint(&locale))
+            .then(|| crate::intl::icu_dtf::date_time_joint(&locale, joint_length(&skeleton)))
             .flatten();
         let glues = [own_glue.as_deref().unwrap_or(glue), glue];
-        let Some((date, time_at)) = split_date_time(&px[..zx], &py[..zy], glues) else {
+        let split = split_date_time(&px[..zx], &py[..zy], glues)
+            .or_else(|| Some((date_portion(obj, &ctx, &skeleton, &[], lx, true)?, 0)));
+        let Some((date, time_at)) = split else {
             return fallback(px, py);
         };
         let time_skeleton: Vec<_> = skeleton
@@ -186,8 +188,7 @@ pub(super) fn range_parts(
             })
             .unwrap_or_else(|| {
                 let (px, py) = ranged(px, py, true);
-                let time = |parts: &[Part]| parts.iter().position(is_time).unwrap_or(0);
-                fill_fallback(fallback_pattern, &px[time(&px)..], &py[time(&py)..])
+                fill_fallback(fallback_pattern, time_of(&px), time_of(&py))
             });
         return merge_literals(fill_glue(glue, &date, time));
     }
@@ -242,6 +243,29 @@ pub(super) fn range_parts(
 
 fn is_time(part: &Part) -> bool {
     matches!(part.0, "hour" | "minute" | "second" | "dayPeriod")
+}
+
+/// The time of an endpoint, without a date before or after it.
+fn time_of(parts: &[Part]) -> &[Part] {
+    let start = parts.iter().position(is_time).unwrap_or(0);
+    let is_date = |part: &Part| part.0 != "literal" && !is_time(part);
+    let end = match parts[start..].iter().any(is_date) {
+        true => parts.iter().rposition(is_time).map_or(start, |at| at + 1),
+        false => parts.len(),
+    };
+    &parts[start..end]
+}
+
+/// Which `glue/atTime` joins the date of `skeleton` to a time: ICU goes by the
+/// month's width.
+fn joint_length(skeleton: &[(char, usize)]) -> &'static str {
+    let has = |letter| skeleton.iter().any(|(c, _)| *c == letter);
+    match skeleton.iter().find(|(c, _)| *c == 'M') {
+        Some((_, 4)) if has('E') => "Full",
+        Some((_, 4)) => "Long",
+        Some((_, 3)) => "Medium",
+        _ => "",
+    }
 }
 
 /// `parts` with a zone literal that also carries the pattern's trailing text

@@ -161,6 +161,7 @@ fn date_parts(
     let key = Key {
         locale: locale.to_string(),
         widths: widths(options)?,
+        names: [0; 2],
         time: None,
         again,
     };

@@ -108,7 +108,7 @@ pub(crate) fn format_numeric_time_parts(
             hour_cycle: None,
             hour12: None,
         })?;
-        return glue_short(req.locale, date, time);
+        return glue(req.locale, "", date, time);
     }
     let twelve = |hc: &str| matches!(hc, "h11" | "h12");
     let own_family =
@@ -175,7 +175,7 @@ pub(crate) fn format_numeric_time_parts(
 }
 
 /// The hour in its width and clock, and every value normalized.
-fn finish_time(
+pub(super) fn finish_time(
     req: &NumericTimeReq,
     mut parts: Vec<(&'static str, String)>,
     hour_width: Option<usize>,
@@ -224,6 +224,7 @@ fn kept_time_pattern(req: &NumericTimeReq) -> Option<Rc<Kept>> {
     let key = Key {
         locale: req.locale.to_string(),
         widths,
+        names: [0; 2],
         time: Some((
             icu_hour_cycle(req.hour_cycle),
             req.hour_cycle == "h24",
@@ -414,7 +415,7 @@ fn cldr_time_pattern(
 }
 
 /// `pattern` with each unquoted `B` written as `a`, or `None` when it has none.
-fn flexible_day_period_as_am_pm(pattern: &str) -> Option<String> {
+pub(super) fn flexible_day_period_as_am_pm(pattern: &str) -> Option<String> {
     let mut quoted = false;
     let mut found = false;
     let out = pattern
@@ -446,28 +447,29 @@ pub(crate) fn format_partial_date_time_parts(
         Some(_) => format_ranged_date_parts(req.locale, date, options)?,
         None => format_numeric_date_parts(req.locale, date, options)?,
     };
-    glue_short(req.locale, date, time)
+    glue(req.locale, "", date, time)
 }
 
-/// The locale's short CLDR dateTimeFormat of the `atTime` type (da `{1}, {0}`).
-pub(crate) fn date_time_joint(locale: &str) -> Option<Rc<str>> {
-    kept::joint(locale, |locale| {
+/// The locale's CLDR dateTimeFormat of the `atTime` type (da `{1}, {0}`): the
+/// short one, or that of `length` (en `Long`: `{1} 'at' {0}`).
+pub(crate) fn date_time_joint(locale: &str, length: &'static str) -> Option<Rc<str>> {
+    kept::joint(length, locale, |locale| {
         let id: Locale = locale.parse().ok()?;
-        let chain = crate::intl::cldr::chain(&id.id.to_string());
-        let pattern = crate::intl::cldr::INTERVALS.get(&chain, "glue/atTime")?;
+        let chain = date_chain(&id);
+        let pattern = crate::intl::cldr::INTERVALS.get(&chain, &format!("glue/atTime{length}"))?;
         // Only words are quoted (fi `{1} 'klo' {0}`).
         Some(pattern.replace('\'', "").into())
     })
 }
 
-/// `date` and `time` joined by the locale's short CLDR dateTimeFormat of the
-/// `atTime` type.
-fn glue_short(
+/// `date` and `time` joined by [`date_time_joint`].
+pub(super) fn glue(
     locale: &str,
+    length: &'static str,
     date: Vec<(&'static str, String)>,
     time: Vec<(&'static str, String)>,
 ) -> Option<Vec<(&'static str, String)>> {
-    let pattern = date_time_joint(locale)?;
+    let pattern = date_time_joint(locale, length)?;
     let mut rest = &*pattern;
     let (mut date, mut time) = (Some(date), Some(time));
     let mut parts = Vec::with_capacity(12);

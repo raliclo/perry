@@ -36,6 +36,10 @@ pub(crate) use numeric_time::{
     NumericTimeReq, RangeUse, TimeUse, date_time_joint, format_numeric_time_parts,
     format_partial_date_time_parts, zone_symbol,
 };
+mod spelled_date;
+pub(crate) use spelled_date::{
+    SpelledDate, format_spelled_date_parts, format_spelled_date_time_parts,
+};
 
 /// dateStyle / timeStyle length.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -370,6 +374,21 @@ pub(crate) fn format_components_parts(req: &CompReq) -> Option<Vec<(&'static str
     };
     let name_bearing = month_len.is_some() || weekday_len.is_some();
 
+    let spelled = SpelledDate {
+        era: None,
+        year: req.year_style,
+        month: req.month_style,
+        weekday: req.weekday_style,
+        day: req.day_style,
+    };
+    if !has_time
+        && spelled.is_spelled()
+        && let Some(parts) =
+            format_spelled_date_parts(req.locale, (req.year, req.month, req.day), &spelled)
+    {
+        return Some(parts);
+    }
+
     // Reject narrow (no semantic-fieldset equivalent).
     if matches!(req.month_style, Some("narrow")) || matches!(req.weekday_style, Some("narrow")) {
         return None;
@@ -441,6 +460,15 @@ pub(crate) fn format_components_parts(req: &CompReq) -> Option<Vec<(&'static str
             parts_of(&dtf.format(&dt))
         }
         (true, false) => {
+            // A month or a year without a day is not a date to ICU4X.
+            if matches!(
+                date_fields,
+                Some(DateFields::YM | DateFields::M | DateFields::Y)
+            ) {
+                let period = builder.build_calendar_period().ok()?;
+                let dtf = DateTimeFormatter::try_new(prefs, period).ok()?;
+                return parts_of(&dtf.format(&dt.date));
+            }
             let dtf = DateTimeFormatter::try_new(prefs, builder.build_date().ok()?).ok()?;
             parts_of(&dtf.format(&dt.date))
         }

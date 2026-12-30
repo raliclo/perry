@@ -19,6 +19,7 @@ Lists inside a value are separated by U+001E, key/value pairs by U+001F.
 """
 import json
 import os
+import re
 import sys
 
 RS, US = "\x1e", "\x1f"
@@ -294,20 +295,27 @@ for loc in intervals:
 for loc in intervals:
     gregorian = load("cldr-dates-full", "main", loc, "ca-gregorian.json")["main"][loc]["dates"][
         "calendars"]["gregorian"]
-    intervals[loc]["glue/atTime"] = check(gregorian["dateTimeFormats-atTime"]["standard"]["short"])
+    at_time = gregorian["dateTimeFormats-atTime"]["standard"]
+    intervals[loc]["glue/atTime"] = check(at_time["short"])
+    # A date whose month is a name takes a longer one (en `{1} 'at' {0}`).
+    for length in ["Medium", "Long", "Full"]:
+        intervals[loc][f"glue/atTime{length}"] = check(at_time[length.lower()])
 # `available/<skeleton>`: the Gregorian availableFormats of a weekday with a time, which ICU's
 # pattern generator matches for `{weekday, hour, minute}` (de `E, HH:mm`, ja `H:mm (E)`) where
 # ICU4X joins a weekday and a time with the date-time glue.
 # NUMERIC_DATES are the candidates of a date of digits (`{year, month}` is `y-MM` in en-CA and
 # `y/M` in zh-Hant), and TIMES of a time, alone or with its zone.
 # `timeFormat/<length>` are candidates too, read before all others.
+# SPELLED are those of a date with a name in it, any skeleton of these fields.
 NUMERIC_DATES = ["y", "yM", "yMM", "yMd", "yMMdd", "M", "Md", "Mdd", "MMd", "MMdd", "d"]
 TIMES = ["h", "hm", "hms", "H", "Hm", "Hms", "Hmm", "HHmm", "HHmmss",
          "hv", "hmv", "hmsv", "Hv", "Hmv", "Hmsv", "ms"]
+SPELLED = re.compile("G*y*M*E*d*")
 for loc in intervals:
     available = calendar_dtf("cldr-dates-full", loc, "gregorian")["availableFormats"]
-    for skeleton in ["Ehm", "EHm", "Ehms", "EHms", "Bh", "Bhm", "Bhms", *NUMERIC_DATES, *TIMES]:
-        if skeleton in available:
+    listed = {"Eh", "Ehm", "EHm", "Ehms", "EHms", "Bh", "Bhm", "Bhms", *NUMERIC_DATES, *TIMES}
+    for skeleton in available:
+        if skeleton in listed or SPELLED.fullmatch(skeleton):
             intervals[loc][f"available/{skeleton}"] = check(available[skeleton])
     styles = load("cldr-dates-full", "main", loc, "ca-gregorian.json")["main"][loc]["dates"][
         "calendars"]["gregorian"]["timeFormats"]
@@ -321,6 +329,14 @@ for loc in intervals:
     full = styles["full"].removesuffix(" zzzz")
     if full != styles["full"] and full != zoned:
         intervals[loc]["timeFormat/zonedFull"] = check(full)
+# `append/<field>`: how a field that no skeleton has beside the others is appended (`{0} {1}`), and
+# `append/name/<field>` the name that a month or a day gets there (`{0} ({2}: {1})`).
+for loc in intervals:
+    items = calendar_dtf("cldr-dates-full", loc, "gregorian")["appendItems"]
+    for field in ["Era", "Year", "Month", "Day-Of-Week", "Day"]:
+        intervals[loc][f"append/{field}"] = check(items[field])
+    for field in ["Month", "Day"]:
+        intervals[loc][f"append/name/{field}"] = fields[loc][f"name/long/{field.lower()}"]
 # `dayPeriod/<width>/<period>`: the format-context flexible day periods and noon that a `dayPeriod`
 # option writes (CLDR `B`, ICU4X has no data for them). am/pm come from ICU4X, and ICU writes no
 # midnight. `root` `dayPeriodRules/<tag>` lists a rule set's periods as `period U+001F from-before`

@@ -19,6 +19,8 @@ pub(super) struct Key {
     pub locale: String,
     /// Year, month and day, or hour, minute and second.
     pub widths: [usize; 3],
+    /// Era and weekday, which only a date with names has.
+    pub names: [usize; 2],
     /// The hour cycle and the use of a time, `None` for a date.
     pub time: Option<(HourCycle, bool, TimeUse)>,
     /// A date looked up again by the fields of the pattern first found.
@@ -34,8 +36,8 @@ pub(super) struct Kept {
 
 crate::perry_thread_local! {
     static KEPT: RefCell<HashMap<Key, Option<Rc<Kept>>>> = RefCell::new(HashMap::new());
-    /// The joint of a date and a time, by locale.
-    static JOINTS: RefCell<HashMap<String, Option<Rc<str>>>> = RefCell::new(HashMap::new());
+    /// The joint of a date and a time, by length and locale.
+    static JOINTS: RefCell<HashMap<(&'static str, String), Option<Rc<str>>>> = RefCell::new(HashMap::new());
 }
 
 /// The pattern of `key`, from `find` the first time.
@@ -54,9 +56,14 @@ pub(super) fn pattern(key: Key, find: impl FnOnce(&Key) -> Option<Kept>) -> Opti
     kept
 }
 
-/// The joint of `locale`, from `find` the first time.
-pub(super) fn joint(locale: &str, find: impl FnOnce(&str) -> Option<Rc<str>>) -> Option<Rc<str>> {
-    if let Some(joint) = JOINTS.with(|all| all.borrow().get(locale).cloned()) {
+/// The joint of `length` in `locale`, from `find` the first time.
+pub(super) fn joint(
+    length: &'static str,
+    locale: &str,
+    find: impl FnOnce(&str) -> Option<Rc<str>>,
+) -> Option<Rc<str>> {
+    let key = (length, locale.to_string());
+    if let Some(joint) = JOINTS.with(|all| all.borrow().get(&key).cloned()) {
         return joint;
     }
     let joint = find(locale);
@@ -65,7 +72,7 @@ pub(super) fn joint(locale: &str, find: impl FnOnce(&str) -> Option<Rc<str>>) ->
         if all.len() >= MOST {
             all.clear();
         }
-        all.insert(locale.to_string(), joint.clone());
+        all.insert(key, joint.clone());
     });
     joint
 }

@@ -202,9 +202,9 @@ fn join(parts: Vec<(&'static str, String)>) -> String {
 
 /// Typed parts for a `Date` value whose component format has an hour field,
 /// or a numeric Y/M/D date with an era, on the locale's CLDR data
-/// (`icu_dtf::format_numeric_time_parts`). `None` keeps the hand-assembled
-/// formatter: Temporal values, styles, weekday, spelled dates,
-/// dayPeriod, fractional seconds and non-Gregorian calendars.
+/// (`icu_dtf::format_numeric_time_parts`), or whose date has names. `None` keeps
+/// the hand-assembled formatter: Temporal values, styles, dayPeriod, fractional
+/// seconds and non-Gregorian calendars.
 #[cfg(feature = "intl-datetime")]
 pub(super) fn icu_numeric_time_parts(
     obj: *const super::ObjectHeader,
@@ -259,7 +259,7 @@ fn time_parts_for(
         && s(KEY_TIME_ZONE_NAME).is_none();
     if (temporal_kind.is_some() && !instant_defaults)
         || s(KEY_CALENDAR).is_some_and(|c| c != "gregory")
-        || [KEY_DATE_STYLE, KEY_TIME_STYLE, KEY_WEEKDAY]
+        || [KEY_DATE_STYLE, KEY_TIME_STYLE]
             .iter()
             .any(|key| s(key).is_some())
         || get_number_field(obj, KEY_FRACTIONAL).is_some()
@@ -294,12 +294,13 @@ fn time_parts_for(
     numeric_time_parts_at(
         &locale,
         secs,
-        [
-            year_opt.as_deref(),
-            month_opt.as_deref(),
-            day_opt.as_deref(),
-        ],
-        s(KEY_ERA).as_deref(),
+        icu_dtf::SpelledDate {
+            era: s(KEY_ERA).as_deref(),
+            year: year_opt.as_deref(),
+            month: month_opt.as_deref(),
+            weekday: s(KEY_WEEKDAY).as_deref(),
+            day: day_opt.as_deref(),
+        },
         [
             hour_opt.as_deref(),
             minute_opt.as_deref(),
@@ -333,13 +334,13 @@ pub(super) struct HourOptions<'a> {
 pub(super) fn numeric_time_parts_at(
     locale: &str,
     secs: i64,
-    [year_opt, month_opt, day_opt]: [Option<&str>; 3],
-    era: Option<&str>,
+    date: super::super::icu_dtf::SpelledDate,
     [hour_opt, minute_opt, second_opt]: [Option<&str>; 3],
     HourOptions { hour12, hour_cycle }: HourOptions<'_>,
     time_use: super::super::icu_dtf::TimeUse,
 ) -> Option<Vec<(&'static str, String)>> {
     use super::super::icu_dtf::{self, NumericTimeReq};
+    let (era, year_opt, month_opt, day_opt) = (date.era, date.year, date.month, date.day);
     let numeric_date = match (year_opt, month_opt, day_opt) {
         (Some("numeric"), Some(m @ ("numeric" | "2-digit")), Some(d)) if m == d => Some(m),
         _ => None,
@@ -347,7 +348,9 @@ pub(super) fn numeric_time_parts_at(
     let any_date = year_opt.is_some() || month_opt.is_some() || day_opt.is_some();
     let partial_date = any_date && numeric_date.is_none();
     let has_time = hour_opt.is_some() || minute_opt.is_some() || second_opt.is_some();
-    if (partial_date && !has_time) || (era.is_some() && numeric_date != Some("numeric")) {
+    let numeric_era = era.is_some() && numeric_date == Some("numeric") && date.weekday.is_none();
+    let spelled = date.is_spelled() && !numeric_era;
+    if partial_date && !has_time && !spelled {
         return None;
     }
     let hour_cycle = icu_dtf::resolve_hour_cycle(locale, hour12, hour_cycle);
@@ -368,6 +371,20 @@ pub(super) fn numeric_time_parts_at(
         hour_cycle,
         time_use,
     };
+    if spelled {
+        let request = NumericTimeReq {
+            numeric_date: None,
+            era_style: None,
+            ..request
+        };
+        return match has_time {
+            true => icu_dtf::format_spelled_date_time_parts(&request, &date),
+            false => {
+                let ymd = (year, month as u8, day as u8);
+                icu_dtf::format_spelled_date_parts(locale, ymd, &date)
+            }
+        };
+    }
     if partial_date {
         return icu_dtf::format_partial_date_time_parts(&request, [year_opt, month_opt, day_opt]);
     }

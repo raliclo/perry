@@ -1,0 +1,1 @@
+`Intl.DateTimeFormat` and `toLocaleString` with a spelled month, a weekday or an era use the words, the order and the separators of the locale for every set of fields, as in Node: `2026年12月` for a year and a long month in zh-TW, `Donnerstag, 5. März 2026 um 14:07` in de.
