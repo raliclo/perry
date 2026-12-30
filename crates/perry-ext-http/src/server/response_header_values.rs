@@ -33,6 +33,14 @@ impl HeaderFields {
             + self.positions.capacity() * std::mem::size_of::<(String, u32)>()
             + self.name_bytes
     }
+    /// The directory of `names`, in the order of their slots.
+    pub(crate) fn of(names: &[String]) -> Self {
+        let mut fields = Self::default();
+        for (slot, name) in names.iter().enumerate() {
+            fields.push(name, slot as u32);
+        }
+        fields
+    }
     /// The slot of a lowercase name.
     fn position(&self, lower: &str) -> Option<u32> {
         if self.positions.is_empty() {

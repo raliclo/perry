@@ -1362,6 +1362,14 @@ pub(crate) fn send_response_notified(
             keep_alive,
             endless,
         } = prepare_headers(c, &mut shape);
+        // node writes the length it adds itself after the connection fields.
+        let is_length = |(name, _): &(String, String)| name == "Content-Length";
+        if shape.auto_content_length
+            && let Some(at) = shape.headers.iter().rposition(is_length)
+        {
+            let length = shape.headers.remove(at);
+            shape.headers.push(length);
+        }
         let (method, version) = {
             let a = c.active.as_ref().expect("an active request");
             (a.method.clone(), a.version)
@@ -1460,6 +1468,17 @@ pub(crate) fn send_response_notified(
     let armed = write_two_notified(conn_id, &head, &body, notify);
     complete_response(conn_id, seq, framing);
     armed
+}
+
+/// Whether the body of the request being answered still arrives.
+pub(crate) fn body_arrives(conn_id: f64) -> bool {
+    with_projected_conn(conn_id, |c| {
+        c.feed
+            .as_ref()
+            .is_some_and(|feed| !feed.ended)
+            .then_some(())
+    })
+    .is_some()
 }
 
 /// Commit the head of request `seq`'s response as `len` sized bytes on a

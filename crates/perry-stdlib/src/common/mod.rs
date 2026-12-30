@@ -36,6 +36,13 @@ pub use handle::*;
 /// `ptr` must be null, a native handle-band value, or point to a live Perry
 /// [`StringHeader`].
 pub(crate) unsafe fn string_from_header(ptr: *const StringHeader) -> Option<String> {
+    if perry_runtime::doe::on(perry_runtime::doe::JSON_VALID) {
+        return map_string_header_bytes(ptr, |bytes| {
+            // SAFETY: `map_string_header_bytes` read these bytes behind `ptr`.
+            unsafe { perry_runtime::string::utf8_payload(ptr, bytes) }.map(str::to_owned)
+        })
+        .flatten();
+    }
     map_string_header_bytes(ptr, |bytes| {
         std::str::from_utf8(bytes).ok().map(str::to_owned)
     })
