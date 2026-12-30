@@ -801,7 +801,7 @@ mod exports_over_module_precedence_tests {
 /// resolver must consult EVERY ancestor `node_modules` (Node's algorithm),
 /// not stop at the first one found.
 mod ancestor_node_modules_tests {
-    use super::super::ancestor_node_modules_dirs;
+    use super::super::{ancestor_node_modules_dirs, node_modules_dirs_within};
 
     #[test]
     fn walk_lists_every_ancestor_node_modules_nearest_first() {
@@ -831,6 +831,25 @@ mod ancestor_node_modules_tests {
             "every ancestor node_modules, nearest first: the package-local `.bin` \
              host, then the .pnpm sibling hosting the real deps, then the project root"
         );
+    }
+
+    #[test]
+    fn a_program_with_a_root_gets_no_package_from_above_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let outer = dir.path().join("node_modules");
+        let site = dir.path().join("site");
+        let own = site.join("node_modules");
+        let start = own.join("pkg/lib");
+        std::fs::create_dir_all(&start).expect("mkdir pkg");
+        std::fs::create_dir_all(&outer).expect("mkdir outer");
+        assert_eq!(node_modules_dirs_within(&start, Some(&site)), vec![own]);
+        assert!(node_modules_dirs_within(&site.join(".next"), None).contains(&outer));
+        // Only the folders above the root are left out.
+        assert!(node_modules_dirs_within(dir.path(), Some(&site.join("x"))).is_empty());
+        let beside = dir.path().join("beside/node_modules");
+        std::fs::create_dir_all(&beside).expect("mkdir beside");
+        let from_beside = node_modules_dirs_within(&dir.path().join("beside"), Some(&site));
+        assert_eq!(from_beside, vec![beside]);
     }
 }
 

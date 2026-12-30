@@ -460,6 +460,7 @@ fn compile_args(input: &Path, output: &Path, quiet: bool) -> CompileArgs {
         geisterhand_port: None,
         minimal_stdlib: false,
         no_auto_optimize: false,
+        next: false,
         debug_symbols: false,
         native_debug: false,
         native_sanitize: None,

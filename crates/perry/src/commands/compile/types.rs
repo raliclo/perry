@@ -143,6 +143,10 @@ pub struct CompileArgs {
     #[arg(long, value_name = "PATTERN")]
     pub embed: Vec<String>,
 
+    /// Compile a finished Next.js standalone build: --next PROJECT_DIR -o OUT_DIR
+    #[arg(long)]
+    pub next: bool,
+
     /// Compile everything again instead of reusing earlier results
     #[arg(long)]
     pub no_cache: bool,

@@ -317,9 +317,26 @@ pub(super) use installed_packages::*;
 /// lowered to raw extern symbols and the link failed (undefined `_toNumber` /
 /// `_isUnsafe` across the fast-xml-parser graph).
 pub(super) fn ancestor_node_modules_dirs(start: &Path) -> Vec<PathBuf> {
+    node_modules_dirs_within(start, PACKAGES_WITHIN.get().map(PathBuf::as_path))
+}
+
+/// The folder that holds every package of the program (`--next`). Next leaves
+/// packages it does not need out of a standalone build; a `node_modules` above
+/// the copy would supply them again, the development server among them.
+static PACKAGES_WITHIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// From now on no import of a module in `root` is looked for above `root`.
+pub(super) fn keep_packages_within(root: &Path) {
+    let _ = PACKAGES_WITHIN.set(root.to_path_buf());
+}
+
+fn node_modules_dirs_within(start: &Path, root: Option<&Path>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut current = start.to_path_buf();
     loop {
+        if root.is_some_and(|root| root != current && root.starts_with(&current)) {
+            return dirs;
+        }
         // A dir literally named `node_modules` hosts packages itself; its
         // `node_modules/node_modules` join below would never exist.
         if !current.file_name().is_some_and(|n| n == "node_modules") {

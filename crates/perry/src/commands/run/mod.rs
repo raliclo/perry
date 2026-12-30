@@ -291,6 +291,7 @@ pub fn run(
         geisterhand_port: args.geisterhand_port,
         minimal_stdlib: false,
         no_auto_optimize: false,
+        next: false,
         debug_symbols: false,
         native_debug: false,
         native_sanitize: None,
