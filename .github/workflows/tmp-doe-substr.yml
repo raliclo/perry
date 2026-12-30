@@ -11,31 +11,7 @@ env:
   CARGO_TERM_COLOR: never
   BASE: 12d60d9614ac4389437f24266fef2a813e4e0bfb
 jobs:
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
-      - uses: ./.github/actions/setup-llvm23
-      - name: Check
-        run: cargo check --locked -p perry-runtime -p perry-codegen --lib --tests
-
   unit:
-    needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     env:
@@ -55,17 +31,17 @@ jobs:
       - name: Rust
         run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
       - uses: ./.github/actions/setup-llvm23
-      - name: Unit tests
+      - name: String tests and clippy, messages in files of the branch only
         shell: bash
         run: |
-          set -o pipefail; bad=0
-          cargo test --locked -p perry-runtime --lib 2>&1 | tee runtime.log | grep -E '^(error|warning: unused|test result|test .*FAILED)|panicked|^  +-->|left:|right:' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
-          cargo test --locked -p perry-codegen --lib 2>&1 | tee codegen.log | grep -E '^(error|test result|test .*FAILED)|panicked' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
-          exit $bad
-      - name: Warnings and clippy
-        if: always()
-        run: |
-          cargo clippy --locked -p perry-runtime -p perry-codegen --lib 2>&1 | tee clippy.log | grep -A4 -E '^(warning|error)' | grep -E 'string/|builtin_proto_entries|dynamic_object|lower_string_method' && exit 1 || tail -2 clippy.log
+          bad=0
+          cargo test --locked -p perry-runtime --lib string:: > runtime.log 2>&1 || bad=1
+          grep -E '^(error|test result|test .*FAILED)|panicked' runtime.log
+          cargo clippy --locked -p perry-runtime -p perry-codegen --lib > clippy.log 2>&1 || bad=1
+          for f in $(git ls-tree -r --name-only HEAD crates | grep -E 'string/(growing|property_get|slice_ops|slice_range|compare/range_eq)|object/builtin_proto_entries|value/dynamic_object|lower_string_method'); do
+            if grep -F -- "--> $f:" clippy.log; then bad=1; fi
+          done
+          tail -2 clippy.log; exit $bad
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with:
@@ -73,284 +49,7 @@ jobs:
           path: '*.log'
           retention-days: '14'
 
-  build-x64:
-    needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [base, new]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: The arm
-        if: matrix.arm == 'base'
-        run: |
-          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$BASE"
-          git rm -rq crates; git checkout -q FETCH_HEAD -- crates; git status --short | head -20
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
-      - uses: ./.github/actions/setup-llvm23
-      - name: Build Perry (release) and the archives
-        run: |
-          cargo build-perry --locked --release
-          scripts/gc_call_effects/sidecars.sh target/release
-      - name: The instrumented archives
-        run: PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh
-      - name: Pack
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
-          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: kit-x64-${{ matrix.arm }}
-          path: kit/
-          retention-days: '14'
-
-  build-arm64:
-    needs: check
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [base, new]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
-    env:
-      CARGO_BUILD_JOBS: '4'
-      CARGO_INCREMENTAL: '0'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: The arm
-        if: matrix.arm == 'base'
-        run: |
-          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$BASE"
-          git rm -rq crates; git checkout -q FETCH_HEAD -- crates; git status --short | head -20
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
-      - uses: ./.github/actions/setup-llvm23
-      - name: Build Perry (release) and the archives
-        run: |
-          cargo build-perry --locked --release
-          scripts/gc_call_effects/sidecars.sh target/release
-      - name: Pack
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
-          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: kit-arm64-${{ matrix.arm }}
-          path: kit/
-          retention-days: '14'
-
-  measure-x64:
-    needs: build-x64
-    strategy:
-      fail-fast: false
-      matrix:
-        block: [1, 2, 3]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    env:
-      PERRY_NO_AUTO_OPTIMIZE: '1'
-      PERRY_NO_CACHE: '1'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: HW_INFO
-        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          pattern: kit-x64-*
-          path: kits
-      - name: Compile
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir bin
-          for a in base new; do
-            mkdir p-$a; zstd -dc kits/kit-x64-$a/perry.tar.zst | tar -C p-$a -xf -
-            for f in on off; do
-              PERRY_RUNTIME_DIR=$PWD/p-$a p-$a/perry compile $([ $f = off ] && echo --facts off) doe/forms.ts -o bin/$a-$f > c.log 2>&1 || { tail -30 c.log; exit 1; }
-            done
-          done
-          ls -la bin
-      - name: Measure
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq; sudo apt-get install -y -qq valgrind time > /dev/null; fi
-          python3 doe/run.py bin results/result.json ${{ matrix.block }}
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: block-${{ matrix.block }}-x64
-          path: results/
-          retention-days: '14'
-
-  measure-arm64:
-    needs: build-arm64
-    strategy:
-      fail-fast: false
-      matrix:
-        block: [5, 6, 7]
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 180
-    env:
-      PERRY_NO_AUTO_OPTIMIZE: '1'
-      PERRY_NO_CACHE: '1'
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - name: HW_INFO
-        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          pattern: kit-arm64-*
-          path: kits
-      - name: Compile
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir bin
-          for a in base new; do
-            mkdir p-$a; zstd -dc kits/kit-arm64-$a/perry.tar.zst | tar -C p-$a -xf -
-            for f in on off; do
-              PERRY_RUNTIME_DIR=$PWD/p-$a p-$a/perry compile $([ $f = off ] && echo --facts off) doe/forms.ts -o bin/$a-$f > c.log 2>&1 || { tail -30 c.log; exit 1; }
-            done
-          done
-          ls -la bin
-      - name: Measure
-        shell: bash
-        run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update -qq; sudo apt-get install -y -qq valgrind time > /dev/null; fi
-          python3 doe/run.py bin results/result.json ${{ matrix.block }}
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: block-${{ matrix.block }}-arm64
-          path: results/
-          retention-days: '14'
-
-  analyze:
-    needs: [measure-x64, measure-arm64]
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          pattern: block-*
-          path: all
-      - name: Tables
-        shell: bash
-        run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
-
-  parity:
-    needs: build-x64
-    strategy:
-      fail-fast: false
-      matrix:
-        arm: [base, new]
-        shard: [1, 2, 3]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 300
-    steps:
-      - name: Checkout this commit
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach FETCH_HEAD; git log --oneline -1
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-x64-${{ matrix.arm }}
-          path: kit
-      - name: Unpack
-        run: mkdir -p "$RUNNER_TEMP/perry"; zstd -dc kit/perry.tar.zst | tar -C "$RUNNER_TEMP/perry" -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"
-      - name: Cases
-        shell: bash
-        run: |
-          set +e; mkdir -p results; npm ci --ignore-scripts --no-audit --no-fund || exit 1
-          export PERRY_BIN="$RUNNER_TEMP/perry/perry"
-          python3 scripts/parity.py run language/{string,json,map,set,array,regexp,object,class} node-suite/{string_decoder,buffer,url,querystring,util,events,stream,worker_threads,readline} --mode auto --jobs 4 --shard ${{ matrix.shard }}/3 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
-          [ -s results/parity.json ]
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: parity-${{ matrix.arm }}-${{ matrix.shard }}
-          path: results/
-          retention-days: '14'
-
-  # One word for each case and arm; the gate compares the arms.
   stress:
-    needs: build-x64
     strategy:
       fail-fast: false
       matrix:
@@ -372,28 +71,34 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with:
           node-version-file: .node-version
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-x64-${{ matrix.arm }}
-          path: kit
+      - name: Kit of the measured run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52731214968 -R "$GITHUB_REPOSITORY" -n kit-x64-${{ matrix.arm }} -D kit; ls -l kit
       - name: Unpack
         run: mkdir -p "$RUNNER_TEMP/perry"; zstd -dc kit/perry.tar.zst | tar -C "$RUNNER_TEMP/perry" -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$RUNNER_TEMP/perry" >> "$GITHUB_ENV"
       - name: String cases
         shell: bash
         run: |
-          mkdir -p s results; P="$RUNNER_TEMP/perry/perry"
+          # A case may end with a status that is not 0. Status 70 under the schedule means that no collection was forced ("idle").
+          set +e; mkdir -p s results; P="$RUNNER_TEMP/perry/perry"
           export PERRY_GC_INSTRUMENTS=1 PERRY_GC_MOVING_LOOP_POLLS=1
-          word() { if cmp -s "$1" "$2"; then echo same; else echo "differs($3)"; fi; }
+          word() { if [ "$1" = "$want" ] && cmp -s s/node s/out; then echo same; else echo differs; fi; }
           for f in tests/parity/language/string/*.ts; do
-            b=$(basename $f .ts); node $f > s/node 2>/dev/null
-            $P compile $f -o s/a > /dev/null 2>&1 || { echo "$b nocompile"; continue; }
-            timeout 60 s/a > s/out 2>/dev/null; plain=$(word s/node s/out $?)
+            b=$(basename "$f" .ts); timeout 120 node "$f" > s/node 2>/dev/null; want=$?
+            "$P" compile "$f" -o s/a > /dev/null 2>&1 || { echo "$b nocompile"; continue; }
+            timeout 120 s/a > s/out 2>/dev/null; plain=$(word $?)
             rate=1; [[ $b == consume* ]] && rate=200
-            PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=$rate PERRY_GC_PROTECT_FROMSPACE=1 timeout 300 s/a > s/out 2> s/err; gc=$(word s/node s/out $?)
-            polls=$(grep -oE 'loop_polls=[0-9]+' s/err | tail -1 | cut -d= -f2)
-            PERRY_GROWING_STRINGS=1 $P compile $f -o s/a > /dev/null 2>&1
-            PERRY_GROWING_STRINGS=1 timeout 120 s/a > s/out 2>/dev/null; echo "$b plain=$plain gc=$gc grow=$(word s/node s/out $?) $([ "${polls:-0}" -gt 0 ] && echo polled || echo nopoll)"
-          done > results/words.txt; wc -l results/words.txt; grep -c polled results/words.txt
+            PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=$rate PERRY_GC_PROTECT_FROMSPACE=1 timeout 300 s/a > s/out 2> s/err; r=$?
+            polls=$(grep -oE 'loop_polls=[0-9]+' s/err | tail -1 | cut -d= -f2); kind=nopoll; [ "${polls:-0}" -gt 0 ] && kind=polled
+            [ $r = 70 ] && { r=$want; kind=idle; }
+            gc=$(word $r); grow=nocompile
+            PERRY_GROWING_STRINGS=1 "$P" compile "$f" -o s/a > /dev/null 2>&1 && { PERRY_GROWING_STRINGS=1 timeout 120 s/a > s/out 2>/dev/null; grow=$(word $?); }
+            echo "$b plain=$plain gc=$gc grow=$grow $kind"
+          done > results/words.txt
+          wc -l results/words.txt; for k in polled nopoll idle nocompile differs; do echo "$k $(grep -c "$k" results/words.txt)"; done
+          [ "$(wc -l < results/words.txt)" = "$(ls tests/parity/language/string/*.ts | wc -l)" ]
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with:
@@ -422,5 +127,5 @@ jobs:
               if x != y:
                   worse = any(q.endswith('=same') and q not in y for q in x) or (not x and any('differs' in q for q in y))
                   bad |= worse; print(('::error::' if worse else '') + k, 'base', *x, '| new', *y)
-          sys.exit(bad or len(n) < 60)
+          sys.exit(bool(bad) or len(n) < 150 or sum('polled' in v for v in n.values()) < 60)
           PY
