@@ -16,8 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: macos, os: macos-15 }]
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        of: [{ arm: base, sha: 44d53e6c28c18ee88127583a9fdf6550f0beffff }, { arm: fix, sha: 2cd3201e2180dff8844cd0cf50306902066aae64 }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 180
     steps:
@@ -45,6 +45,10 @@ jobs:
           set -euo pipefail
           cargo build-perry --locked --release
           scripts/gc_call_effects/sidecars.sh target/release
+          if [ "$(uname -m)" = x86_64 ]; then
+            rm -rf target/release/deps target/release/build
+            PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh > instr.log 2>&1 || { echo "::warning::no instrumented archives"; tail -5 instr.log; }
+          fi
           (cd target/release && find . -maxdepth 1 -type f ! -name '*.d' > "$RUNNER_TEMP/files.txt"); tar -C target/release -czf kit.tgz -T "$RUNNER_TEMP/files.txt"
       - uses: ./.github/actions/perry/actions/upload-artifact
         with:
@@ -59,7 +63,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: macos, os: macos-15 }]
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     steps:
@@ -67,7 +71,7 @@ jobs:
         shell: bash
         env:
           CHECKOUT_TOKEN: ${{ github.token }}
-          SHA: 36a78177e75a6ff73b01d22aae1401a1c9258158
+          SHA: 2cd3201e2180dff8844cd0cf50306902066aae64
         run: |
           set -euo pipefail
           git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
@@ -93,10 +97,12 @@ jobs:
           for a in base fix; do mkdir -p "$RUNNER_TEMP/$a"; tar -C "$RUNNER_TEMP/$a" -xzf kits/$a/kit.tgz || exit 1; done; rm -r kits
           npm ci --ignore-scripts --no-audit --no-fund || exit 1
           for a in base fix; do PERRY_BIN="$RUNNER_TEMP/$a/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/$a" python3 scripts/parity.py run node-suite/stream node-suite/http node-suite/events node-suite/net --mode fast --jobs 2 --report "$PWD/results/$a.json" > results/$a.log 2>&1; tail -3 results/$a.log; done
+          export N=tests/parity/node-suite/stream/flow/flowing-after-listeners-are-removed.mjs
+          node $N > results/case.node; for a in base fix; do PERRY_NO_AUTO_OPTIMIZE=1 PERRY_RUNTIME_DIR="$RUNNER_TEMP/$a" "$RUNNER_TEMP/$a/perry" compile $N -o results/case-$a > results/case-$a.log 2>&1 && results/case-$a > results/case.$a 2>&1; rm -f results/case-$a; echo "== whole output, node against $a"; diff results/case.node results/case.$a && echo same; done
           python3 -I - <<'PY'
           import json, sys
           load = lambda a: {x['id']: x['status'] for x in json.load(open(f'results/{a}.json'))['results']}
-          base, fix = load('base'), load('fix'); bad = len(base) < 500 or base.keys() != fix.keys()
+          base, fix = load('base'), load('fix'); bad = open('results/case.node').read() != open('results/case.fix').read() or len(base) < 500 or base.keys() != fix.keys()
           print(len(base), 'cases; not passing: base', sum(s != 'pass' for s in base.values()), 'fix', sum(s != 'pass' for s in fix.values()))
           for i in ['node-suite/stream/flow/chunk-into-a-flowing-stream.mjs', 'node-suite/stream/flow/flowing-without-a-listener.mjs', 'node-suite/stream/flow/flowing-after-listeners-are-removed.mjs', 'node-suite/stream/flow/order-while-flowing.mjs', 'node-suite/stream/push/push-result-while-flowing.mjs']:
               print('NEW', i, 'base', base.get(i), 'fix', fix.get(i)); bad |= fix.get(i) != 'pass'
@@ -117,8 +123,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: macos, os: macos-15 }]
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        of: [{ arm: base, sha: 44d53e6c28c18ee88127583a9fdf6550f0beffff }, { arm: fix, sha: 2cd3201e2180dff8844cd0cf50306902066aae64 }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 180
     steps:
@@ -146,7 +152,7 @@ jobs:
       - name: All unit tests of the runtime, and clippy
         shell: bash
         run: |
-          set -uo pipefail; mkdir -p results
+          set +e; mkdir -p results
           cargo test --locked -p perry-runtime --lib > results/test.log 2>&1; r=$?
           grep -E '^test result|^error' results/test.log; grep -E '^test .* FAILED' results/test.log | sort > results/failed.txt; cat results/failed.txt
           cargo clippy --locked -p perry-runtime --lib > results/clippy.log 2>&1; c=$?; grep -E '^(warning|error)' results/clippy.log | sort | uniq -c > results/clippy.txt; tail -2 results/clippy.log
@@ -162,7 +168,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 }, { arm: fix, sha: 36a78177e75a6ff73b01d22aae1401a1c9258158 }]
+        of: [{ arm: base, sha: 44d53e6c28c18ee88127583a9fdf6550f0beffff }, { arm: fix, sha: 2cd3201e2180dff8844cd0cf50306902066aae64 }]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -182,7 +188,7 @@ jobs:
           CHECKOUT_TOKEN: ${{ github.token }}
         run: |
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 50 origin 36a78177e75a6ff73b01d22aae1401a1c9258158; git cat-file -e 7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947; rm -rf doe
+          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 50 origin 2cd3201e2180dff8844cd0cf50306902066aae64; git cat-file -e 44d53e6c28c18ee88127583a9fdf6550f0beffff; rm -rf doe
       - name: Rust
         run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt --component clippy
       - uses: ./.github/actions/setup-llvm23
@@ -196,14 +202,83 @@ jobs:
       - name: Script tier
         shell: bash
         run: |
-          mkdir -p results; python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install pyyaml; export PATH="$RUNNER_TEMP/v/bin:$PATH"
+          set +e; mkdir -p results; python3 -m venv "$RUNNER_TEMP/v" && "$RUNNER_TEMP/v/bin/pip" -q install pyyaml; export PATH="$RUNNER_TEMP/v/bin:$PATH"
           npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1
-          SKIP_COMPILE_GATES=1 BASE_SHA=7d1cb81a9e3d2c149b3bad11d6a9f35a8598c947 bash scripts/run_lint_gates.sh > results/lint.log 2>&1; grep -E '^ +FAIL' results/lint.log > results/failed.txt; cat results/failed.txt; tail -6 results/lint.log
+          SKIP_COMPILE_GATES=1 BASE_SHA=44d53e6c28c18ee88127583a9fdf6550f0beffff bash scripts/run_lint_gates.sh > results/lint.log 2>&1; grep -E '^ +FAIL' results/lint.log > results/failed.txt; cat results/failed.txt; tail -6 results/lint.log
           grep -q '^run_lint_gates: ' results/lint.log
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with:
           name: lint-${{ matrix.of.arm }}
+          path: results/
+          retention-days: '14'
+
+  # One runner for all: they queue for hours.
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 355
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: 2cd3201e2180dff8844cd0cf50306902066aae64
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" 44d53e6c28c18ee88127583a9fdf6550f0beffff "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git archive "$GITHUB_SHA" doe | tar -x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build both arms
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in "base 44d53e6c28c18ee88127583a9fdf6550f0beffff" "fix 2cd3201e2180dff8844cd0cf50306902066aae64"; do set -- $p
+            git checkout -q --detach "$2"; cargo build-perry --locked --release
+            scripts/gc_call_effects/sidecars.sh target/release
+            mkdir -p "$RUNNER_TEMP/$1"; find target/release -maxdepth 1 -type f ! -name '*.d' -exec cp {} "$RUNNER_TEMP/$1/" \;
+          done; rm -rf target/release; df -h .
+      - name: Cases, compared by name
+        shell: bash
+        run: |
+          set +e; mkdir -p results
+          npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          for a in base fix; do PERRY_BIN="$RUNNER_TEMP/$a/perry" PERRY_RUNTIME_DIR="$RUNNER_TEMP/$a" python3 scripts/parity.py run node-suite/stream node-suite/http node-suite/events node-suite/net --mode fast --jobs 2 --report "$PWD/results/$a.json" > results/$a.log 2>&1; tail -3 results/$a.log; done
+          export N=tests/parity/node-suite/stream/flow/flowing-after-listeners-are-removed.mjs
+          node $N > results/case.node; for a in base fix; do PERRY_NO_AUTO_OPTIMIZE=1 PERRY_RUNTIME_DIR="$RUNNER_TEMP/$a" "$RUNNER_TEMP/$a/perry" compile $N -o results/case-$a > results/case-$a.log 2>&1 && results/case-$a > results/case.$a 2>&1; rm -f results/case-$a; echo "== whole output, node against $a"; diff results/case.node results/case.$a && echo same; done
+          python3 -I - <<'PY'
+          import json, sys
+          load = lambda a: {x['id']: x['status'] for x in json.load(open(f'results/{a}.json'))['results']}
+          base, fix = load('base'), load('fix'); bad = open('results/case.node').read() != open('results/case.fix').read() or len(base) < 500 or base.keys() != fix.keys()
+          print(len(base), 'cases; not passing: base', sum(s != 'pass' for s in base.values()), 'fix', sum(s != 'pass' for s in fix.values()))
+          for i in ['node-suite/stream/flow/chunk-into-a-flowing-stream.mjs', 'node-suite/stream/flow/flowing-without-a-listener.mjs', 'node-suite/stream/flow/flowing-after-listeners-are-removed.mjs', 'node-suite/stream/flow/order-while-flowing.mjs', 'node-suite/stream/push/push-result-while-flowing.mjs']:
+              print('NEW', i, 'base', base.get(i), 'fix', fix.get(i)); bad |= fix.get(i) != 'pass'
+          for i in sorted(base.keys() | fix.keys()):
+              if base.get(i) != fix.get(i):
+                  worse = fix.get(i) != 'pass'; bad |= worse
+                  print(('::error::' if worse else '') + f'{i}: base {base.get(i)}, fix {fix.get(i)}')
+          sys.exit(bad)
+          PY
+      - name: Unit tests of both arms
+        if: always()
+        shell: bash
+        run: |
+          set +e; mkdir -p results
+          for p in "base 44d53e6c28c18ee88127583a9fdf6550f0beffff" "fix 2cd3201e2180dff8844cd0cf50306902066aae64"; do set -- $p
+            git checkout -q --detach "$2"; cargo test --locked -p perry-runtime --lib > results/test-$1.log 2>&1
+            echo "== $1"; grep -E '^test result|^error|^test .* FAILED' results/test-$1.log; grep -E '^test .* FAILED' results/test-$1.log | sort > results/failed-$1.txt
+          done
+          grep -q '^test result' results/test-fix.log && diff results/failed-base.txt results/failed-fix.txt
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: macos
           path: results/
           retention-days: '14'
 
@@ -235,65 +310,9 @@ jobs:
         shell: bash
         run: |
           bad=0
-          for k in unit-x64 unit-arm64 unit-macos lint; do for f in failed.txt clippy.txt; do
+          for k in unit-x64 unit-arm64 lint; do for f in failed.txt clippy.txt; do
             [ $k = lint ] && [ $f = clippy.txt ] && continue
             [ -f all/$k-base/$f ] && [ -f all/$k-fix/$f ] || { echo "::error::$k $f is missing"; bad=1; continue; }
             echo "== $k $f: base $(wc -l < all/$k-base/$f), fix $(wc -l < all/$k-fix/$f)"; diff all/$k-base/$f all/$k-fix/$f || bad=1
           done; done; exit $bad
 
-  time-macos:
-    needs: build
-    if: always() && needs.build.result != 'cancelled'
-    runs-on: macos-15
-    timeout-minutes: 330
-    steps:
-      - name: Checkout
-        shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach "$SHA"; git log --oneline -1; git archive "$GITHUB_SHA" doe | tar -x
-      - name: HW_INFO
-        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with:
-          node-version-file: .node-version
-      - name: The Next app of run 52681401415
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download 52681401415 -R "$GITHUB_REPOSITORY" -n site -D .
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-macos-base
-          path: kits/base
-      - uses: ./.github/actions/perry/actions/download-artifact
-        with:
-          name: kit-macos-fix
-          path: kits/fix
-      - name: Compile with facts off, then measure
-        shell: bash
-        env:
-          PERRY_NO_AUTO_OPTIMIZE: '1'
-          PERRY_NO_CACHE: '1'
-        run: |
-          set -euo pipefail
-          tar -xzf site.tgz; N=$PWD/apps/next
-          for a in base fix; do
-            mkdir -p "$RUNNER_TEMP/$a" $a; tar -C "$RUNNER_TEMP/$a" -xzf kits/$a/kit.tgz; out=$PWD/$a/server
-            (cd "$N" && PERRY_RUNTIME_DIR="$RUNNER_TEMP/$a" PERRY_MODULE_JOBS=1 PERRY_CODEGEN_UNIT_JOBS=1 "$RUNNER_TEMP/$a/perry" compile --facts off --no-auto-optimize server.js -o "$out" \
-              --define 'process.env.NODE_ENV="production"' --define process.env.NEXT_RUNTIME=undefined --define process.env.__NEXT_EXPERIMENTAL_REACT=undefined --define process.env.TURBOPACK=undefined > "$RUNNER_TEMP/$a.log" 2>&1) || { tail -30 "$RUNNER_TEMP/$a.log"; exit 1; }
-          done
-          python3 doe/run.py time results/result-time-off.json --arm base=base/server --arm fix=fix/server --cwd "$N" --node "node $N/server.js" --seed 10
-          mkdir all; cp -R results all/block-macos; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        if: always()
-        with:
-          name: time-macos
-          path: results/
-          retention-days: '14'
