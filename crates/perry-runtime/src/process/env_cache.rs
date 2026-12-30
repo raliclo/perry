@@ -36,6 +36,13 @@ pub(crate) fn note_foreign_code() {
     FOREIGN_CODE.store(true, Ordering::Release);
 }
 
+/// [`note_foreign_code`] for the crates that load libraries themselves, such
+/// as SQLite extensions.
+#[unsafe(no_mangle)]
+pub extern "C" fn js_process_note_foreign_code() {
+    note_foreign_code();
+}
+
 unsafe fn name_bytes<'a>(name: *const StringHeader) -> &'a [u8] {
     std::slice::from_raw_parts(crate::string::string_data(name), (*name).byte_len as usize)
 }
@@ -48,20 +55,31 @@ pub(super) unsafe fn value(
     name: *const StringHeader,
     read: impl FnOnce(*const StringHeader) -> f64,
 ) -> f64 {
+    // The instruments' census records each read (`snap_census::env_var`).
     if !crate::value::addr_class::is_above_handle_band(name as usize)
         || FOREIGN_CODE.load(Ordering::Acquire)
         || cfg!(perry_gc_instruments)
     {
         return read(name);
     }
-    let generation = ENV_GENERATION.load(Ordering::Acquire);
-    let bytes = name_bytes(name);
-    let at = bytes
-        .iter()
+    kept_or_read(name, read)
+}
+
+fn slot_of(name: &[u8]) -> usize {
+    name.iter()
         .rev()
         .take(8)
-        .fold(bytes.len(), |hash, &b| hash.wrapping_mul(31) ^ b as usize)
-        % ENTRIES;
+        .fold(name.len(), |hash, &b| hash.wrapping_mul(31) ^ b as usize)
+        % ENTRIES
+}
+
+unsafe fn kept_or_read(
+    name: *const StringHeader,
+    read: impl FnOnce(*const StringHeader) -> f64,
+) -> f64 {
+    let generation = ENV_GENERATION.load(Ordering::Acquire);
+    let bytes = name_bytes(name);
+    let at = slot_of(bytes);
     let known = TABLE.try_with(|table| match table.borrow().get(at) {
         Some(Some(e)) if e.generation == generation && *e.name == *bytes => Some(e.value),
         _ => None,
@@ -95,4 +113,21 @@ pub(super) fn scan_roots_mut(visitor: &mut crate::gc::RuntimeRootVisitor<'_>) {
             }
         }
     });
+}
+
+/// [`value`] in every build: unit tests run with the instruments on.
+#[cfg(test)]
+pub(crate) unsafe fn test_keep(name: *const StringHeader, value: f64) -> f64 {
+    kept_or_read(name, |_| value)
+}
+
+/// What the table holds for `name`, whatever its generation: other tests write
+/// the environment at the same time.
+#[cfg(test)]
+pub(crate) fn test_kept(name: &str) -> Option<f64> {
+    TABLE.with(|table| {
+        let table = table.borrow();
+        let entry = table.get(slot_of(name.as_bytes()))?.as_ref()?;
+        (*entry.name == *name.as_bytes()).then_some(entry.value)
+    })
 }

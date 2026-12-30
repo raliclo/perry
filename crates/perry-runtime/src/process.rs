@@ -78,7 +78,10 @@ pub(crate) fn install_image_environment(entries: Option<Vec<(String, String)>>) 
     environment::install_image(entries);
 }
 
+pub use env_cache::js_process_note_foreign_code;
 pub(crate) use env_cache::{note_foreign_code, note_write as note_environment_write};
+#[cfg(test)]
+pub(crate) use env_cache::{test_keep as test_keep_env_read, test_kept as test_kept_env_read};
 
 // ── env_misc re-exports (preserve `crate::process::*` paths) ────────────────
 #[cfg(windows)]
