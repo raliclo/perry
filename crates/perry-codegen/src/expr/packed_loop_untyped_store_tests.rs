@@ -5,8 +5,8 @@ use std::sync::Arc;
 use crate::codegen::{ElisionFacts, FactsArrRep, FactsElemRep, FactsRep, ProgramFactsView};
 use crate::{CompileOptions, compile_module};
 
-const SRC: &str = "export function fill(a: any, n: number): void {\n  \
-                   for (let i = 0; i < n; i++) a[i] = (i * 7) & 1023;\n}\n";
+const SRC: &str = "export function fill(a: any): void {\n  \
+                   for (let i = 0; i < 1000; i++) a[i] = (i * 7) & 1023;\n}\n";
 
 /// The code of `fill`, whose `a` has the rep `rep` when one is given.
 fn ir(rep: Option<FactsArrRep>) -> String {
@@ -37,25 +37,28 @@ fn ir(rep: Option<FactsArrRep>) -> String {
     String::from_utf8(compile_module(&module, opts).expect("compiles")).expect("UTF-8")
 }
 
-/// The preheader of the copy goes to the copy's own loop, not to the ordinary
+/// The preheader of every copy goes to the copy's own loop, not to the ordinary
 /// one: no store in the copy keeps a runtime call.
-fn assert_copy_entered(ir: &str) {
-    let at = ir
-        .find("\npacked_f64_range.loop.fast.preheader")
-        .unwrap_or_else(|| panic!("the loop has a guarded copy:\n{ir}"));
-    let block = &ir[at..at + 1 + ir[at + 1..].find("\n\n").expect("a block ends")];
-    assert!(!block.contains("label %packed_f64_range.loop.slow"), "{ir}");
+fn assert_copies_entered(ir: &str) {
+    let mut copies = 0;
+    for (at, _) in ir.match_indices("\npacked_f64_range.loop.fast.preheader") {
+        let block = &ir[at + 1..];
+        let block = &block[..block.find("\n\n").expect("a block ends")];
+        assert!(!block.contains("label %packed_f64_range.loop.slow"), "{ir}");
+        copies += 1;
+    }
+    assert!(copies > 0, "the loop has a guarded copy:\n{ir}");
 }
 
 #[test]
 fn an_untyped_receiver_enters_the_guarded_copy() {
-    assert_copy_entered(&ir(None));
+    assert_copies_entered(&ir(None));
 }
 
 /// The facts know an array of Numbers that may move and has no least length.
 #[test]
 fn a_receiver_with_an_array_rep_enters_the_guarded_copy() {
-    assert_copy_entered(&ir(Some(FactsArrRep {
+    assert_copies_entered(&ir(Some(FactsArrRep {
         elem: FactsElemRep::F64,
         floor: 0,
         dense: false,
