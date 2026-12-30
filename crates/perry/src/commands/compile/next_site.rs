@@ -18,7 +18,7 @@ use serde_json::Value;
 use super::{CompileArgs, FactsMode};
 
 /// Versions whose compiled program was compared with Node.
-const TESTED: &[&str] = &["16.4.6", "16.5.1"];
+const TESTED: &[&str] = &["16.4.6", "16.5.1", "16.5.3"];
 const PROGRAM: &str = "server-perry";
 /// Written last into OUT_DIR, so that it marks a complete copy.
 const MARKER: &str = ".perry-next";
@@ -344,7 +344,8 @@ fn lean(build: &Build) -> Result<Vec<(PathBuf, Item)>> {
         if dist.join("compiled/next-server").join(&runtime).is_file() {
             replace(
                 &format!("server/route-modules/{kind}/module.compiled.js"),
-                &|text| text.trim_end() == selector.trim_end(),
+                // By lines: a checkout with autocrlf builds the selector in with CRLF.
+                &|text| text.trim_end().lines().eq(selector.trim_end().lines()),
                 format!(
                     "\"use strict\"; module.exports = require(\"next/dist/compiled/next-server/{runtime}\");\n"
                 ),
