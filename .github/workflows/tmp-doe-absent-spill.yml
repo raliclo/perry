@@ -1,0 +1,220 @@
+name: inherited spilled values, base against branch (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/absent-spill-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        arm: [base, fix]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" 80235ee13190ce0144ce47b48129473e2172b6ab && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: The arm
+        if: matrix.arm == 'base'
+        run: git checkout -q 80235ee13190ce0144ce47b48129473e2172b6ab -- crates && git diff --cached --stat
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Programs, facts on and off
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          mkdir bin; export PERRY_RUNTIME_DIR=$PWD/target/release
+          for p in bench split edge; do for f in on off; do
+            src=doe/$p.ts; [ $p = edge ] && src=tests/parity/language/object/inherited-reads-follow-prototype-changes.ts
+            target/release/perry compile $([ $f = off ] && echo --facts off) $src -o bin/$ARM-$f.$p > c.log 2>&1 || { tail -30 c.log; exit 1; }
+          done; done
+          tar -czf bin.tgz bin; ls -la bin.tgz bin
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: bin-${{ matrix.on.arch }}-${{ matrix.arm }}
+          path: bin.tgz
+          retention-days: '14'
+
+  measure:
+    needs: programs
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        block: [1, 2]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" 80235ee13190ce0144ce47b48129473e2172b6ab && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: bin-${{ matrix.on.arch }}-*
+          path: arms
+      - name: Answers, then speed
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          for a in arms/*/bin.tgz; do tar -xzf $a; done
+          node tests/parity/language/object/inherited-reads-follow-prototype-changes.ts > node.txt
+          for b in bin/*.edge; do $b > got.txt; cmp node.txt got.txt; echo "same $b"; done | tee results/answers.txt
+          rm bin/*.edge
+          for f in on off; do for p in bench split; do cp bin/base-$f.$p bin/base2-$f.$p; done; done; ls bin | wc -l
+          python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.on.arch }}-${{ matrix.block }}
+          path: results/
+          retention-days: '14'
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, fix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" 80235ee13190ce0144ce47b48129473e2172b6ab && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: The arm
+        if: matrix.arm == 'base'
+        run: git checkout -q 80235ee13190ce0144ce47b48129473e2172b6ab -- crates && git diff --cached --stat
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build, with the instrumented archives
+        run: |
+          cargo build-perry --locked --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+          PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh "" perry-dev
+      - name: Forced collections, and each probe answer checked against the complete read
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -o pipefail; mkdir -p results
+          python3 doe/gc.py target/perry-dev results/gc.json 2>&1 | tee results/gc.txt
+      - name: Cases of the language
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e; unset PERRY_NO_AUTO_OPTIMIZE PERRY_NO_CACHE; npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          export PERRY_BIN="$PWD/target/perry-dev/perry" PERRY_RUNTIME_DIR="$PWD/target/perry-dev"
+          python3 scripts/parity.py run --suite all --filter language/object --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
+          [ -s results/parity.json ]
+      - name: The new unit test fails without the change
+        if: ${{ !cancelled() && matrix.arm == 'fix' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          f=crates/perry-runtime/src/object/layout_probe/chain_glue.rs; cp $f keep.rs
+          t() { cargo test --locked --profile perry-dev -p perry-runtime --lib -- spilled_data_of_a_short_list > one.log 2>&1; }
+          t || { tail -30 one.log; exit 1; }; grep 'has_its_slot ... ok' one.log
+          sed -i 's/&& !(\*r).object_kind().is_function_layout()/\&\& false/' $f; if cmp -s $f keep.rs; then echo '::error::nothing replaced'; exit 1; fi
+          if t; then echo '::error::passes without the change'; exit 1; fi; grep 'has_its_slot ... FAILED' one.log; cp keep.rs $f
+      - name: Unit tests of the runtime
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e
+          RUST_TEST_THREADS=4 cargo test --locked --profile perry-dev -p perry-runtime --lib --no-fail-fast > results/unit.log 2>&1
+          grep -E '^test result|^error' -A8 results/unit.log | head -60; grep -E '^test .* \.\.\. (ok|FAILED|ignored)' results/unit.log | sort > results/unit.txt
+          [ -s results/unit.txt ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: tests-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
+  lint:
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [{ arm: base, sha: 80235ee13190ce0144ce47b48129473e2172b6ab }, { arm: fix, sha: 9e917eee81ec9cf18cc2dd3f2c9628a5f0aee360 }]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ matrix.of.sha }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$SHA" "$GITHUB_SHA" 80235ee13190ce0144ce47b48129473e2172b6ab && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Gates
+        shell: bash
+        run: |
+          set +e; mkdir -p "$RUNNER_TEMP/r"; python3 -m pip install -q PyYAML==6.0.2
+          BASE_SHA="80235ee13190ce0144ce47b48129473e2172b6ab" SKIP_COMPILE_GATES=1 timeout 4000 scripts/run_lint_gates.sh > "$RUNNER_TEMP/r/lint.log" 2>&1; echo "lint $?"; tail -5 "$RUNNER_TEMP/r/lint.log"; grep -a FAIL "$RUNNER_TEMP/r/lint.log" | tee "$RUNNER_TEMP/r/lint.fail" | head -30
+          [ -s "$RUNNER_TEMP/r/lint.log" ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: lint-${{ matrix.of.arm }}
+          path: ${{ runner.temp }}/r/
+          retention-days: '14'
