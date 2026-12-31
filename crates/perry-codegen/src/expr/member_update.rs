@@ -453,19 +453,14 @@ fn lower_unguarded(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     if !crate::type_analysis::is_array_expr(ctx, object)
                         || !crate::type_analysis::is_numeric_expr(ctx, index)
                     {
-                        let complete = |ctx: &mut FnCtx<'_>| {
+                        if crate::type_analysis::is_numeric_expr(ctx, index) {
                             ctx.block().call(
                                 DOUBLE,
                                 "js_dyn_index_get",
                                 &[(DOUBLE, &obj_box), (DOUBLE, &idx_box)],
                             )
-                        };
-                        if crate::type_analysis::is_numeric_expr(ctx, index) {
-                            complete(ctx)
                         } else {
-                            // The receiver's layout answers a string or symbol
-                            // key first, as it does for `o[k]`.
-                            super::index_get::emit_keyed_probe(ctx, &obj_box, &idx_box, complete)
+                            super::index_get::lower_update_key_get(ctx, &obj_box, &idx_box)
                         }
                     } else {
                         let (Expr::IndexGet {

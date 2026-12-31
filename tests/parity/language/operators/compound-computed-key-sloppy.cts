@@ -6,6 +6,8 @@ function attempt(label: string, run: () => unknown) {
 const frozen: Record<string, number> = Object.freeze({ a: 1 }) as any;
 attempt("frozen +=", () => frozen[keys[0]] += 1);
 attempt("frozen statement", () => { frozen[keys[0]] += 1; frozen[keys[0]]++; frozen[keys[1]] ??= 1; return frozen; });
+const table: Record<number, number> = Object.freeze({ 3: 1 }) as any;
+attempt("frozen number key", () => { for (const n of [3, 4]) { table[n] += 1; table[n + 0]++; } return table; });
 const sealed: Record<string, number> = Object.seal({ a: 1 }) as any;
 attempt("sealed", () => { sealed[keys[0]] += 1; sealed[keys[1]] += 1; return sealed; });
 const base: Record<string, number> = Object.defineProperty({} as any, "a", { value: 1 });
