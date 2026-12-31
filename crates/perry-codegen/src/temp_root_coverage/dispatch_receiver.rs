@@ -264,6 +264,7 @@ fn main_ir_for_known_dispatch(name: &str, arg: Expr) -> String {
 /// rooted slot — it lives its whole life in an SSA register".
 #[test]
 fn a_dispatch_receiver_is_rooted_across_its_argument_list() {
+    let _repeated = crate::testing::RepeatedTopLevel::pin();
     under_both_lowerings(|lowering| {
         let ir = main_ir_for_dispatch("dispatch_receiver_rooted.ts", vec![allocating()]);
         let producer = first_call_result(&ir, "perry_fn_dispatch_receiver_rooted_ts__makeTagged")
@@ -385,6 +386,7 @@ fn known_class_dispatch_uses_the_same_suffix_windows() {
 /// this is the safety control for #9480's narrowed ordinary-call case.
 #[test]
 fn rest_dispatch_keeps_the_post_argument_window() {
+    let _repeated = crate::testing::RepeatedTopLevel::pin();
     under_both_lowerings(|lowering| {
         let ordinary = main_ir_for_dispatch("ordinary_dispatch_window.ts", vec![allocating()]);
         let ir = main_ir_for_dispatch_case(

@@ -1155,7 +1155,7 @@ pub(crate) fn emit_method_site_lookup(
                 (PTR, &proto),
             ],
         )
-    } else if families != 0 {
+    } else if families != 0 && !crate::verify_facts::in_cold_body() {
         use crate::expr::receiver_range::{emit_field_ptr, emit_fused_receiver_test};
         let kind_idx = ctx.new_block("msite.lookup_kind");
         let builtin_idx = ctx.new_block("msite.lookup_builtin");
@@ -1378,6 +1378,15 @@ pub(crate) fn emit_method_site_call(
     if is_function_member_key(&lookup.property) {
         return emit_function_member_call(ctx, &lookup.property, value, recv_box, lowered_args);
     }
+    if crate::verify_facts::in_cold_body() {
+        let operands = SplitCall {
+            value,
+            recv_box,
+            feedback_site,
+            method_id,
+        };
+        return emit_split_runtime_call(ctx, operands, args_buffer);
+    }
     let named_idx = ctx.new_block("msite.split_named");
     let merge_idx = ctx.new_block("msite.split_merge");
     let named_l = ctx.block_label(named_idx);
@@ -1440,13 +1449,44 @@ pub(crate) fn emit_method_site_call(
         ctx.block().br(&merge_l);
         ctx.current_block = value_idx;
     }
+    let operands = SplitCall {
+        value,
+        recv_box,
+        feedback_site,
+        method_id,
+    };
+    let r = emit_split_runtime_call(ctx, operands, args_buffer);
+    results.push((r, ctx.block().label.clone()));
+    ctx.block().br(&merge_l);
+    ctx.current_block = merge_idx;
+    let incoming: Vec<(&str, &str)> = results
+        .iter()
+        .map(|(v, l)| (v.as_str(), l.as_str()))
+        .collect();
+    ctx.block().phi(DOUBLE, &incoming)
+}
+
+struct SplitCall<'a> {
+    value: &'a str,
+    recv_box: &'a str,
+    feedback_site: &'a str,
+    method_id: &'a str,
+}
+
+/// `js_method_call_split`: calls the value the lookup read, or dispatches by
+/// name.
+fn emit_split_runtime_call(
+    ctx: &mut FnCtx<'_>,
+    call: SplitCall<'_>,
+    args_buffer: impl FnOnce(&mut FnCtx<'_>) -> (String, String),
+) -> String {
     let (args_ptr, argc) = args_buffer(ctx);
     let text = ctx.strings.pending_callee_text_operand();
     let mut operands = vec![
-        (DOUBLE, value),
-        (I64, feedback_site),
-        (DOUBLE, recv_box),
-        (I64, method_id),
+        (DOUBLE, call.value),
+        (I64, call.feedback_site),
+        (DOUBLE, call.recv_box),
+        (I64, call.method_id),
         (PTR, args_ptr.as_str()),
         (I64, argc.as_str()),
     ];
@@ -1456,15 +1496,7 @@ pub(crate) fn emit_method_site_call(
         operands.push((PTR, text.as_str()));
         "js_method_call_split_text"
     };
-    let r = ctx.block().call(DOUBLE, entry, &operands);
-    results.push((r, ctx.block().label.clone()));
-    ctx.block().br(&merge_l);
-    ctx.current_block = merge_idx;
-    let incoming: Vec<(&str, &str)> = results
-        .iter()
-        .map(|(v, l)| (v.as_str(), l.as_str()))
-        .collect();
-    ctx.block().phi(DOUBLE, &incoming)
+    ctx.block().call(DOUBLE, entry, &operands)
 }
 
 /// `call` and `apply`: the keys whose site reads the member's VALUE before
