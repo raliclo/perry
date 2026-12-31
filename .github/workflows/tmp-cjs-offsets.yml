@@ -1,0 +1,63 @@
+name: classes with wide text in CommonJS modules, tests and one Next site (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/cjs-offsets-unit-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, fix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: The base has the tests without the change
+        if: ${{ matrix.arm == 'base' }}
+        run: |
+          cd crates/perry/src/commands/compile/cjs_wrap
+          python3 - <<'P'
+          s = open('hoist_classes.rs').read()
+          a = "    text.bytes()\n        .map(|b| if b == b'\\n' { '\\n' } else { ' ' })"
+          assert s.count(a) == 1
+          open('hoist_classes.rs', 'w').write(s.replace(a, "    text.chars()\n        .map(|b| if b == '\\n' { '\\n' } else { ' ' })"))
+          P
+          git diff | cat
+      - name: Unit tests of the wrapper
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e; mkdir -p results
+          cargo test --locked --profile perry-dev -p perry --bin perry --no-fail-fast cjs_wrap > results/unit.log 2>&1
+          grep -E '^test result|^error|FAILED|wide_text' results/unit.log; grep -q '^test result' results/unit.log
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: tests-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
+
