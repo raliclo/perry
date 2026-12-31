@@ -543,6 +543,14 @@ unsafe fn own_keys_why(n: *mut ChainNode, out: &mut Vec<OwnKey>) -> u8 {
                         } else {
                             NO_LOAD
                         }
+                    } else if act == act::DATA_INLINE
+                        && load == NO_LOAD
+                        && positional_layout(&*r)
+                        && !(*r).object_kind().is_function_layout()
+                    {
+                        // An unindexed list names no load for a spilled key.
+                        let keys = (*r).keys as usize as *const crate::array::ArrayHeader;
+                        spill_slot(&*r, keys, pos).map_or(NO_LOAD, |slot| SPILL_LOAD | slot)
                     } else {
                         load
                     };

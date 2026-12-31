@@ -460,3 +460,25 @@ fn spilled_data_is_read_from_its_slot() {
         assert_spilled_reads(p, o, 0, &names);
     });
 }
+
+/// A list too short for an index names no spill slot itself, the desc's entry
+/// does. A builtin prototype keeps such a list when it gets a few more keys.
+#[test]
+fn spilled_data_of_a_short_list_has_its_slot() {
+    on_a_fresh_thread(|| unsafe {
+        let _ = crate::object::js_get_global_this();
+        let _no_move = crate::gc::GcSuppressScope::new();
+        let view = crate::typedarray::js_typed_array_new(crate::typedarray::KIND_INT16 as i32, 4.0);
+        let proto = crate::object::js_object_get_prototype_of(boxed(view as usize));
+        let p = (proto.to_bits() & POINTER_MASK) as *mut ObjectHeader;
+        let r = || record_of(super::super::test_dir(), LayoutWord((*p).parent_class_id));
+        let born = (*r()).logical_key_count as usize;
+        let names = ["late_a", "late_b", "late_c"];
+        for (i, name) in names.iter().enumerate() {
+            set(p as usize, name, i as f64 + 0.5);
+        }
+        let o = create(p as usize);
+        assert_eq!(probe_word(r()) & !PROBE_FLAGS, 0, "the list has no index");
+        assert_spilled_reads(p, o, born, &names);
+    });
+}
