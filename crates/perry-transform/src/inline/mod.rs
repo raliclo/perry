@@ -27,6 +27,7 @@ pub use loop_helper::{
 };
 mod numeric_loop;
 mod operand_order;
+mod strictness;
 mod substitute;
 mod super_detect;
 // Public re-exports (explicit named — globs don't propagate transitively
@@ -60,6 +61,7 @@ pub(crate) use exact_receivers::{
 };
 pub(crate) use factory_specialize::fresh_export_dynamic_heritage_factories;
 pub(crate) use imul::{detect_math_imul_polyfill, rewrite_imul_calls_in_stmts};
+pub(crate) use strictness::{expr_asks_strictness, keeps_meaning};
 pub(crate) use substitute::{
     collect_body_local_ids, substitute_locals, substitute_locals_in_stmts, substitute_this,
     substitute_this_in_stmts,
@@ -564,6 +566,7 @@ fn inline_functions_inner(
                 method_candidates: &method_candidates,
                 census,
                 preserve_loop_closures: false,
+                strict: module.init_is_strict,
             },
             &mut exact_receiver_facts,
             &mut next_local_id,
@@ -597,6 +600,7 @@ fn inline_functions_inner(
                 method_candidates: &method_candidates,
                 census,
                 preserve_loop_closures: false,
+                strict: func.is_strict,
             },
             &mut exact_receiver_facts,
             &mut local_id,
@@ -637,6 +641,7 @@ fn inline_functions_inner(
                     method_candidates: method_candidates_for_body,
                     census,
                     preserve_loop_closures: false,
+                    strict: method.is_strict,
                 },
                 &mut exact_receiver_facts,
                 &mut local_id,

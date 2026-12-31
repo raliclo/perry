@@ -177,6 +177,7 @@ mod tests {
                 method_candidates: &HashMap::new(),
                 census: &WriteCensus::unwritten(),
                 preserve_loop_closures: false,
+                strict: false,
             },
             &mut ExactReceiverFacts::new(),
             &mut 100,

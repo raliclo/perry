@@ -349,6 +349,8 @@ pub struct InlineScope<'a> {
     /// and recursive inlining carries it into newly spliced blocks. A kept call
     /// retains the normal effect boundary and region recheck.
     pub preserve_loop_closures: bool,
+    /// Whether the code that holds the calls is strict.
+    pub strict: bool,
 }
 
 /// Inline function and method calls in a list of statements.
@@ -1121,6 +1123,7 @@ pub fn inline_calls_in_expr(
             mutable_captures,
             is_async,
             is_generator,
+            is_strict,
             ..
         } => {
             let plain;
@@ -1141,6 +1144,7 @@ pub fn inline_calls_in_expr(
                 body,
                 InlineScope {
                     func_candidates,
+                    strict: *is_strict,
                     ..scope
                 },
                 &mut closure_exact_receiver_facts,
@@ -1392,11 +1396,13 @@ pub fn try_inline_simple_call(
         method_candidates,
         census,
         preserve_loop_closures,
+        strict,
     } = scope;
     if let Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args, .. } = expr {
         // Check for regular function call
         if let Expr::FuncRef(func_id) = callee.as_ref()
             && let Some(func) = func_candidates.get(func_id)
+            && keeps_meaning(func, strict)
         {
             if preserve_loop_closures && super::numeric_loop::introduces_closure(func) {
                 return None;
@@ -1556,6 +1562,7 @@ pub fn try_inline_simple_call(
                 // Look up the method candidate
                 if let Some(method_candidate) =
                     method_candidates.get(&(class_name, method_name.clone()))
+                    && keeps_meaning(&method_candidate.func, strict)
                 {
                     if preserve_loop_closures
                         && super::numeric_loop::introduces_closure(&method_candidate.func)
@@ -1859,11 +1866,13 @@ pub fn try_inline_call(
         method_candidates,
         census,
         preserve_loop_closures,
+        strict,
     } = scope;
     if let Expr::Call { callee, args, .. } | Expr::RegionCall { callee, args, .. } = expr {
         // Handle regular function calls
         if let Expr::FuncRef(func_id) = callee.as_ref()
             && let Some(func) = func_candidates.get(func_id)
+            && keeps_meaning(func, strict)
         {
             if preserve_loop_closures && super::numeric_loop::introduces_closure(func) {
                 return None;
@@ -1950,6 +1959,7 @@ pub fn try_inline_call(
             if let Some((class_name, obj_id_opt)) = receiver
                 && let Some(method_candidate) =
                     method_candidates.get(&(class_name, method_name.clone()))
+                && keeps_meaning(&method_candidate.func, strict)
             {
                 if preserve_loop_closures
                     && super::numeric_loop::introduces_closure(&method_candidate.func)

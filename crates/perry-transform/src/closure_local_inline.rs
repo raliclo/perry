@@ -61,7 +61,7 @@ use perry_hir::types::LocalId;
 use perry_hir::walker::{walk_expr_children, walk_expr_children_mut};
 use perry_hir::{CompareOp, Expr, Function, Module, Stmt};
 
-use crate::inline::substitute_locals;
+use crate::inline::{expr_asks_strictness, substitute_locals};
 use crate::local_occurrences::{WriteCensus, locals_used_outside_their_list};
 
 /// What the list rewrite knows about the module.
@@ -115,9 +115,10 @@ fn run_init(module: &mut Module, census: &Census, next_local_id: &mut LocalId) {
     if module.has_top_level_await {
         return;
     }
+    let strict = module.init_is_strict;
     for s in module.init.iter_mut() {
         for inner in nested_stmt_lists(s) {
-            process_stmts(inner, census, next_local_id);
+            process_stmts(inner, strict, census, next_local_id);
         }
         for_each_expr_in_stmt_mut(s, &mut |e| process_closure_bodies(e, census, next_local_id));
     }
@@ -129,15 +130,21 @@ fn run_function(f: &mut Function, census: &Census, next_local_id: &mut LocalId) 
     if f.is_async || f.is_generator {
         return;
     }
-    process_stmts(&mut f.body, census, next_local_id);
+    process_stmts(&mut f.body, f.is_strict, census, next_local_id);
 }
 
-fn process_stmts(stmts: &mut Vec<Stmt>, census: &Census, next_local_id: &mut LocalId) {
+/// `strict` is the strictness of the function that holds `stmts`.
+fn process_stmts(
+    stmts: &mut Vec<Stmt>,
+    strict: bool,
+    census: &Census,
+    next_local_id: &mut LocalId,
+) {
     // Inner lists and closure bodies first, so a nested helper is reduced in
     // its own scope before the enclosing list is examined.
     for s in stmts.iter_mut() {
         for inner in nested_stmt_lists(s) {
-            process_stmts(inner, census, next_local_id);
+            process_stmts(inner, strict, census, next_local_id);
         }
         for_each_expr_in_stmt_mut(s, &mut |e| process_closure_bodies(e, census, next_local_id));
     }
@@ -151,7 +158,7 @@ fn process_stmts(stmts: &mut Vec<Stmt>, census: &Census, next_local_id: &mut Loc
                 id,
                 init: Some(init),
                 ..
-            } => arrow_candidate(*id, init, &census.writes),
+            } => arrow_candidate(*id, init, strict, &census.writes),
             _ => None,
         };
         let Some((id, params, body_expr)) = candidate else {
@@ -200,8 +207,11 @@ fn process_stmts(stmts: &mut Vec<Stmt>, census: &Census, next_local_id: &mut Loc
 }
 
 fn process_closure_bodies(expr: &mut Expr, census: &Census, next_local_id: &mut LocalId) {
-    if let Expr::Closure { body, .. } = expr {
-        process_stmts(body, census, next_local_id);
+    if let Expr::Closure {
+        body, is_strict, ..
+    } = expr
+    {
+        process_stmts(body, *is_strict, census, next_local_id);
     }
     walk_expr_children_mut(expr, &mut |child| {
         process_closure_bodies(child, census, next_local_id)
@@ -213,6 +223,7 @@ fn process_closure_bodies(expr: &mut Expr, census: &Census, next_local_id: &mut 
 fn arrow_candidate(
     id: LocalId,
     init: &Expr,
+    strict: bool,
     writes: &WriteCensus,
 ) -> Option<(LocalId, Vec<LocalId>, Expr)> {
     let Expr::Closure {
@@ -225,6 +236,7 @@ fn arrow_candidate(
         is_arrow,
         is_async,
         is_generator,
+        is_strict,
         ..
     } = init
     else {
@@ -251,6 +263,11 @@ fn arrow_candidate(
     let [Stmt::Return(Some(expr), _)] = body.as_slice() else {
         return None;
     };
+    // An arrow with a "use strict" of its own in a sloppy function: a store in
+    // its body throws when refused, and here it would not.
+    if *is_strict != strict && expr_asks_strictness(expr) {
+        return None;
+    }
     // #10567: a param captured by a closure NESTED inside `expr` (e.g. `(f,
     // isOpt) => arr.forEach(([k, v]) => check(k, v, isOpt))`) cannot be
     // beta-reduced the way a plain read can. `rewrite_calls` clones
@@ -792,7 +809,7 @@ mod tests {
             writes: WriteCensus::of(&module),
             outside_list: locals_used_outside_their_list(&module),
         };
-        process_stmts(stmts, &census, next);
+        process_stmts(stmts, true, &census, next);
     }
 
     fn param(id: LocalId, name: &str) -> Param {
@@ -873,6 +890,35 @@ mod tests {
     const F: LocalId = 10;
     const P: LocalId = 11;
     const ENTITY: LocalId = 1;
+
+    /// `f = (o) => o.a = 1; f(entity)` in a function of either strictness.
+    #[test]
+    fn a_store_in_a_strict_arrow_stays_there_in_a_sloppy_function() {
+        for strict in [true, false] {
+            let object = Box::new(Expr::LocalGet(P));
+            let store = Expr::property_set_unsited(object, "a".into(), Box::new(Expr::Integer(1)));
+            let mut stmts = vec![
+                Stmt::Let {
+                    lexical: false,
+                    byte_offset: 0,
+                    id: F,
+                    name: "f".into(),
+                    ty: Type::Any,
+                    mutable: false,
+                    init: Some(arrow(25, vec![param(P, "o")], store, false)),
+                },
+                Stmt::Expr(call_local(F, vec![Expr::LocalGet(ENTITY)])),
+            ];
+            let mut module = Module::new("test");
+            module.init = stmts.clone();
+            let census = Census {
+                writes: WriteCensus::of(&module),
+                outside_list: locals_used_outside_their_list(&module),
+            };
+            process_stmts(&mut stmts, strict, &census, &mut 100);
+            assert_eq!(stmts.len(), if strict { 1 } else { 2 });
+        }
+    }
 
     /// The `world.set` shape after inlining: callback local, dead default
     /// guard, one direct call.

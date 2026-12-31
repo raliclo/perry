@@ -335,6 +335,8 @@ mod index_set_head_tests;
 #[cfg(test)]
 mod instanceof_imported_rhs_tests;
 #[cfg(test)]
+mod keyed_compound_store_tests;
+#[cfg(test)]
 mod method_value_shape_tests;
 #[cfg(test)]
 mod oob_nan_tests;

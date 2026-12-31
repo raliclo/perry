@@ -351,7 +351,7 @@ fn array_string_key_store_roots_both_operands_across_an_allocating_rhs() {
 fn polymorphic_index_store_roots_both_operands_across_an_allocating_rhs() {
     assert_operands_rooted_only_when_the_window_collects(
         "polymorphic_index",
-        "js_typed_feedback_object_set_index_polymorphic",
+        "js_put_value_set_dynamic",
         |value| {
             vec![
                 Stmt::Let {

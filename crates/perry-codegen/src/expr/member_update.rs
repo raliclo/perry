@@ -483,11 +483,15 @@ fn lower_unguarded(ctx: &mut FnCtx<'_>, expr: &Expr) -> Result<String> {
                     if !crate::type_analysis::is_array_expr(ctx, object)
                         || !crate::type_analysis::is_numeric_expr(ctx, index)
                     {
-                        ctx.block().call(
-                            DOUBLE,
-                            "js_dyn_index_get",
-                            &[(DOUBLE, &obj_box), (DOUBLE, &idx_box)],
-                        )
+                        if crate::type_analysis::is_numeric_expr(ctx, index) {
+                            ctx.block().call(
+                                DOUBLE,
+                                "js_dyn_index_get",
+                                &[(DOUBLE, &obj_box), (DOUBLE, &idx_box)],
+                            )
+                        } else {
+                            super::index_get::lower_update_key_get(ctx, &obj_box, &idx_box)
+                        }
                     } else {
                         let (Expr::IndexGet {
                             object: read_object,
