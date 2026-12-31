@@ -187,13 +187,8 @@ pub(super) fn lower(
 
     ctx.current_block = fast_idx;
     for (id, value) in &entry {
-        // An `i32` where it is enough: LLVM then keeps the loop in 32 bits.
-        let narrow = plan.narrow.contains(id);
-        let slot = Slot {
-            address: ctx.func.alloca_entry(if narrow { I32 } else { I64 }),
-            narrow,
-        };
-        slot.store(ctx, value);
+        let slot = ctx.func.alloca_entry(I64);
+        ctx.block().store(I64, value, &slot);
         lane.slots.insert(*id, slot);
     }
     let parts = (condition.expect("matched"), update, body);
@@ -226,7 +221,7 @@ pub(super) fn lower(
 
     ctx.current_block = exit_idx;
     for (id, _) in &plan.written {
-        let value = lane.slots[id].load(ctx);
+        let value = ctx.block().load(I64, &lane.slots[id]);
         store_back(ctx, *id, &value);
     }
     ctx.block().br(&merge_label);
@@ -309,34 +304,6 @@ fn store_back(ctx: &mut FnCtx<'_>, id: u32, value: &str) {
     }
 }
 
-/// The alloca of a written local, whose values all fit it.
-struct Slot {
-    address: String,
-    /// An `i32`, not an `i64`.
-    narrow: bool,
-}
-
-impl Slot {
-    fn load(&self, ctx: &mut FnCtx<'_>) -> String {
-        let blk = ctx.block();
-        if !self.narrow {
-            return blk.load(I64, &self.address);
-        }
-        let low = blk.load(I32, &self.address);
-        blk.sext(I32, &low, I64)
-    }
-
-    fn store(&self, ctx: &mut FnCtx<'_>, value: &str) {
-        let blk = ctx.block();
-        if !self.narrow {
-            blk.store(I64, value, &self.address);
-            return;
-        }
-        let low = blk.trunc(I64, value, I32);
-        blk.store(I32, &low, &self.address);
-    }
-}
-
 /// A receiver of the clone.
 struct Text {
     handle: String,
@@ -351,8 +318,8 @@ struct Text {
 /// Where the clone keeps its values.
 #[derive(Default)]
 struct Lane {
-    /// Written locals.
-    slots: BTreeMap<u32, Slot>,
+    /// Written locals: an `i64` alloca each.
+    slots: BTreeMap<u32, String>,
     /// Locals the loop only reads: their value.
     inputs: BTreeMap<u32, String>,
     strings: BTreeMap<u32, Text>,
@@ -388,7 +355,7 @@ impl Lane {
 
     fn local(&self, ctx: &mut FnCtx<'_>, id: u32) -> String {
         match self.slots.get(&id) {
-            Some(slot) => slot.load(ctx),
+            Some(slot) => ctx.block().load(I64, slot),
             None => self.inputs[&id].clone(),
         }
     }
@@ -490,7 +457,7 @@ impl Lane {
             Node::Read(id) => self.local(ctx, id),
             Node::Write(id, value) => {
                 let v = self.value(ctx, value);
-                self.slots[&id].store(ctx, &v);
+                ctx.block().store(I64, &v, &self.slots[&id]);
                 v
             }
             Node::Step { id, op, prefix } => {
@@ -500,7 +467,7 @@ impl Lane {
                     UpdateOp::Increment => blk.add(I64, &old, "1"),
                     UpdateOp::Decrement => blk.sub(I64, &old, "1"),
                 };
-                self.slots[&id].store(ctx, &new);
+                blk.store(I64, &new, &self.slots[&id]);
                 if prefix { new } else { old }
             }
             Node::Sequence(items) => {

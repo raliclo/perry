@@ -90,9 +90,6 @@ pub(super) enum Bound {
 pub(super) struct Plan {
     /// Every local the loop writes, with the interval it stays in.
     pub(super) written: Vec<(u32, Span)>,
-    /// Those of them that hold an int32 after each single write as well, not
-    /// only at the head of an iteration.
-    pub(super) narrow: Ids,
     /// Locals the loop reads and never writes: int32 at entry.
     pub(super) inputs: Vec<u32>,
     /// Locals used only as the string of `charCodeAt` or `length`.
@@ -326,8 +323,6 @@ struct Walk<'p> {
     state: State,
     /// The counter is still the value that `c < bound` tested.
     fresh: bool,
-    /// Locals that some write leaves outside int32.
-    wide: Ids,
 }
 
 impl Walk<'_> {
@@ -338,9 +333,6 @@ impl Walk<'_> {
     fn set(&mut self, id: u32, span: Span) {
         debug_assert!(self.written.contains(&id));
         self.state.insert(id, span);
-        if !span.fits_i32() {
-            self.wide.insert(id);
-        }
         self.fresh &= id != self.counter;
     }
 
@@ -597,7 +589,6 @@ pub(super) fn plan(condition: &Expr, update: Option<&Expr>, body: &[Stmt]) -> Op
             counter: *counter,
             state: head.clone(),
             fresh: true,
-            wide: Ids::new(),
         };
         // The body runs only where `c < bound` held.
         let tested = walk.local(*counter);
@@ -610,15 +601,9 @@ pub(super) fn plan(condition: &Expr, update: Option<&Expr>, body: &[Stmt]) -> Op
         let mut next = join(&head, &walk.state);
         if next == head {
             let written: Vec<(u32, Span)> = head.into_iter().collect();
-            let narrow = written
-                .iter()
-                .filter(|(id, span)| span.fits_i32() && !walk.wide.contains(id))
-                .map(|(id, _)| *id)
-                .collect();
             let inputs = names.reads.difference(&names.written).copied().collect();
             return Some(Plan {
                 written,
-                narrow,
                 inputs,
                 receivers: names.receivers.into_iter().collect(),
                 indexed: names.indexed.into_iter().collect(),
