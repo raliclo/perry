@@ -1,0 +1,50 @@
+name: code that runs once, two cases again (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/run-once-flake-1231']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  again:
+    strategy:
+      fail-fast: false
+      matrix: { part: [1, 2] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env: { PERRY_NO_AUTO_OPTIMIZE: '1', PERRY_NO_CACHE: '1', GH_TOKEN: '${{ github.token }}', KITS: '52990095419' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          set +e; mkdir -p results
+          for s in base new; do gh run download "$KITS" -R "$GITHUB_REPOSITORY" -n kit-x64-$s -D kit-$s; mkdir p-$s; zstd -dc kit-$s/perry.tar.zst | tar -C p-$s -xf -
+            for c in zlib/stream-input-transferred child_process/spawn-reactor http/server/unique-headers-set http/server/http-server-registration-order; do PERRY_RUNTIME_DIR=$PWD/p-$s p-$s/perry compile tests/parity/node-suite/$c.ts -o results/$s-$(basename $c) > /dev/null 2>&1; done; done
+          for load in 0 8; do
+            for i in $(seq $load); do (timeout 1500 sh -c 'while :; do :; done') & done
+            for i in $(seq 150); do for s in base new; do for c in stream-input-transferred spawn-reactor unique-headers-set http-server-registration-order; do
+              case $c in unique*|http*) [ $i -gt 5 ] && continue;; esac
+              echo "load$load $c $s $(timeout 100 results/$s-$c 2>&1 | grep -v '^killed' | md5sum | cut -c1-6)"
+            done; done; done
+          done | sort | uniq -c | tee results/again.txt
+          for c in stream-input-transferred spawn-reactor unique-headers-set http-server-registration-order; do echo "node $c $(node tests/parity/node-suite/*/$c.ts 2>/dev/null | grep -v '^killed' | md5sum | cut -c1-6) $(node $(find tests/parity/node-suite -name $c.ts) 2>/dev/null | grep -v '^killed' | md5sum | cut -c1-6)"; done | tee -a results/again.txt
+          rm -f results/base-* results/new-*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'again-${{ matrix.part }}', path: results/, retention-days: 14 }
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - run: cargo test --locked --profile perry-dev -p perry-codegen --lib 2>&1 | grep -E 'FAILED|^test result|unique_headers|^error'
