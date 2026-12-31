@@ -846,9 +846,6 @@ pub extern "C" fn js_dyn_index_set_strict(obj: f64, index: f64, value: f64, stri
                 )
             };
         }
-        if unsafe { crate::buffer::named_key::try_put(obj, index, value) } {
-            return value;
-        }
         let target = if jsval.is_pointer() {
             obj
         } else {
