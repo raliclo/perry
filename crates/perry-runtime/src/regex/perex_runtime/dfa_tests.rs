@@ -442,3 +442,103 @@ fn a_declined_capture_pass_is_not_repeated() {
     }
     assert_eq!(passes, 1, "{passes} sticky capture passes");
 }
+
+/// A match that begins at the search's start is read by one capture pass; a
+/// program whose matches keep beginning later is no longer tried there, and
+/// one that begins there again takes that back. Every answer is the
+/// evaluator's.
+#[test]
+fn a_match_at_the_searchs_start_is_read_by_one_pass() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let pattern = "(\\d+)-(\\d+)(x)?";
+    let passes_of = |subjects: &[&str]| {
+        let before = DFA_CAPTURE_PASSES.with(std::cell::Cell::get);
+        let found = DFA_ANSWERS.with(std::cell::Cell::get);
+        let runs = searched(pattern, "", subjects, CaptureMode::All);
+        let passes = DFA_CAPTURE_PASSES.with(std::cell::Cell::get) - before;
+        let found = DFA_ANSWERS.with(std::cell::Cell::get) - found;
+        for (n, (got, _)) in runs.iter().enumerate() {
+            let (_, reference) = both(pattern, "", subjects[n], 0, CaptureMode::All);
+            assert_eq!(*got, reference, "{:?}", subjects[n]);
+        }
+        (passes, found)
+    };
+    // Warm the storage; `both` searches the same shared program once each.
+    passes_of(&["1-2"; 4]);
+    assert_eq!(passes_of(&["10-20 tail", "1-2x", "7-8"]), (3, 0));
+    // The first character rules a start out: only the ordinary two passes.
+    assert_eq!(passes_of(&["a 1-2", "b 3-4x"]).0, 2);
+    // Starts that fail later are given up after a few.
+    passes_of(&["1-2"; 4]);
+    let late = ["5 1-2"; 12];
+    let (passes, found) = passes_of(&late);
+    assert_eq!(found, 12);
+    assert_eq!(passes, 14);
+    assert_eq!(passes_of(&["5 1-2"]).0, 1);
+    // A program that never matched at a start is not tried at one, so what a
+    // failed try could meet there does not count against it.
+    let program = "(?:(q)|(q)x|(7))-(\\d)";
+    let before = DFA_CAPTURE_ANSWERS.with(std::cell::Cell::get);
+    let runs = searched(program, "", &["q 7-1", "q 7-2", "q 7-3"], CaptureMode::All);
+    assert!(runs.iter().all(|(got, _)| got.is_some()));
+    assert_eq!(DFA_CAPTURE_ANSWERS.with(std::cell::Cell::get) - before, 3);
+    // A match at the start is found by the ordinary search first, then tried.
+    passes_of(&["1-2"; 3]);
+    assert_eq!(passes_of(&["1-2", "3-4"]), (2, 0));
+}
+
+/// The same comparison over generated programs and subjects, from every start,
+/// with one program's storage kept across its searches.
+#[test]
+fn generated_searches_agree_with_the_evaluator() {
+    let _lock = crate::gc::global_side_table_test_lock();
+    let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut pick = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x % n as u64) as usize
+    };
+    let atoms = [
+        "a",
+        "b",
+        "-",
+        "\\d",
+        "[ab]",
+        "(a)",
+        "(b|-)",
+        "(\\d+)",
+        "(a*)",
+        "(?:(a)|b)",
+        ".",
+        "\\b",
+        "(?:a(b)?)",
+        "(\\w)",
+        "$",
+        "^",
+    ];
+    let counts = ["", "", "", "?", "*", "+", "??", "*?", "{2}"];
+    for _ in 0..400 {
+        let mut pattern = String::new();
+        for _ in 0..1 + pick(5) {
+            let atom = atoms[pick(atoms.len())];
+            pattern.push_str(atom);
+            if !matches!(atom, "\\b" | "$" | "^") {
+                pattern.push_str(counts[pick(counts.len())]);
+            }
+        }
+        let flags = ["", "", "i", "m", "y", "u", "s"][pick(7)];
+        for _ in 0..4 {
+            let subject: String = (0..pick(14))
+                .map(|_| ["a", "b", "-", "1", "2", " ", "\n", "A", "é"][pick(9)])
+                .collect();
+            for start in 0..=subject.encode_utf16().count() {
+                let (first, reference) = both(&pattern, flags, &subject, start, CaptureMode::All);
+                assert_eq!(
+                    first, reference,
+                    "/{pattern}/{flags} on {subject:?} from {start}"
+                );
+            }
+        }
+    }
+}

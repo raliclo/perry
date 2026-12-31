@@ -37,12 +37,22 @@ struct ProgramCell {
     /// Nonzero once the program's first search for storage found its minimum
     /// larger than [`DFA_MAX_WORDS`].
     dfa_unavailable: usize,
+    /// Whether the last searches for groups found their match at the search's
+    /// start: one more for each that did, up to [`EARLY_STARTS`], one less for
+    /// each that did not. Above zero the next one reads the groups there first.
+    /// A guess about speed only, never about the answer.
+    early_starts: usize,
     // Immediately followed by word_count initialized u32 words.
 }
 
 /// The most cache words a program may be given: a program whose automaton
 /// needs more than this is searched by the evaluator alone.
 const DFA_MAX_WORDS: usize = 64 * 1024;
+
+/// So many matches past the search's start in a row end the tries there. A
+/// program that never matched at one is not tried at all: a try could meet two
+/// ways to match that no real match of the program has.
+const EARLY_STARTS: usize = 2;
 
 /// SNAP census (design §2.10.16 R2): the immutable program words of the cell
 /// at `cell`, the content that names it. Instrumented builds only; the only
@@ -137,6 +147,37 @@ pub(crate) unsafe fn cell_dfa_cache<'a>(
             return None;
         }
         Some(&mut [])
+    }
+}
+
+/// Whether a search of `program` for its groups should try its own start
+/// first.
+///
+/// # Safety
+/// As [`cell_dfa_cache`].
+#[inline(always)]
+pub(crate) unsafe fn cell_tries_start(program: perex::program::Program<'_>) -> bool {
+    unsafe {
+        let cell = program.words().as_ptr().cast::<ProgramCell>().sub(1);
+        (*cell).early_starts > 0
+    }
+}
+
+/// Record whether a match of `program` began at its search's start.
+///
+/// # Safety
+/// As [`cell_dfa_cache`].
+#[inline(always)]
+pub(crate) unsafe fn cell_note_start(program: perex::program::Program<'_>, at_start: bool) {
+    unsafe {
+        let cell = program.words().as_ptr().cast::<ProgramCell>().sub(1) as *mut ProgramCell;
+        let early = (*cell).early_starts;
+        // A scalar store beside the words, as the register count's.
+        (*cell).early_starts = if at_start {
+            (early + 1).min(EARLY_STARTS)
+        } else {
+            early.saturating_sub(1)
+        };
     }
 }
 
@@ -483,6 +524,7 @@ unsafe fn init_program_cell(cell: *mut ProgramCell, words: usize) {
         std::ptr::addr_of_mut!((*cell).registers_plus_one).write(0);
         std::ptr::addr_of_mut!((*cell).dfa).write(std::ptr::null_mut());
         std::ptr::addr_of_mut!((*cell).dfa_unavailable).write(0);
+        std::ptr::addr_of_mut!((*cell).early_starts).write(0);
     }
 }
 

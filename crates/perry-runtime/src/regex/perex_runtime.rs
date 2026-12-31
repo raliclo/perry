@@ -1053,6 +1053,24 @@ fn tries_one_start(words: &[u32]) -> bool {
             .is_some_and(|w| w & PROGRAM_START_ANCHORED != 0)
 }
 
+/// Whether `bytes` at `start` can begin a match: word 7's low bits describe
+/// the first ASCII character a match consumes (perex `docs/candidate.md`):
+/// zero when a match may be empty, one when no ASCII character begins one, or
+/// `2 | lo << 8 | hi << 16`. Only a guess about where to look first rests on it.
+#[inline(always)]
+fn may_begin(words: &[u32], bytes: &[u8], start: usize) -> bool {
+    let descriptor = words
+        .get(PROGRAM_DESCRIPTOR_WORD)
+        .map_or(1, |w| w & 0xff_ffff);
+    match descriptor {
+        0 => true,
+        1 => false,
+        _ => bytes
+            .get(start)
+            .is_some_and(|b| ((descriptor >> 8) as u8..=(descriptor >> 16) as u8).contains(b)),
+    }
+}
+
 /// Ask Perex's exact literal-prefix executor first, then the program cell's
 /// lazy automaton (`perex::dfa`), for the bounds of the
 /// match at or after `start`. The automaton and the evaluator are two exact
@@ -1111,6 +1129,40 @@ where
             return capture_pass(program, input, cache, start, budget, memory, captures)
                 .map(Bounds::OneStart);
         }
+        let groups_wanted = matches!(mode, CaptureMode::All) && groups;
+        // The leftmost match is the one that begins at the search's start when
+        // there is one, so its groups can be read before its bounds: one walk
+        // instead of three (forward, back for the start, groups). When none
+        // begins there the ordinary search runs as if this had not, from the
+        // same budget. The walk reads no further than that search does: until
+        // the text ends or no path from this start is alive, the search must
+        // follow the same paths.
+        if groups_wanted
+            && !cache.is_empty()
+            && !dfa::captures_declined(cache)
+            // SAFETY: as for the cache above.
+            && unsafe { super::perex_owner::cell_tries_start(program) }
+            && input
+                .ascii_bytes()
+                .is_some_and(|bytes| may_begin(program.words(), bytes, start))
+        {
+            let entry = *budget;
+            if let Ok(Captured::Match(span)) =
+                capture_pass(program, input, &mut *cache, start, budget, memory, captures)
+            {
+                // SAFETY: as for the cache above.
+                unsafe { super::perex_owner::cell_note_start(program, true) };
+                return Ok(Bounds::OneStart(Captured::Match(span)));
+            }
+            *budget = entry;
+            *captures = None;
+            // The pass may have replaced the program's storage.
+            // SAFETY: as above; no earlier reference is used again.
+            let Some(current) = (unsafe { super::perex_owner::cell_dfa_cache(program) }) else {
+                return Ok(Bounds::Declined);
+            };
+            cache = current;
+        }
         let found = loop {
             let found = dfa::find(program, input, start, &mut *cache, budget);
             if let Ok(dfa::Found::Declined(why)) = found
@@ -1127,6 +1179,10 @@ where
         }
         match found {
             Ok(dfa::Found::Match(span)) => {
+                if groups_wanted {
+                    // SAFETY: as for the cache above.
+                    unsafe { super::perex_owner::cell_note_start(program, span.start() == start) };
+                }
                 Ok(Bounds::Match(span, groups, !dfa::captures_declined(cache)))
             }
             Ok(dfa::Found::NoMatch) => Ok(Bounds::NoMatch),
