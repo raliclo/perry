@@ -1718,7 +1718,12 @@ fn wrap_form(
         (lines, ranges)
     };
 
-    let reloaded_classes: Vec<(&str, std::ops::Range<usize>)> = if reloads && !flat {
+    let reloaded_classes: Vec<(&str, std::ops::Range<usize>)> = if reloads
+        && !flat
+        // EXPERIMENT: the blanked class is shorter than its text when that has
+        // characters of several bytes, and the edit below then cuts what follows.
+        && source.is_ascii()
+    {
         (top_level.classes.iter())
             .filter(|class| hoisted_class_names.contains(&class.name))
             .map(|class| (&*class.name, class.range.clone()))
