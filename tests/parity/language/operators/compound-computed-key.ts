@@ -93,6 +93,12 @@ attempt("frozen index +=", () => frozen[keys[2]] += 1);
 attempt("frozen ++", () => frozen[keys[0]]++);
 attempt("frozen ??= keeps", () => frozen[keys[0]] ??= 1);
 attempt("frozen adds", () => frozen[keys[1]] ??= 1);
+const table3: Record<number, number> = Object.freeze({ 3: 1 }) as any;
+for (const n of [3, 4]) {
+  attempt("frozen number key +=", () => table3[n] += 1);
+  attempt("frozen number key ++", () => table3[n]++);
+  attempt("frozen number key statement", () => { table3[n] += 1; return 0; });
+}
 const readonly: Record<string, number> = Object.defineProperty({ b: 1 } as any, "a", { value: 1 });
 attempt("readonly +=", () => readonly[keys[0]] += 1);
 attempt("readonly neighbour", () => readonly[keys[1]] += 1);

@@ -711,6 +711,21 @@ fn lower_object_keyed_store(
             )
         },
         |ctx, vals, (val_double, _val_bits)| {
+            if is_numeric_expr(ctx, index) {
+                // A Number names no atom of the layout: the complete store
+                // answers an element first.
+                return Ok(ctx.block().call(
+                    DOUBLE,
+                    "js_put_value_set",
+                    &[
+                        (DOUBLE, &vals[0]),
+                        (DOUBLE, &vals[1]),
+                        (DOUBLE, &val_double),
+                        (DOUBLE, &vals[0]),
+                        (I32, strict),
+                    ],
+                ));
+            }
             super::proxy_reflect::lower_put_value_dyn_ic_inline(
                 ctx,
                 &vals[0],
