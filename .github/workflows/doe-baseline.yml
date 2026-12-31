@@ -1,0 +1,179 @@
+name: baseline, Perry against Node by layer (fork only)
+
+# A repeatable measurement, not a test and not a release. How to run it: doe/README.md.
+on:
+  push:
+    branches: ['doe/baseline-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  # The one line to edit: a branch or a commit of this fork to measure against main. 'main' measures main twice (A/A): the noise.
+  SECOND_REF: 'main'
+  # Empty, or the id of an earlier run whose programs are measured again without a build.
+  REUSE_RUN: ''
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+concurrency:
+  group: doe-baseline
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.p.outputs.build }}
+      a: ${{ steps.p.outputs.a }}
+      b: ${{ steps.p.outputs.b }}
+      run: ${{ steps.p.outputs.run }}
+    steps:
+      - &checkout
+        name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ matrix.of.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
+      - id: p
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha() { gh api "repos/$1/commits/$2" --jq .sha; }
+          if [ -n "$REUSE_RUN" ]; then
+            gh run download "$REUSE_RUN" -R "$GITHUB_REPOSITORY" -n arms -D old; a=$(jq -r .a old/arms.json); b=$(jq -r .b old/arms.json); build='[]'
+          elif [ "$SECOND_REF" = main ]; then a=$(sha PerryTS/perry main); b=$a; build="[{\"arm\":\"a\",\"sha\":\"$a\"}]"
+          else
+            # Against the commit of main that the branch starts from, so that only the branch differs.
+            b=$(sha "$GITHUB_REPOSITORY" "$SECOND_REF"); a=$(gh api "repos/PerryTS/perry/compare/main...${GITHUB_REPOSITORY_OWNER}:$b" --jq .merge_base_commit.sha)
+            build="[{\"arm\":\"a\",\"sha\":\"$a\"},{\"arm\":\"b\",\"sha\":\"$b\"}]"
+          fi
+          mkdir arms; printf '{"a":"%s","b":"%s","node":"26.12.1"}\n' "$a" "$b" | tee arms/arms.json
+          { echo "a=$a"; echo "b=$b"; echo "build=$build"; echo "run=${REUSE_RUN:-$GITHUB_RUN_ID}"; } | tee -a "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: arms, path: arms/, retention-days: '90' }
+
+  # The scripts with Node in all three arms, while Perry is being built: an error in them shows early.
+  selftest:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services: &pg
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env: &pgenv { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC }
+    steps:
+      - *checkout
+      - &hw
+        name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - &node
+        uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: Every phase, short, Node only
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; bash doe/apps.sh apps/a > apps.log 2>&1 || { tail -40 apps.log; exit 1; }
+          echo '{"a":"node","b":"node","node":"node"}' > results/arms.json; mkdir block; bad=0
+          for p in check time memory count profile; do python3 doe/measure.py $p apps results/$p.json --node-only --scale 0.05 --rounds 2 --minutes 6 || bad=1; done
+          mv results block/block-0; python3 -I doe/analyze.py block | tee -a "$GITHUB_STEP_SUMMARY"; exit $bad
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        of: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - *hw
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Compile the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/apps.sh apps "$PWD/target/release"
+          mkdir up; tar -cf - apps | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'apps-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
+
+  measure:
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    services: *pg
+    env: *pgenv
+    steps:
+      - *checkout
+      - *hw
+      - *node
+      - name: The programs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+          A: ${{ needs.plan.outputs.a }}
+          B: ${{ needs.plan.outputs.b }}
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; mkdir apps
+          get() { gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n apps-$1 -D down-$1; zstd -dc down-$1/apps.tar.zst | tar -xf - -C down-$1; mv down-$1/apps apps/$1; rm -r down-$1; }
+          get a; if [ "$A" = "$B" ]; then cp -R apps/a apps/b; else get b; fi
+          docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
+          mkdir wire; node apps/a/record.cjs wire; cmp wire/100.bin doe/kit/wire/100.bin; cmp wire/1000.bin doe/kit/wire/1000.bin
+          printf '{"a":"%s","b":"%s","node":"26.12.1"}\n' "$A" "$B" > results/arms.json
+      - name: Answers
+        run: python3 doe/measure.py check apps results/check.json --shard ${{ matrix.block }}
+      - name: Time
+        if: '!cancelled()'
+        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 5 --minutes 26
+      - name: Memory
+        if: '!cancelled()'
+        run: python3 doe/measure.py memory apps results/memory.json --seed ${{ matrix.block }} --shard ${{ matrix.block }} --rounds 3 --minutes 12
+      - name: Profile
+        if: '!cancelled()'
+        run: python3 doe/measure.py profile apps results/profile.json --shard ${{ matrix.block }} --minutes 8
+      - name: Instructions
+        if: '!cancelled()'
+        run: python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 12
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'block-${{ matrix.block }}', path: results/, retention-days: '90' }
+
+  report:
+    needs: [plan, measure]
+    if: always() && needs.measure.result != 'skipped'
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with: { pattern: block-*, path: all }
+      - name: Report
+        shell: bash
+        run: set -o pipefail; python3 -I doe/analyze.py all | tee report.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: report, path: report.md, retention-days: '90' }
