@@ -682,6 +682,62 @@ fn lower_object_index_set_put_value(
     )
 }
 
+/// `object[index] = value` through the keyed store of a plain assignment
+/// (`js_put_value_set_dynamic`): the receiver's layout answers a key it lists,
+/// and any other key or receiver takes the complete `[[Set]]` with the
+/// assignment's own `Throw` flag. The entry reports a nullish receiver itself.
+///
+/// #7639: receiver and key are ordinary heap values with no root of their own,
+/// and the value may be arbitrary user code, so both are re-read below it.
+fn lower_object_keyed_store(
+    ctx: &mut FnCtx<'_>,
+    object: &Expr,
+    index: &Expr,
+    value: &Expr,
+    assignment_strict: bool,
+) -> Result<String> {
+    let strict = if assignment_strict { "1" } else { "0" };
+    let named = perry_hir::builtin_write_flag::is_named_key(index);
+    rooting::with_operands_rooted_across(
+        ctx,
+        &[object, index],
+        &[value],
+        |ctx| {
+            lower_value_for_dynamic_index_set(
+                ctx,
+                value,
+                "index_set.dynamic_value_bits",
+                "polymorphic_index_set_helper_edge",
+            )
+        },
+        |ctx, vals, (val_double, _val_bits)| {
+            if is_numeric_expr(ctx, index) {
+                // A Number names no atom of the layout: the complete store
+                // answers an element first.
+                return Ok(ctx.block().call(
+                    DOUBLE,
+                    "js_put_value_set",
+                    &[
+                        (DOUBLE, &vals[0]),
+                        (DOUBLE, &vals[1]),
+                        (DOUBLE, &val_double),
+                        (DOUBLE, &vals[0]),
+                        (I32, strict),
+                    ],
+                ));
+            }
+            super::proxy_reflect::lower_put_value_dyn_ic_inline(
+                ctx,
+                &vals[0],
+                &vals[1],
+                &val_double,
+                strict,
+                named,
+            )
+        },
+    )
+}
+
 pub(crate) fn lower(
     ctx: &mut FnCtx<'_>,
     expr: &Expr,
@@ -1897,187 +1953,9 @@ fn lower_unguarded(
                     assignment_strict,
                 );
             }
-            if is_string_expr(ctx, index) {
-                // #9459 / #9495: as above. #7154 / #7639: the KEY sits in the
-                // same rooting window as the receiver -- a non-literal string
-                // key is an ordinary heap string with no registered root of its
-                // own, and `o[f()] = 1` lowers the receiver before an allocating
-                // key. The helper roots both as one operand group.
-                return lower_object_index_set_put_value(
-                    ctx,
-                    object,
-                    index,
-                    value,
-                    assignment_strict,
-                    "object[string_index]",
-                );
-            }
-            // Fallback with runtime STRING_TAG check, matching IndexGet.
-            // Layout: first runtime-check whether the index is a Symbol
-            // (POINTER_TAG with SYMBOL_MAGIC). If so, dispatch to the
-            // symbol-property side table. Otherwise fall through to the
-            // string/numeric dispatch.
-            //
-            // #7639: both operands of this arm need a store-operand guard, as every sibling arm above
-            // has (#7154). It is the most exposed of them all — it is reached precisely when NOTHING
-            // about the receiver or the key is statically known, so both are
-            // ordinary heap values by default, and both are consumed after
-            // `lower_value_for_dynamic_index_set` has lowered arbitrary user
-            // code. `js_object_set_symbol_property` takes the receiver box
-            // directly and the string arm masks the key to a `StringHeader*`,
-            // so an evacuating minor in the RHS lands the write on a stale
-            // object under a stale key. `m[k] = f()` on an `any`-typed `m`
-            // reaches it.
-            rooting::with_operands_rooted_across(
-                ctx,
-                &[object.as_ref(), index.as_ref()],
-                &[value.as_ref()],
-                |ctx| {
-                    lower_value_for_dynamic_index_set(
-                        ctx,
-                        value,
-                        "index_set.dynamic_value_bits",
-                        "polymorphic_index_set_helper_edge",
-                    )
-                },
-                |ctx, vals, (val_double, _val_bits)| {
-                    let (obj_box, idx_box) = (vals[0].clone(), vals[1].clone());
-                    let obj_bits = ctx.block().bitcast_double_to_i64(&obj_box);
-                    super::property_set::emit_nullish_write_guard(ctx, &obj_bits, "index", "iset");
-                    let feedback_site_id = emit_typed_feedback_register_site(
-                        ctx,
-                        TypedFeedbackKind::ArrayElement,
-                        "index_set",
-                        TypedFeedbackContract::polymorphic_index_set(),
-                    );
-                    // Symbol check: js_is_symbol returns 1 if idx_box is a Symbol.
-                    let is_sym_i32 = ctx.block().call(I32, "js_is_symbol", &[(DOUBLE, &idx_box)]);
-                    let is_sym_bit = ctx.block().icmp_ne(I32, &is_sym_i32, "0");
-                    let sym_set = ctx.new_block("iset.sym");
-                    let nonsym_set = ctx.new_block("iset.nonsym");
-                    let str_set = ctx.new_block("iset.str");
-                    let num_set = ctx.new_block("iset.num");
-                    let set_merge = ctx.new_block("iset.merge");
-                    let sym_lbl = ctx.block_label(sym_set);
-                    let nonsym_lbl = ctx.block_label(nonsym_set);
-                    let str_lbl = ctx.block_label(str_set);
-                    let num_lbl = ctx.block_label(num_set);
-                    let merge_lbl = ctx.block_label(set_merge);
-                    ctx.block().cond_br(&is_sym_bit, &sym_lbl, &nonsym_lbl);
-                    // Symbol key → side-table set.
-                    ctx.current_block = sym_set;
-                    let strict = i32::from(assignment_strict).to_string();
-                    let symbol_value = ctx.block().call(
-                        DOUBLE,
-                        "js_dyn_index_set_strict",
-                        &[
-                            (DOUBLE, &obj_box),
-                            (DOUBLE, &idx_box),
-                            (DOUBLE, &val_double),
-                            (I32, &strict),
-                        ],
-                    );
-                    let symbol_end = ctx.current_block_label();
-                    ctx.block().br(&merge_lbl);
-                    // Not a symbol — recompute idx_bits in this block (LLVM SSA, no
-                    // dominance issue: each branch starts fresh).
-                    ctx.current_block = nonsym_set;
-                    let blk = ctx.block();
-                    let idx_bits = blk.bitcast_double_to_i64(&idx_box);
-                    let top16 = blk.lshr(I64, &idx_bits, "48");
-                    // Emitted inline for speed; `value/string_word.rs` is the runtime's copy.
-                    // STRING_TAG (0x7FFF) heap pointer + SHORT_STRING_TAG (0x7FF9) SSO.
-                    // See IndexGet path comment / issue #434 for the SSO rationale.
-                    let is_str_tag_heap = blk.icmp_eq(I64, &top16, "32767");
-                    let lower48 = blk.and(I64, &idx_bits, POINTER_MASK_I64);
-                    let is_valid_ptr = blk.icmp_ugt(I64, &lower48, "4095");
-                    let is_str_heap = blk.and(crate::types::I1, &is_str_tag_heap, &is_valid_ptr);
-                    let is_str_tag_sso = blk.icmp_eq(I64, &top16, "32761");
-                    let is_str = blk.or(crate::types::I1, &is_str_heap, &is_str_tag_sso);
-                    ctx.block().cond_br(&is_str, &str_lbl, &num_lbl);
-                    // String key → polymorphic helper that detects array receivers
-                    // and parses numeric-string keys as array indices, falling
-                    // through to `js_object_set_field_by_name` for Object/Closure
-                    // receivers. Issue #637: pre-fix this called the object setter
-                    // unconditionally, which silently no-op'd `arr[stringKey] = X`
-                    // on captured arrays whose static type was lost across the
-                    // closure boundary (forEach callbacks, replace callbacks, etc.).
-                    ctx.current_block = str_set;
-                    // The receiver goes over whole, as a value: the unbox of the
-                    // key can allocate, and a raw address would not survive it.
-                    let key_handle = unbox_str_handle(ctx.block(), &idx_box);
-                    let (_, string_value) = super::helpers::store_keeping_value(
-                        ctx,
-                        &val_double,
-                        !value_discarded && array_store_needs_write_barrier(ctx, value),
-                        |ctx| {
-                            ctx.block().call_void(
-                                "js_typed_feedback_array_set_string_key",
-                                &[
-                                    (I64, &feedback_site_id),
-                                    (DOUBLE, &obj_box),
-                                    (I64, &key_handle),
-                                    (DOUBLE, &val_double),
-                                ],
-                            );
-                        },
-                    );
-                    let string_end = ctx.current_block_label();
-                    ctx.block().br(&merge_lbl);
-                    // Numeric key → polymorphic dispatch.
-                    //
-                    // Closes #471: the previous fallback emitted an inline
-                    // `obj_handle + 8 + idx*8` store on the assumption that the
-                    // receiver had an ArrayHeader (8-byte header) layout. That's
-                    // a load-bearing assumption for `arr[i] = v` against an
-                    // unknown-typed receiver where `is_array_expr` couldn't
-                    // narrow it statically — but the header spans object_slot_base_bytes(.., form) bytes, then inline slots, plus
-                    // `max(field_count, 8)` inline slots, so writing at offset
-                    // `8 + idx*8` for any `idx ≥ 7` overflows the object's
-                    // allocation and corrupts the adjacent heap object. The
-                    // @perryts/mongodb #471 repro hit this with `idMap[i] = …`
-                    // (a `Record<number, unknown>`) and trampled the keys_array
-                    // of an unrelated object that the BSON encoder later read
-                    // as an empty doc, producing structurally-truncated wire data.
-                    //
-                    // Route through the runtime which checks the receiver's GC
-                    // type and dispatches: arrays/buffers/typed-arrays through
-                    // js_array_set_f64_extend (handles forwarding + per-kind
-                    // stores), plain objects through stringify-the-index +
-                    // js_object_set_field_by_name. The forwarding-chain handling
-                    // that the previous code's inline-vs-fwd branch did is now
-                    // inside js_array_set_f64_extend's clean_arr_ptr_mut.
-                    ctx.current_block = num_set;
-                    let (_, numeric_value) = super::helpers::store_keeping_value(
-                        ctx,
-                        &val_double,
-                        !value_discarded && array_store_needs_write_barrier(ctx, value),
-                        |ctx| {
-                            let blk = ctx.block();
-                            blk.call_void(
-                                "js_typed_feedback_object_set_index_polymorphic",
-                                &[
-                                    (I64, &feedback_site_id),
-                                    (DOUBLE, &obj_box),
-                                    (DOUBLE, &idx_box),
-                                    (DOUBLE, &val_double),
-                                ],
-                            );
-                        },
-                    );
-                    let numeric_end = ctx.current_block_label();
-                    ctx.block().br(&merge_lbl);
-                    ctx.current_block = set_merge;
-                    Ok(ctx.block().phi(
-                        DOUBLE,
-                        &[
-                            (&symbol_value, &symbol_end),
-                            (&string_value, &string_end),
-                            (&numeric_value, &numeric_end),
-                        ],
-                    ))
-                },
-            )
+            // Every other receiver and key: the store of `o[k] = v`. The compound,
+            // logical and update forms reach here as `IndexSet`.
+            lower_object_keyed_store(ctx, object, index, value, assignment_strict)
         }
 
         // `obj.field = v` — generic object field write.

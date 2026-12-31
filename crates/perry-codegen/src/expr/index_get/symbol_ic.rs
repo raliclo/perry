@@ -26,6 +26,25 @@ pub(crate) fn lower_symbol_property_get_ic(
 /// Separate property-key tags before the numeric array guards. Both branches
 /// retain the original dynamic dispatch when their shape proof fails.
 pub(super) fn lower_unknown_key_get(ctx: &mut FnCtx<'_>, obj: &str, key: &str) -> String {
+    // Object model step 5 (§3.7 case 3): the receiver's own layout answers a
+    // string or symbol key through the key's atom (`perry_probe_get_keyed`);
+    // only a decline calls the complete keyed read.
+    split_property_key(
+        ctx,
+        key,
+        |ctx| emit_keyed_probe(ctx, obj, key, |ctx| keyed_slow(ctx, obj, key, "0", true)),
+        |ctx| super::lower_inline_dyn_typed_array_get(ctx, obj, key, false),
+    )
+}
+
+/// `named` for a key with the tag of a string or a pointer (a symbol, an
+/// object), `numeric` for any other key.
+fn split_property_key<'f>(
+    ctx: &mut FnCtx<'f>,
+    key: &str,
+    named: impl FnOnce(&mut FnCtx<'f>) -> String,
+    numeric: impl FnOnce(&mut FnCtx<'f>) -> String,
+) -> String {
     let bits = ctx.block().bitcast_double_to_i64(key);
     let tag = ctx.block().lshr(I64, &bits, "48");
     let ptr = ctx.block().icmp_eq(I64, &tag, "32765");
@@ -34,28 +53,40 @@ pub(super) fn lower_unknown_key_get(ctx: &mut FnCtx<'_>, obj: &str, key: &str) -
     let short_string = ctx.block().icmp_eq(I64, &tag, "32761");
     let property = ctx.block().or(I1, &ptr, &heap_string);
     let property = ctx.block().or(I1, &property, &short_string);
-    let named = ctx.new_block("dynkey.property");
-    let numeric = ctx.new_block("dynkey.numeric");
+    let named_block = ctx.new_block("dynkey.property");
+    let numeric_block = ctx.new_block("dynkey.numeric");
     let merge = ctx.new_block("dynkey.merge");
-    let named_l = ctx.block_label(named);
-    let numeric_l = ctx.block_label(numeric);
+    let named_l = ctx.block_label(named_block);
+    let numeric_l = ctx.block_label(numeric_block);
     let merge_l = ctx.block_label(merge);
     ctx.block().cond_br(&property, &named_l, &numeric_l);
-    ctx.current_block = named;
-    // Object model step 5 (§3.7 case 3): the receiver's own layout answers a
-    // string or symbol key through the key's atom (`perry_probe_get_keyed`);
-    // only a decline calls the complete keyed read.
-    let named_value = emit_keyed_probe(ctx, obj, key, |ctx| keyed_slow(ctx, obj, key, "0", true));
+    ctx.current_block = named_block;
+    let named_value = named(ctx);
     let named_end = ctx.block().label.clone();
     ctx.block().br(&merge_l);
-    ctx.current_block = numeric;
-    let numeric_value = super::lower_inline_dyn_typed_array_get(ctx, obj, key, false);
+    ctx.current_block = numeric_block;
+    let numeric_value = numeric(ctx);
     let numeric_end = ctx.block().label.clone();
     ctx.block().br(&merge_l);
     ctx.current_block = merge;
     ctx.block().phi(
         DOUBLE,
         &[(&named_value, &named_end), (&numeric_value, &numeric_end)],
+    )
+}
+
+/// The read of `obj[key]++`: the keyed probe for a string or symbol key, and
+/// the complete read for a decline and for every other key.
+pub(crate) fn lower_update_key_get(ctx: &mut FnCtx<'_>, obj: &str, key: &str) -> String {
+    let complete = |ctx: &mut FnCtx<'_>| {
+        let operands = [(DOUBLE, obj), (DOUBLE, key)];
+        ctx.block().call(DOUBLE, "js_dyn_index_get", &operands)
+    };
+    split_property_key(
+        ctx,
+        key,
+        |ctx| emit_keyed_probe(ctx, obj, key, complete),
+        complete,
     )
 }
 

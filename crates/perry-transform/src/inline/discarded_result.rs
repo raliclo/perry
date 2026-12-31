@@ -493,6 +493,7 @@ mod tests {
                     method_candidates: methods,
                     census: &WriteCensus::unwritten(),
                     preserve_loop_closures: false,
+                    strict: false,
                 },
                 &facts,
                 &mut next_local_id,

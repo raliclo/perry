@@ -158,6 +158,14 @@ pub extern "C" fn js_put_value_set(
     let value_handle = scope.root_nanbox_f64(value);
     let receiver_handle = scope.root_nanbox_f64(receiver);
     let key = key_handle.get_nanbox_f64();
+    // A nullish base is refused before its key is converted (node, V8): the
+    // conversion of an object key would run program code.
+    if !crate::value::is_heap_string_bits(key.to_bits())
+        && (target_bits == TAG_NULL || target_bits == TAG_UNDEFINED)
+        && target_bits == receiver.to_bits()
+    {
+        return throw_nullish_base_access(target_bits, key, true);
+    }
     let property_key_handle =
         scope.root_nanbox_f64(unsafe { crate::object::js_to_property_key(key) });
     let property_key = property_key_handle.get_nanbox_f64();
