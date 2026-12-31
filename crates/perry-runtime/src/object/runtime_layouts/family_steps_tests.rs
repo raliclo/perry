@@ -398,3 +398,55 @@ fn a_checked_read_of_a_foreign_object_stops_with_86() {
         assert!(stderr.contains("F4 receiver set"), "{case}: {stderr}");
     }
 }
+
+/// A computed key that the family does not name is added by the keyed store
+/// itself, before and after the object has an overflow; a named key keeps its
+/// slot, and an object that takes no key declines.
+#[test]
+fn a_key_outside_the_family_is_a_plain_keyed_add() {
+    use crate::object::layout_probe::{KeyedStore, probe_store_keyed};
+    crate::gc::initialize_runtime_fixture();
+    let _lock = crate::gc::global_side_table_test_lock();
+    let _no_move = crate::gc::GcSuppressScope::new();
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let atom = |name: &str| {
+        let key = crate::string::js_string_from_bytes(name.as_ptr(), name.len() as u32);
+        unsafe {
+            crate::string::property_atom_from_value(crate::js_nanbox_string(key as i64).to_bits())
+        }
+    };
+    unsafe {
+        let object = filled(&scope, &[]);
+        for (name, value) in [("outside_one", 1.0), ("outside_two", 2.0)] {
+            let key = atom(name);
+            object.with_mut_ptr(|obj: *mut ObjectHeader| {
+                assert!(matches!(
+                    probe_store_keyed(boxed(obj).to_bits(), key, value),
+                    KeyedStore::Append(_, k) if k == key
+                ));
+                crate::object::property_ops::put_value::js_put_value_set_dynamic(
+                    crate::object::shapes::ordinary_dir_addr(),
+                    boxed(obj),
+                    f64::from_bits(key),
+                    value,
+                    1,
+                );
+                assert!(crate::object::overflow::has_overflow(obj));
+            });
+        }
+        fill(&object, &H_B);
+        object.with_mut_ptr(|obj: *mut ObjectHeader| {
+            for (name, value) in [("outside_one", 1.0), ("outside_two", 2.0)] {
+                let key = (atom(name) & crate::value::POINTER_MASK) as *const crate::StringHeader;
+                let read = crate::object::js_object_get_field_by_name(obj, key);
+                assert_eq!(f64::from_bits(read.bits()), value, "{name}");
+            }
+            assert_eq!(get(obj, &H_B), 2.0f64.to_bits());
+            crate::object::js_object_freeze(boxed(obj));
+            assert!(!matches!(
+                probe_store_keyed(boxed(obj).to_bits(), atom("outside_three"), 3.0),
+                KeyedStore::Append(..) | KeyedStore::Stored
+            ));
+        });
+    }
+}
