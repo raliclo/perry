@@ -20,8 +20,8 @@ for name in CASES:
         for seed in (1, 2, 3):
             g = run([exe, N], {**clean, **KNOB, 'PERRY_GC_SCHEDULE_SEED': str(seed)}, 1200)
             m = re.search(r'\[gc-schedule\] done:.*?scheduled_collections=(\d+).*?moved_objects=(\d+)', g[2]); n, moved = map(int, m.groups()) if m else (0, 0)
-            r['runs'].append([seed, g[0], n, moved])
-            if g[0] != 0: r['bad'].append(f'seed {seed}: exit {g[0]} {g[2][-400:]}')
+            p = re.search(r'loop_polls=(\d+)', g[2]); r['runs'].append([seed, g[0], n, moved, 'polls', int(p[1]) if p else None])
+            if g[0] != 0: r['bad'].append(f'seed {seed}: exit {g[0]} {' / '.join(l for l in g[2].splitlines() if 'forced_collections' in l or 'cause' in l or 'panic' in l or 'fault' in l or 'EXERCISED' in l)[-600:]}')
             elif g[1] != node[1]: r['bad'].append(f'seed {seed}: other output')
             elif n == 0 or moved == 0: r['bad'].append(f'seed {seed}: no proof, collections {n} moved {moved}')
     bad += bool(r['bad']); json.dump(res, open(out, 'w')); print('BAD' if r['bad'] else 'ok ', name, r['runs'], *r['bad'], flush=True)
