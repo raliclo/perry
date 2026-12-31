@@ -1,13 +1,13 @@
 """run.py SRC BIN HERMES OUT.json SEED: every engine, program and size L/S in a new random order each round; then start-up, instruction counts, GC steps."""
 import glob, json, os, random, re, subprocess, sys, tempfile, time
 src, bindir, hermes, out, seed = sys.argv[1:5] + [int(sys.argv[5])]; rnd = random.Random(seed); here = os.path.dirname(os.path.abspath(__file__)); T0 = time.time()
-ENG = 'perry perry2 nofacts node nodejitless bun hermes hermesjit shermes'.split()
+ENG = 'perry perry2 nofacts node nodejitless bun hermes hermesjit hermesforce shermes'.split()
 def cmd(e, prog, tag):
     n = f'{prog}.{tag}'; ts = prog.startswith('typed_'); f = f'{src}/{n}.{"ts" if ts else "js"}'
     if e == 'node': return ['node', f]
     if e == 'nodejitless': return None if ts else ['node', '--jitless', f]
     if e == 'bun': return ['bun', f]
-    if e in ('hermes', 'hermesjit'): x = f'{bindir}/hermes.{n}.hbc'; c = [f'{hermes}/bin/hermes', *(['-Xjit'] if e == 'hermesjit' else []), x]
+    if e in ('hermes', 'hermesjit', 'hermesforce'): x = f'{bindir}/hermes.{n}.hbc'; c = [f'{hermes}/bin/hermes', *({'hermesjit': ['-Xjit'], 'hermesforce': ['-Xjit=force']}.get(e, [])), x]
     else: x = f'{bindir}/{"perry" if e == "perry2" else e}.{n}'; c = [x]
     return c if os.path.exists(x) else None
 tmp = tempfile.mkdtemp()
@@ -67,7 +67,7 @@ if res['pmu']:
         save()
 if seed == 1:
     for p in ['empty', 'hello', *progs]:
-        for e in ('perry', 'nofacts', 'hermes', 'hermesjit', 'shermes'):
+        for e in ('perry', 'nofacts', 'hermes', 'hermesjit', 'hermesforce', 'shermes'):
             for t in ('ab' if p in progs else 'L'):
                 c = cmd(e, p, t)
                 if c and (e, p) not in dead:

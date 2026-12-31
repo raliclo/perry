@@ -14,13 +14,114 @@ env:
   PERRY_NO_AUTO_OPTIMIZE: '1'
   PERRY_NO_CACHE: '1'
   HERMES_SHA: ea24943135010fa831ad40ec988063b00fe56b0d
-  PERRY_RUN: '52956410657'
-  HERMES_RUN: '52957728434'
   BUN_TAG: bun-v1.4.5
   HX: /home/runner/hx
 jobs:
-  # Built before: the Perry programs by run 52956410657 (commit 8a8b44d668c), the Hermes ones by run 52957728434 (823caa345f6).
+  perry:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git -c http.https://github.com/.extraheader="$auth" checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results $HX && bash doe/hermes/hw-info.sh results/hw-info.json
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Programs, compile time, size
+        run: |
+          python3 doe/hermes/gen.py $HX/src
+          python3 doe/hermes/build.py perry $PWD/target/release $HX/src $HX/bin results/build-perry.json
+          python3 doe/hermes/feats.py perry $PWD/target/release results/feats-perry.json
+          python3 doe/hermes/feats.py node . results/feats-node.json
+          tar -czf bin.tgz -C $HX bin
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: bin-perry-${{ matrix.on.arch }}
+          path: bin.tgz
+          retention-days: '30'
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: build-perry-${{ matrix.on.arch }}
+          path: results/
+          retention-days: '30'
+
+  hermes:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git -c http.https://github.com/.extraheader="$auth" checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results $HX && bash doe/hermes/hw-info.sh results/hw-info.json
+      - name: Hermes from the official source, Release, JIT where the platform has it
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq clang cmake ninja-build libreadline-dev > /dev/null
+          git init -q $HX/hermes-src; git -C $HX/hermes-src fetch -q --depth 1 https://github.com/facebook/hermes.git $HERMES_SHA; git -C $HX/hermes-src checkout -q FETCH_HEAD
+          test "$(git -C $HX/hermes-src rev-parse HEAD)" = $HERMES_SHA
+          cmake -S $HX/hermes-src -B $HX/hermes -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DHERMESVM_ALLOW_JIT=1 -DHERMES_ENABLE_TEST_SUITE=OFF | tail -5
+          clang --version | head -1 | tee results/clang.txt
+          cmake --build $HX/hermes --target hermes hermesc hvm shermes hermesvm shermes_console
+          cd $HX/hermes; ls -l bin; ldd bin/hermes; find . -name '*.so*' | xargs ls -l; bin/hermes --version
+          for b in hermes hvm hermesc shermes; do strip -o /tmp/$b bin/$b; stat -c '%n %s' bin/$b /tmp/$b; done | tee $GITHUB_WORKSPACE/results/sizes.txt
+          for l in $(find . -name '*.so'); do strip -o /tmp/l.so $l; stat -c '%n %s' $l /tmp/l.so; done | tee -a $GITHUB_WORKSPACE/results/sizes.txt
+      - name: Programs, compile time, size
+        shell: bash
+        run: |
+          python3 doe/hermes/gen.py $HX/src; $HX/hermes/bin/shermes -O -o /tmp/hello $HX/src/hello.L.js; ldd /tmp/hello; /tmp/hello
+          python3 doe/hermes/build.py hermes $HX/hermes $HX/src $HX/bin results/build-hermes.json
+          for e in hermes shermes; do python3 doe/hermes/feats.py $e $HX/hermes results/feats-$e.json; done
+          tar -czf bin.tgz -C $HX bin hermes/bin $(cd $HX && find hermes -name '*.so*')
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: bin-hermes-${{ matrix.on.arch }}
+          path: bin.tgz
+          retention-days: '30'
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: build-hermes-${{ matrix.on.arch }}
+          path: results/
+          retention-days: '30'
+
   measure:
+    needs: [perry, hermes]
     strategy:
       fail-fast: false
       matrix:
@@ -48,14 +149,10 @@ jobs:
         with:
           name: bin-hermes-${{ matrix.on.arch }}
           path: arms/hermes
-          run-id: ${{ env.HERMES_RUN }}
-          github-token: ${{ github.token }}
       - uses: ./.github/actions/perry/actions/download-artifact
         with:
           name: bin-perry-${{ matrix.on.arch }}
           path: arms/perry
-          run-id: ${{ env.PERRY_RUN }}
-          github-token: ${{ github.token }}
       - name: Answers, time, memory, instructions
         shell: bash
         run: |
