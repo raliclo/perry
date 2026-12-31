@@ -1010,6 +1010,61 @@ pub(super) fn listeners_of_fast(target: f64, event: f64) -> Option<f64> {
     })?
 }
 
+/// The last map without a listener for one event: its layout word, its flags
+/// and the slot of the key, which can hold `undefined`, plus one.
+pub(in crate::node_stream) struct Unheard(std::sync::atomic::AtomicU64);
+
+impl Unheard {
+    pub(in crate::node_stream) const fn new() -> Self {
+        Self(std::sync::atomic::AtomicU64::new(0))
+    }
+
+    /// Is it certain that nobody listens for `event` on the stream whose
+    /// `_events` is `events`? One comparison for the maps of one shape.
+    #[inline]
+    pub(in crate::node_stream) fn is_sure(&self, events: u64, event: &'static [u8]) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((map, flags)) = ordinary_object(f64::from_bits(events)) else {
+            return false;
+        };
+        // SAFETY: a live ordinary object; the slot was found on this shape.
+        let word = unsafe { (*map).parent_class_id };
+        let known = self.0.load(Relaxed);
+        if known >> 16 == u64::from(word) << 16 | u64::from(flags) {
+            let slot = known as u32 & 0xffff;
+            return slot == 0
+                || unsafe { state_bits(map, slot - 1) } == crate::value::TAG_UNDEFINED;
+        }
+        self.learn(map, flags, event)
+    }
+
+    #[inline(never)]
+    fn learn(
+        &self,
+        map: *mut crate::object::ObjectHeader,
+        flags: u16,
+        event: &'static [u8],
+    ) -> bool {
+        // SAFETY: a live ordinary object, checked by the caller.
+        let word = unsafe { (*map).parent_class_id };
+        if !crate::object::shapes::is_layout_word(word)
+            || word >= crate::object::shapes::SITE_SHAPE_ID_END
+        {
+            return false;
+        }
+        let key = crate::node_stream::literal_string_value(event).to_bits();
+        let slot = match event_place(map, flags, key, event) {
+            Some(Some(Place::Slot(slot))) if slot < 0xffff => slot + 1,
+            Some(None) if null_prototype(map, flags) => 0,
+            _ => return false,
+        };
+        let known = (u64::from(word) << 16 | u64::from(flags)) << 16 | u64::from(slot);
+        self.0.store(known, std::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the slot was found on this shape.
+        slot == 0 || unsafe { state_bits(map, slot - 1) } == crate::value::TAG_UNDEFINED
+    }
+}
+
 /// Does the realm's unwritten `Object.prototype` define `name`?
 fn names_object_prototype_key(name: &[u8]) -> bool {
     matches!(

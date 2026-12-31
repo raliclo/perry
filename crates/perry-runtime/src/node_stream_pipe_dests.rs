@@ -158,12 +158,14 @@ fn write_chunk_to(stream: &RuntimeHandle<'_>, chunk: &RuntimeHandle<'_>, dest: f
             destroy_stream(dest.get_nanbox_f64(), error);
             return;
         }
-        write_writable_chunk(
-            dest.get_nanbox_f64(),
-            chunk.get_nanbox_f64(),
-            f64::from_bits(TAG_UNDEFINED),
-            f64::from_bits(TAG_UNDEFINED),
-        )
+        super::lane::write_object(&dest, chunk).unwrap_or_else(|| {
+            write_writable_chunk(
+                dest.get_nanbox_f64(),
+                chunk.get_nanbox_f64(),
+                f64::from_bits(TAG_UNDEFINED),
+                f64::from_bits(TAG_UNDEFINED),
+            )
+        })
     };
     if ret.to_bits() == TAG_FALSE {
         pause_until_drained(stream, &dest);

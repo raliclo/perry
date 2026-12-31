@@ -600,6 +600,9 @@ extern "C" fn ns_writev_callbacks(
 /// node's `onwrite`: the write in flight completed (`err` undefined / null on
 /// success).
 pub(super) fn complete_writable_write(stream: f64, len: f64, callback: f64, err: f64) {
+    if len == 1.0 && callback.to_bits() == TAG_UNDEFINED && lane::complete(stream, err) {
+        return;
+    }
     let scope = crate::gc::RuntimeHandleScope::new();
     let s = scope.root_nanbox_f64(stream);
     let callback = scope.root_nanbox_f64(callback);
@@ -910,12 +913,24 @@ extern "C" fn transform_write_callback(
 }
 
 /// The tail of Transform's `_write` callback (`transform.js`).
-fn transform_write_done(stream: f64, len: f64, callback: f64, length_before: f64, value: f64) {
+pub(super) fn transform_write_done(
+    stream: f64,
+    len: f64,
+    callback: f64,
+    length_before: f64,
+    value: f64,
+) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let s = scope.root_nanbox_f64(stream);
     let callback = scope.root_nanbox_f64(callback);
     push_callback_value(s.get_nanbox_f64(), value);
     let st = s.get_nanbox_f64();
+    if len == 1.0
+        && callback.get_nanbox_u64() == TAG_UNDEFINED
+        && lane::transform_wrote(st, length_before)
+    {
+        return;
+    }
     let rlen = readable_buffered_length(st);
     let hwm = get_hidden_value(st, hidden_hwm_key()).unwrap_or_else(|| default_hwm(false));
     if has_truthy_hidden(st, Slot::ReadableEnded) {

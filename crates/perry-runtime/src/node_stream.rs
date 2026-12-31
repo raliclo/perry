@@ -768,6 +768,9 @@ fn push_chunk(stream: f64, chunk: f64) -> f64 {
 
 /// `push(chunk, encoding)`: `encoding` is the tag of what a string chunk holds.
 fn push_chunk_as(stream: f64, chunk: f64, encoding: i32) -> f64 {
+    if let Some(room) = lane::push_object(stream, chunk) {
+        return room;
+    }
     if stream_destroyed(stream) {
         return f64::from_bits(TAG_FALSE);
     }
@@ -2220,6 +2223,7 @@ mod readwrite;
 pub use readwrite::*;
 
 mod chunk_lists;
+mod lane;
 use chunk_lists::*;
 mod compose;
 pub(crate) mod eos;

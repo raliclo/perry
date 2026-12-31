@@ -391,6 +391,141 @@ pub(super) fn read_slots<const N: usize>(stream: f64, slots: [Slot; N]) -> [f64;
     }
 }
 
+/// One look at the state of a stream, for one step of a flow. Good until the
+/// next call that can collect or run code of the program: a step takes a new
+/// one after such a call.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    pub(super) object: *mut ObjectHeader,
+    words: *mut u64,
+}
+
+impl Look {
+    #[inline(always)]
+    pub(super) fn at(stream: f64) -> Option<Look> {
+        let object = boxed_object(stream)?;
+        // SAFETY: a live ordinary object, and its live record.
+        unsafe {
+            let record = record_of_object(object)?;
+            let flags = (*crate::gc::header_from_trusted_user_ptr(record.cast()))._reserved;
+            (flags & NOTED_LAYOUT == 0).then(|| Look {
+                object,
+                words: crate::array::array_elements_ptr(record) as *mut u64,
+            })
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn bits(self, slot: Slot) -> u64 {
+        // SAFETY: a Slot is inside the record's fixed span.
+        unsafe { *self.words.add(slot as usize) }
+    }
+
+    #[inline(always)]
+    pub(super) fn given(self, slot: Slot) -> bool {
+        self.bits(slot) != TAG_UNDEFINED
+    }
+
+    #[inline(always)]
+    pub(super) fn on(self, slot: Slot) -> bool {
+        let bits = self.bits(slot);
+        bits == TAG_TRUE
+            || !matches!(bits, TAG_FALSE | TAG_UNDEFINED | TAG_NULL)
+                && crate::value::js_is_truthy(f64::from_bits(bits)) != 0
+    }
+
+    /// Store `true`, `false` or `undefined`.
+    #[inline(always)]
+    pub(super) fn flag(self, slot: Slot, bits: u64) {
+        debug_assert!(is_flag_value(f64::from_bits(bits)));
+        // SAFETY: as in `store`: the record's layout claims nothing.
+        unsafe {
+            let word = self.words.add(slot as usize);
+            crate::gc::satb_pre_store(word);
+            // GC_STORE_AUDIT(POINTER_FREE): a flag is no heap edge.
+            *word = bits;
+        }
+    }
+
+    /// The public data of one side, when the stream is on its instance layout
+    /// and the state object is on its birth shape and writable.
+    #[inline(always)]
+    pub(super) fn data(self, readable: bool) -> Option<Data> {
+        use crate::object::runtime_layouts::{READABLE_STATE, WRITABLE_STATE};
+        let word = if readable {
+            READABLE_STATE::WORD
+        } else {
+            WRITABLE_STATE::WORD
+        };
+        // SAFETY: a live ordinary object; the layout's slots are inline.
+        unsafe {
+            let slot =
+                super::constructors::instance_birth::state_object_slot(self.object, readable)?;
+            let state = boxed_object(f64::from_bits(self.own(slot)))?;
+            let header = crate::gc::header_from_trusted_user_ptr(state.cast());
+            let meta = crate::meta_read!(crate::meta_obj_runtime_born!(state));
+            ((*state).parent_class_id == word
+                && (*header)._reserved & crate::gc::OBJ_FLAG_FROZEN == 0
+                && (meta.is_null()
+                    || (*meta).flags & crate::object::OBJECT_META_FLAG_IS_PROTOTYPE == 0))
+                .then(|| Data {
+                    slots: crate::meta_slots_of!(crate::meta_obj_runtime_born!(state)),
+                })
+        }
+    }
+
+    /// The word in slot `slot` of the stream, which [`Look::data`] found on
+    /// its instance layout.
+    ///
+    /// # Safety
+    /// The slot is one of that layout.
+    #[inline(always)]
+    pub(super) unsafe fn own(self, slot: u32) -> u64 {
+        *(crate::meta_slots_of!(crate::meta_obj_runtime_born!(self.object)) as *const u64)
+            .add(slot as usize)
+    }
+}
+
+/// See [`Look::data`]; good for as long as its look.
+#[derive(Clone, Copy)]
+pub(super) struct Data {
+    slots: *mut u64,
+}
+
+impl Data {
+    #[inline(always)]
+    pub(super) fn slot(self, slot: usize) -> u64 {
+        // SAFETY: a slot of the birth shape, which has them inline.
+        unsafe { *self.slots.add(slot) }
+    }
+
+    #[inline(always)]
+    pub(super) fn bits(self, data: StateData) -> u64 {
+        self.slot(super::state_view::data_slot(data))
+    }
+
+    /// The datum, when it is a plain number.
+    #[inline(always)]
+    pub(super) fn number(self, data: StateData) -> Option<f64> {
+        let value = f64::from_bits(self.bits(data));
+        (!value.is_nan()).then_some(value)
+    }
+
+    /// Store a plain number over the datum.
+    #[inline(always)]
+    pub(super) fn set_number(self, data: StateData, value: f64) {
+        debug_assert!(!value.is_nan());
+        // SAFETY: as above. The layout is `untyped`: every slot holds any
+        // value as its bits.
+        unsafe {
+            let slot = self.slots.add(super::state_view::data_slot(data));
+            crate::gc::satb_pre_store(slot);
+            // GC_STORE_AUDIT(POINTER_FREE): a number is no heap edge.
+            *slot = value.to_bits();
+        }
+    }
+}
+
 /// Whether the slots of `stream` keep what is written to them.
 #[inline]
 pub(super) fn has_record(stream: f64) -> bool {
