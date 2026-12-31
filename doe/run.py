@@ -4,8 +4,7 @@ bindir, out, seed = sys.argv[1], sys.argv[2], int(sys.argv[3])
 rnd = random.Random(seed)
 ARMS = {'node': ['node', 'doe/forms.ts'], **{f'u{a}': [f'{bindir}/u{a}'] for a in (0, 1, 2)}}
 KINDS = ('ascii', 'page', 'latin1', 'mixed', 'cjk', 'astral')
-CASES = [(f, k, 20000) for f in ('limbs', 'key33', 'mix32', 'sumw', 'twice') for k in KINDS]
-CASES += [(f, k, 20000) for f in 'escape bytes sum count java fnv tmp limb2w bigf back'.split() for k in ('ascii', 'page', 'mixed')] + [('words', 'ascii', 20000)]
+CASES = [('back', k, n) for k in ('page', 'mixed', 'cjk') for n in (500, 2000)]
 CASES += [(f, k, n) for f in ('limbs', 'sumw') for k in ('ascii', 'latin1', 'mixed') for n in (6, 40)] + [('limbs', 'page', 200000)]
 def go(cmd):
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
@@ -16,8 +15,8 @@ def count(arm, args):
         return int(re.search(r'Collected : (\d+)', go(['valgrind', '--tool=callgrind', f'--callgrind-out-file={d}/o', *ARMS[arm], *args])[1])[1])
 res, bad = {}, 0
 for form, kind, n in CASES:
-    rounds = 20_000_000 // max(n, 40); rows = {a: [] for a in ARMS}
-    for _ in range(10):
+    rounds = (20_000 if form == 'back' else 20_000_000) // max(n, 40) + 20; rows = {a: [] for a in ARMS}
+    for _ in range(7):
         arms = list(ARMS); rnd.shuffle(arms)
         for a in arms: rows[a].append(go([*ARMS[a], form, kind, str(n), str(rounds)])[0])
     want = rows['node'][0]['c']
