@@ -96,5 +96,6 @@ def site():
 
 for k, lo, hi in (('ssr', 10, 40), ('stream', 10, 40)): program(k, [f'bin/{k}'], ['node', f'doe/{k}.cjs'], lo, hi)
 for v in SITES: program(f'sites {v}', ['bin/sites', v], ['node', 'doe/sites.ts', v], 20000, 60000)
-site()
+if os.path.exists('site/server-perry'): site()
+else: print('::error::no site'); bad = 1
 sys.exit(bad)

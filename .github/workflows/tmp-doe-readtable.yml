@@ -51,14 +51,17 @@ jobs:
         run: |
           set -euo pipefail
           export PERRY_RUNTIME_DIR=$PWD/target/release; P=$PWD/target/release/perry
-          DYNAMIC=src/app/about/page.tsx bash doe/nextsite/scripts/prepare.sh startup work > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
-          tail -40 prepare.log; s=$SECONDS
-          $P compile --next work/src -o site > next.log 2>&1 || { tail -40 next.log | cut -c1-400; exit 1; }
-          echo "--next: $((SECONDS - s)) s"; head -5 next.log | cut -c1-300; ls -la site
           (cd doe && echo '{"private":true}' > package.json && npm install --ignore-scripts --no-audit --no-fund react@19.2.6 react-dom@19.2.6)
           mkdir bin
           for p in ssr.cjs stream.cjs sites.ts; do $P compile --facts off doe/$p -o bin/${p%.*} > c.log 2>&1 || { tail -30 c.log; exit 1; }; done
+          DYNAMIC=src/app/about/page.tsx bash doe/nextsite/scripts/prepare.sh startup work > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+          tail -20 prepare.log; s=$SECONDS
+          # The counted pages need no image work, and an addon is not part of this question.
+          rm -rf work/src/.next/standalone/node_modules/sharp work/src/.next/standalone/node_modules/@img
+          $P compile --next work/src -o site > next.log 2>&1 || { tail -40 next.log | cut -c1-400; exit 1; }
+          echo "--next: $((SECONDS - s)) s"; head -5 next.log | cut -c1-300; ls -la site
       - name: Count
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
