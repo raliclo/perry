@@ -7,8 +7,10 @@ fn boxed<T>(ptr: *mut T) -> f64 {
     f64::from_bits(JSValue::pointer(ptr as *mut u8).bits())
 }
 
+/// `name` as a program's literal key: a property atom.
 fn text(name: &str) -> f64 {
-    crate::value::js_nanbox_string(crate::string::js_string_from_str(name) as i64)
+    let text = crate::value::js_nanbox_string(crate::string::js_string_from_str(name) as i64);
+    f64::from_bits(unsafe { crate::string::property_atom_from_value(text.to_bits()) })
 }
 
 fn get(target: f64, name: &str) -> Option<f64> {
@@ -21,7 +23,9 @@ fn put(target: f64, name: &str, value: f64) -> bool {
 
 /// A Buffer in a process where `Buffer.prototype` exists.
 fn buffer(len: i32) -> f64 {
+    crate::typedarray_hook_slots::install();
     crate::object::native_module::buffer_intrinsic_prototype_value();
+    assert!(super::buffer_prototype().is_some());
     boxed(crate::buffer::js_buffer_alloc(len, 0))
 }
 
