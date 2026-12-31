@@ -23,6 +23,8 @@ mod record_atoms {
         runtime_atom!(RECORD_ATOM_16, "syscall", "73797363616c6c");
         runtime_atom!(RECORD_ATOM_17, "family", "66616d696c79");
         runtime_atom!(RECORD_ATOM_18, "flowlabel", "666c6f776c6162656c");
+        runtime_atom!(reuse RECORD_ATOM_19, "read", "72656164");
+        runtime_atom!(RECORD_ATOM_20, "written", "7772697474656e");
         runtime_atom!(RECORD_ATOM_22, "format", "666f726d6174");
         runtime_atom!(RECORD_ATOM_23, "width", "7769647468");
         runtime_atom!(RECORD_ATOM_24, "height", "686569676874");
@@ -597,6 +599,16 @@ mod records_0 {
         crate::object::layout_desc::LAYOUT_PROTO_OBJECT,
         [RECORD_ATOM_4, RECORD_ATOM_8, RECORD_ATOM_17, RECORD_ATOM_18],
         realm = ["node:net"]
+    );
+    // The result of `TextEncoder.prototype.encodeInto`.
+    runtime_layout!(
+        RECORD_F28_0,
+        untyped,
+        2356982127,
+        0,
+        crate::object::layout_desc::LAYOUT_PROTO_OBJECT,
+        [RECORD_ATOM_19, RECORD_ATOM_20],
+        realm = ["TextEncoder"]
     );
 }
 pub use records_0::*;

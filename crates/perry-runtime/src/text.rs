@@ -555,7 +555,19 @@ fn text_encoder_encode_into_dest(dest: f64) -> f64 {
     throw_invalid_encode_into_dest(dest)
 }
 
+/// The `{ read, written }` object of `encodeInto`, born on its own layout. A
+/// program whose realm does not reach `TextEncoder` has no such layout: there
+/// the two keys are stored by name.
 fn text_encoder_result(read: usize, written: usize) -> *mut ObjectHeader {
+    use crate::object::runtime_layouts::RECORD_F28_0;
+    if RECORD_F28_0::defined() {
+        // Two numbers: nothing to root across the one allocation.
+        unsafe {
+            let obj = crate::object::layout_desc::perry_alloc_layout(RECORD_F28_0::desc());
+            crate::iter_result::init_pair(obj, (read as f64).to_bits(), (written as f64).to_bits());
+            return obj;
+        }
+    }
     let obj = js_object_alloc(0, 2);
     if obj.is_null() {
         return obj;
@@ -1233,6 +1245,30 @@ mod tests {
                 "{name}: the answer must be callable"
             );
         }
+    }
+
+    /// The object that `encodeInto` returns is born with both keys: every
+    /// result has the one layout, in Node's key order, and an object of its own.
+    #[test]
+    fn encode_into_results_are_born_on_one_layout() {
+        use crate::object::runtime_layouts::RECORD_F28_0;
+        let text = |s: &str| {
+            crate::value::js_nanbox_string(js_string_from_bytes(s.as_ptr(), s.len() as u32) as i64)
+        };
+        let dest = crate::value::js_nanbox_pointer(js_text_encoder_encode_llvm(text("12345")));
+        let mut born = Vec::new();
+        // The three-byte sign takes one unit and does not fit twice in five bytes.
+        for (source, read, written) in [("abc", 3.0, 3.0), ("\u{20ac}\u{20ac}", 1.0, 3.0)] {
+            let obj = js_text_encoder_encode_into_llvm(text(source), dest) as *mut ObjectHeader;
+            unsafe { assert_eq!((*obj).parent_class_id, RECORD_F28_0::WORD) };
+            for (name, want) in [("read", read), ("written", written)] {
+                let key = js_string_from_bytes(name.as_ptr(), name.len() as u32);
+                let got = crate::object::js_object_get_field_by_name(obj, key);
+                assert_eq!(f64::from_bits(got.bits()), want, "{source}: {name}");
+            }
+            born.push(obj);
+        }
+        assert_ne!(born[0], born[1]);
     }
 
     /// Two constructions are two objects: `e1 === e2` is false and the two encoders are
