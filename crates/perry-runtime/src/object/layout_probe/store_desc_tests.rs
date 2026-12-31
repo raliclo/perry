@@ -415,3 +415,45 @@ fn inline_and_spilled_pair_locations() {
         assert!(inline > 0 && inline < names.len());
     });
 }
+
+/// A list too short for an index names no spill slot itself: the desc's entry
+/// does, and an inherited read takes the value from there. The prototype is
+/// born with no inline slot: a key read inline past the position bound would
+/// give the list an index.
+#[test]
+fn spilled_data_of_a_short_list_has_its_slot() {
+    on_a_fresh_thread(|| unsafe {
+        let _ = crate::object::js_get_global_this();
+        let _no_move = crate::gc::GcSuppressScope::new();
+        let p = crate::object::js_object_alloc(0, 0);
+        let names = ["late_a", "late_b", "late_c", "late_d", "late_e", "late_f"];
+        for (i, name) in names.iter().enumerate() {
+            set(p as usize, name, i as f64 + 0.5);
+        }
+        let o = create(p as usize);
+        let dir = super::super::test_dir();
+        let read = |name: &str| {
+            let key = atom(name);
+            let hash = crate::string::property_atom_hash((key & POINTER_MASK) as *const _);
+            let biased = o.wrapping_sub(perry_abi::RECEIVER_HANDLE_FLOOR) as i64;
+            perry_probe_get(dir, biased, key, hash).to_bits()
+        };
+        let load = |name: &str| {
+            let key = atom(name);
+            let hash = crate::string::property_atom_hash((key & POINTER_MASK) as *const _);
+            let Found::Hit(e) = ChainDesc::lookup(desc_of(p), key, hash) else {
+                panic!("{name} absent")
+            };
+            (*e).load
+        };
+        let r = record_of(dir, LayoutWord((*p).parent_class_id));
+        assert_eq!(probe_word(r) & !PROBE_FLAGS, 0, "the list has no index");
+        assert_eq!((*r).live_inline_slot_count, 0);
+        for (i, name) in names.iter().enumerate() {
+            assert_eq!(load(name), SPILL_LOAD | i as u32, "{name}");
+            assert_eq!(read(name), (i as f64 + 0.5).to_bits(), "{name}");
+        }
+        set(p as usize, "late_f", 7.5);
+        assert_eq!(read("late_f"), 7.5f64.to_bits());
+    });
+}
