@@ -19,7 +19,7 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 concurrency:
-  group: doe-births
+  group: doe-births-measure
 jobs:
   plan:
     runs-on: ubuntu-24.04
@@ -85,14 +85,6 @@ jobs:
         run: |
           cargo build-perry --locked --release
           scripts/gc_call_effects/sidecars.sh target/release
-      - name: Compile the programs
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash doe/apps.sh apps/${{ matrix.of.arm }} "$PWD/target/release"
-          mkdir up; tar -cf - apps/${{ matrix.of.arm }} | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
-      - uses: ./.github/actions/perry/actions/upload-artifact
-        with: { name: 'apps-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
       - name: Pack the compiler
         shell: bash
         run: |
@@ -101,6 +93,14 @@ jobs:
           tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
       - uses: ./.github/actions/perry/actions/upload-artifact
         with: { name: 'kit-${{ matrix.of.arm }}', path: kit/, retention-days: '14' }
+      - name: Compile the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/apps.sh apps/${{ matrix.of.arm }} "$PWD/target/release"
+          mkdir up; tar -cf - apps/${{ matrix.of.arm }} | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'apps-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
 
   measure:
     needs: [plan, build]
@@ -153,55 +153,9 @@ jobs:
         if: always()
         with: { name: 'block-${{ matrix.block }}', path: results/, retention-days: '90' }
 
-  units:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 340
-    steps:
-      - &full
-        uses: actions/checkout@v4
-        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
-      - &third
-        run: git checkout -q "$THIRD_REF" && git log --oneline -3
-      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
-      - uses: ./.github/actions/setup-llvm23
-      - *node
-      - name: Tests of the runtime, the layouts and the compiler
-        shell: bash
-        run: |
-          mkdir -p results; set +e
-          cargo test --locked --profile perry-dev -p perry-codegen -p perry-abi -p perry-realm-gen -p perry-ffi --no-fail-fast > results/units.log 2>&1; echo "units exit $?" | tee results/units.exit
-          python3 scripts/ci/runtime_test_batches.py > results/runtime.log 2>&1; echo "runtime exit $?" | tee results/runtime.exit
-          cargo build-perry --locked --release > results/build.log 2>&1 || tail -30 results/build.log
-          scripts/gc_call_effects/sidecars.sh target/release
-          PERRY_RUNTIME_DIR=$PWD/target/release timeout 7000 cargo test --locked --release -p perry --no-fail-fast --test realm_reach_births > results/perry.log 2>&1; echo "perry exit $?" | tee results/perry.exit
-          grep -E '^test .*FAILED|^test result: F|^error|panicked' results/*.log | sort | uniq -c | tail -60
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: units, path: results/, retention-days: 14 }
-
-  lint:
-    needs: plan
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    steps:
-      - *full
-      - *third
-      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src,clippy,rustfmt
-      - uses: ./.github/actions/setup-llvm23
-      - *node
-      - shell: bash
-        env: { BASE_SHA: '${{ needs.plan.outputs.a }}', SKIP_COMPILE_GATES: '1' }
-        run: |
-          set +e; mkdir -p results; python3 -c 'import yaml' || pip install -q pyyaml; npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1
-          RUSTFLAGS='-D warnings' cargo check --locked -p perry-abi -p perry-ffi -p perry-runtime -p perry --all-targets > results/warnings.log 2>&1; echo "warnings exit $?"
-          cargo clippy --locked -p perry-abi -p perry-ffi -p perry-runtime > results/clippy.log 2>&1; echo "clippy exit $?"
-          bash scripts/run_lint_gates.sh > results/lint.log 2>&1; echo "lint exit $?"; tail -40 results/lint.log
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: lint, path: results/, retention-days: 14 }
-
   cases:
     needs: build
+    if: '!cancelled()'
     strategy:
       fail-fast: false
       matrix:
@@ -210,8 +164,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
-      - *full
-      - *third
+      - &full
+        uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - &third
+        run: git checkout -q "$THIRD_REF" && git log --oneline -3
       - uses: ./.github/actions/setup-llvm23
       - *node
       - uses: actions/download-artifact@v4

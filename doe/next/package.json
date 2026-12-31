@@ -9,6 +9,7 @@
     "react-dom": "19.3.1"
   },
   "license": "MIT",
+  "perry": { "nativeAddons": ["@img/sharp-linux-x64"] },
   "scripts": {
     "build:webpack": "next build --webpack",
     "build:turbopack": "next build --turbopack"
