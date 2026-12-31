@@ -1,0 +1,72 @@
+name: integer loops over a string's characters (temporary)
+
+# Temporary, fork-only: a designed experiment. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/etagloop-unit2-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  ARM_base: 6be109e75541467e1bb162213898463a09ce7050
+  ARM_new: c50966b69a14248ca44861c8847b30cd6d972ab1
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Check
+        run: cargo check --locked -p perry-runtime -p perry-codegen --lib --tests
+
+  unit:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: '4'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach FETCH_HEAD; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail; bad=0
+          cargo test --locked -p perry-runtime --lib 2>&1 | tee runtime.log | grep -E '^(error|warning: unused|test result|test .*FAILED)|panicked|^  +-->|left:|right:' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          cargo test --locked -p perry-codegen --lib 2>&1 | tee codegen.log | grep -E '^(error|test result|test .*FAILED)|panicked' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: unit-logs
+          path: '*.log'
+          retention-days: '14'
+
