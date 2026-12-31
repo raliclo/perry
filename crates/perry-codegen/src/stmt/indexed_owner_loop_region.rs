@@ -34,7 +34,10 @@ pub(super) fn admit_inputs(
             ctx.local_slot_reps.get(id),
             Some(crate::expr::SlotRep::I32 | crate::expr::SlotRep::U32)
         ) || ctx.numeric_accumulator_f64_slots.contains_key(id);
-        if !native_number && (ctx.wpfacts_off || !ctx.wpfacts.number_inputs.contains(id)) {
+        let proven = !ctx.wpfacts_off
+            && ctx.wpfacts.number_inputs.contains(id)
+            && !ctx.closure_captures.contains_key(id);
+        if !native_number && !proven {
             branch_guard(ctx, &number, slow);
         } else if !native_number {
             crate::verify_facts::consumed(
