@@ -1287,9 +1287,11 @@ unsafe fn overflowed_append(
 /// or null-prototype bag with no descriptors and no exotic surface, a key
 /// that is not `__proto__`, a private name or digit-led), read from the
 /// header, the record and the meta the probe already holds, and the chain's
-/// answer from the layouts ([`super::write::chain_admits_add`]). A family
-/// object and a stable-tombstone receiver have their own add paths. `false`
-/// decides nothing: the complete store asks again by name.
+/// answer from the layouts ([`super::write::chain_admits_add`]). A key that a
+/// family layout (`{}` and the keys stored into it) does not name goes to the
+/// overflow like any other (`layout_desc::store::family_add`); its named keys
+/// have a slot and do not get here. A stable-tombstone receiver has its own
+/// add path. `false` decides nothing: the complete store asks again by name.
 #[inline(never)]
 unsafe fn append_admitted(
     dir: *const u8,
@@ -1315,7 +1317,6 @@ unsafe fn append_admitted(
             | crate::gc::OBJ_FLAG_TYPED_ARRAY_PROTO)
         != 0
         || (*obj).class_id == crate::object::NATIVE_MODULE_CLASS_ID
-        || crate::object::layout_desc::is_family_object(obj)
         || !matches!(
             (*r).proto_id,
             super::super::PROTO_ID_DEFAULT | super::super::PROTO_ID_NULL
