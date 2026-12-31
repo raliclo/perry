@@ -61,3 +61,48 @@ pub(crate) fn absent_key(ctx: &mut FnCtx<'_>, recv: &str, property: &str, classe
     ctx.block().unreachable();
     ctx.current_block = next;
 }
+
+/// R-KNOWN-READ: the complete read of `property` on the object `recv` gives
+/// the Number `value`. The receivers' holders are data, so it runs no code.
+pub(crate) fn known_number(ctx: &mut FnCtx<'_>, recv: &str, property: &str, value: f64) {
+    if !enabled() {
+        return;
+    }
+    covered(
+        Fact::KnownNumber,
+        || serde_json::json!({ "key": property, "value": value }),
+    );
+    let miss = ctx.new_cold_block("known_number.verify_miss");
+    let next = ctx.new_block("known_number.admitted");
+    let (miss_l, next_l) = (ctx.block_label(miss), ctx.block_label(next));
+    tick(ctx);
+    let key = ctx.strings.intern(property);
+    let key_global = format!("@{}", ctx.strings.entry(key).handle_global);
+    let blk = ctx.block();
+    let object = crate::expr::unbox_to_i64(blk, recv);
+    let key_box = blk.load(DOUBLE, &key_global);
+    let key_handle = crate::expr::unbox_to_i64(blk, &key_box);
+    let got = blk.call(
+        DOUBLE,
+        "js_object_get_field_by_name_f64",
+        &[(I64, &object), (I64, &key_handle)],
+    );
+    let same = blk.fcmp("oeq", &got, &crate::nanbox::double_literal(value));
+    blk.cond_br(&same, &next_l, &miss_l);
+    ctx.current_block = miss;
+    let site = site_arg(
+        ctx,
+        &format!("{property} is {value} on the receiver's chain"),
+        Fact::KnownNumber,
+        &[],
+    );
+    let _ = check(
+        ctx,
+        I32,
+        "perry_wpfacts_check_miss",
+        &[(DOUBLE, recv)],
+        &site,
+    );
+    ctx.block().unreachable();
+    ctx.current_block = next;
+}
