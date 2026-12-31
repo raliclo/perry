@@ -134,6 +134,10 @@ pub(crate) use class_registry::construct_two_rooted;
 pub(crate) use class_registry::{
     ClassDeclarationValueKind, construct_rooted_arguments, scan_current_new_target_root_mut,
 };
+#[cfg(feature = "dyn-eval")]
+pub(crate) use class_registry::{
+    construct_object_with_new_target, constructor_return_overrides_this,
+};
 pub(crate) mod accessor_pair;
 #[cfg(feature = "attr-census")]
 pub(crate) mod attr_census;

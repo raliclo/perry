@@ -13,12 +13,8 @@
 //! covers the pragmatic subset those code generators emit (see `interp.rs` /
 //! `expr.rs`); anything outside the subset throws a diagnostic TypeError
 //! naming the unsupported construct, so real-world gaps surface as clear
-//! errors instead of silent miscomputation. #10661: `generate-function`
-//! (mysql2's row parsers, and others beyond mysql2) emits a **class
-//! expression** as the returned value — `interp::eval_class_expr` supports a
-//! deliberately narrow subset of that (constructor + plain methods, no
-//! `extends`/decorators/getters/setters/fields/private members/computed
-//! keys); see its doc comment for the exact boundary.
+//! errors instead of silent miscomputation. Classes are
+//! in `class.rs`.
 //!
 //! Bridging is the crux and it is bidirectional:
 //!  * interpreted code calls REAL runtime values (schema refs, format
@@ -54,12 +50,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use perry_parser::swc_ecma_ast as ast;
 
 mod bridge;
+mod class;
 mod env;
 mod expr;
 pub(crate) mod function_cell;
 mod function_owner;
 mod interp;
-pub(crate) use interp::construct_derived_default;
+mod scan;
+pub(crate) use class::construct_class;
 #[cfg(test)]
 mod interp_ns_tests;
 #[cfg(test)]
@@ -68,6 +66,7 @@ mod tests;
 /// One parsed interpreted function: the (possibly nested) function AST plus
 /// the prepass results the interpreter needs at call time. A collecting native
 /// cell in closure capture zero owns it.
+#[derive(Default)]
 pub(crate) struct InterpFn {
     /// Parameter patterns (identifiers, destructuring, defaults).
     pub params: Vec<ast::Pat>,
@@ -80,6 +79,11 @@ pub(crate) struct InterpFn {
     /// Whether assignments in this function use strict PutValue semantics.
     pub strict: bool,
     pub node_functions: RefCell<HashMap<usize, Rc<InterpFn>>>,
+    pub kind: interp::FnKind,
+    /// The call scope binds `new.target`.
+    pub reads_new_target: bool,
+    /// Set on a class constructor.
+    pub class: Option<Box<class::ClassInfo>>,
     /// What a call has to set up before the first statement runs.
     pub prologue: Prologue,
 }
@@ -111,6 +115,12 @@ impl Default for Prologue {
 pub(crate) enum InterpBody {
     Block(Vec<ast::Stmt>),
     Expr(Box<ast::Expr>),
+}
+
+impl Default for InterpBody {
+    fn default() -> Self {
+        Self::Block(Vec::new())
+    }
 }
 
 thread_local! {
@@ -388,11 +398,7 @@ pub fn dyn_function_from_strings(args: &[String]) -> f64 {
     let fn_id = prepare_function_args(args);
     // Keep the prepared AST alive across environment/closure allocations.
     let prepared = function_owner::pin_function(fn_id).expect("just prepared function");
-    let function_length = prepared
-        .params
-        .iter()
-        .take_while(|pat| !matches!(pat, ast::Pat::Assign(_) | ast::Pat::Rest(_)))
-        .count();
+    let function_length = interp::expected_length(&prepared.params);
     // Preserve Function-constructor semantics: each instance owns a private
     // sloppy-assignment root, while universal globals resolve in this realm.
     let base = roots_len();
@@ -415,10 +421,12 @@ pub fn dyn_function_from_strings(args: &[String]) -> f64 {
         fn_id,
         root_get(root_idx),
         None,
-        root_get(global_idx),
-        root_get(global_idx),
-        true,
-        true,
+        interp::EvalRealm {
+            global: root_get(global_idx),
+            intrinsics: root_get(global_idx),
+            strings_allowed: true,
+            wasm_allowed: true,
+        },
     );
     let closure_idx = root_push(closure);
     let closure_ptr = crate::value::js_nanbox_get_pointer(root_get(closure_idx))
@@ -427,7 +435,7 @@ pub fn dyn_function_from_strings(args: &[String]) -> f64 {
         crate::object::set_bound_native_closure_name(closure_ptr, "anonymous");
         let closure_ptr = crate::value::js_nanbox_get_pointer(root_get(closure_idx))
             as *mut crate::closure::ClosureHeader;
-        crate::object::set_builtin_closure_length(closure_ptr as usize, function_length as u32);
+        crate::object::set_builtin_closure_length(closure_ptr as usize, function_length);
     }
     let closure = root_get(closure_idx);
     roots_truncate(base);
@@ -496,10 +504,12 @@ pub(crate) fn function_from_strings_in_with_codegen(
         fn_id,
         root_get(chain_idx),
         None,
-        root_get(global_idx),
-        root_get(intrinsics_idx),
-        strings_allowed,
-        wasm_allowed,
+        interp::EvalRealm {
+            global: root_get(global_idx),
+            intrinsics: root_get(intrinsics_idx),
+            strings_allowed,
+            wasm_allowed,
+        },
     );
     roots_truncate(base);
     closure
@@ -576,27 +586,21 @@ fn eval_script_in_entered(
     result
 }
 
-pub(crate) fn eval_direct_in(
-    source: &str,
-    global_this: f64,
-    intrinsics: f64,
-    caller_env: f64,
-    caller_variable_env: f64,
-    strings_allowed: bool,
-    wasm_allowed: bool,
-) -> f64 {
+/// A direct eval in interpreted code: it sees the caller's scope, `this` and
+/// strictness.
+fn eval_direct_in(source: &str, ctx: &interp::Ctx, env_idx: usize) -> f64 {
     eval_direct_in_context(
         source,
-        global_this,
-        intrinsics,
+        root_get(ctx.global_idx),
+        root_get(ctx.intrinsics_idx),
         CallerScope {
-            caller_env,
-            caller_variable_env,
-            strings_allowed,
-            wasm_allowed,
-            inherited_strict: false,
+            caller_env: root_get(env_idx),
+            caller_variable_env: root_get(ctx.variable_env_idx),
+            strings_allowed: ctx.strings_allowed,
+            wasm_allowed: ctx.wasm_allowed,
+            inherited_strict: ctx.strict,
         },
-        global_this,
+        root_get(ctx.this_idx),
     )
 }
 
@@ -707,12 +711,9 @@ fn eval_direct_in_entered(
 fn register_script(statements: Vec<ast::Stmt>) -> (f64, function_owner::FunctionPin) {
     let strict = interp::has_use_strict_directive(&statements);
     let id = register_fn(InterpFn {
-        params: Vec::new(),
         body: InterpBody::Block(statements),
-        hoisted_vars: Vec::new(),
         strict,
-        node_functions: RefCell::new(HashMap::new()),
-        prologue: Prologue::default(),
+        ..Default::default()
     });
     let pin = function_owner::pin_function(id).expect("just registered script");
     (id, pin)

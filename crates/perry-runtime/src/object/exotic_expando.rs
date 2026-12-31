@@ -232,14 +232,20 @@ pub(crate) unsafe fn exotic_set_property(
         value_store(kind, addr, name, value.to_bits());
         return true;
     }
-    // A Map/Set with no own property: OrdinarySet continues on the
+    // A cell with no own property: OrdinarySet continues on the
     // receiver's real [[Prototype]] chain (its recorded prototype, a subclass
     // prototype or a relinked one, else `%Map.prototype%` / `%Set.prototype%`)
     // and every hop above it: an inherited setter runs with the receiver, an
     // inherited getter-only accessor (`size`) or read-only data property
-    // rejects; otherwise the own expando is created below.
-    if matches!(kind, ExoticKind::Map | ExoticKind::Set) {
-        let recorded = super::prototype_chain::object_static_prototype(addr);
+    // rejects; otherwise the own expando is created below. An Error, Date or
+    // Promise without a recorded prototype takes the shorter path after this.
+    let recorded = super::prototype_chain::object_static_prototype(addr);
+    let walks = match kind {
+        ExoticKind::Map | ExoticKind::Set => true,
+        ExoticKind::Error | ExoticKind::Date | ExoticKind::Promise => recorded.is_some(),
+        ExoticKind::Temporal => false,
+    };
+    if walks {
         let proto_bits = recorded.unwrap_or_else(|| {
             let name = if matches!(kind, ExoticKind::Map) {
                 "Map"

@@ -15,16 +15,28 @@ use perry_parser::swc_ecma_ast as ast;
 use swc_ecma_visit::{Visit, VisitWith};
 
 use super::bridge::{self, throw_unsupported};
-use super::expr::eval_expr;
+use super::expr::{eval_expr, eval_named};
 use super::{
     InterpBody, InterpFn, Prologue, call_depth_enter, call_depth_leave, env, root_get, root_push,
     root_set, roots_len, roots_truncate,
 };
 
+/// How a prepared function is entered.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) enum FnKind {
+    #[default]
+    Ordinary,
+    Arrow,
+    Method,
+    ClassConstructor,
+}
+
 /// Per-invocation context threaded through the walkers. Values live in the
 /// rooted stack; the context only carries indices (GC-move-proof).
+#[derive(Clone, Copy)]
 pub(crate) struct Ctx {
-    /// Root index of the frame's `this`.
+    /// Root index of the frame's `this`: a hole in a derived constructor,
+    /// where `class::this_value` finds it.
     pub this_idx: usize,
     /// Root index the frame's return value is written to.
     pub ret_idx: usize,
@@ -63,7 +75,7 @@ pub(crate) enum Flow {
 /// live parents. The entry lives exactly as long as the parent AST: the GC
 /// collection drops the parent cell and its AST together, so a recycled
 /// address never reaches a stale entry.
-fn fn_id_for_node(ctx: &Ctx, addr: usize, build: impl FnOnce() -> InterpFn) -> f64 {
+pub(super) fn fn_id_for_node(ctx: &Ctx, addr: usize, build: impl FnOnce() -> InterpFn) -> f64 {
     super::function_owner::node_fn_id(ctx.owner_fn, addr, build)
 }
 
@@ -82,12 +94,13 @@ pub(crate) fn build_interp_fn(
         || matches!(&body, InterpBody::Block(stmts) if has_use_strict_directive(stmts));
     let prologue = prepare_prologue(&params, &body, &hoisted_vars);
     InterpFn {
+        reads_new_target: super::scan::reads_new_target(&params, &body),
         params,
         body,
         hoisted_vars,
         strict,
-        node_functions: Default::default(),
         prologue,
+        ..Default::default()
     }
 }
 
@@ -137,6 +150,21 @@ fn prepare_prologue(params: &[ast::Pat], body: &InterpBody, vars: &[String]) -> 
         may_eval: mentions.eval,
         names,
     }
+}
+
+/// `length` of a function with these parameters.
+pub(super) fn expected_length(params: &[ast::Pat]) -> u32 {
+    params
+        .iter()
+        .take_while(|pat| !matches!(pat, ast::Pat::Assign(_) | ast::Pat::Rest(_)))
+        .count() as u32
+}
+
+pub(super) fn expected_length_of(function: &ast::Function) -> u32 {
+    let params = function.params.iter();
+    params
+        .take_while(|param| !matches!(param.pat, ast::Pat::Assign(_) | ast::Pat::Rest(_)))
+        .count() as u32
 }
 
 pub(crate) fn has_use_strict_directive(stmts: &[ast::Stmt]) -> bool {
@@ -269,30 +297,34 @@ const NO_LEXICAL_THIS: u64 = crate::value::TAG_HOLE;
 
 /// Allocate the first-class runtime closure for an interpreted function.
 /// Captures: [0] collecting parsed-function cell, [1] defining environment (traced pointer),
-/// [2] lexical `this` for arrows (or the hole sentinel), [3] target global,
+/// [2] lexical `this` of an arrow function, [3] target global,
 /// [4] intrinsic-global fallback, [5] string code generation policy,
 /// [6] WebAssembly code generation policy.
 pub(crate) fn alloc_interp_closure(
     fn_id: f64,
     def_env: f64,
     lexical_this: Option<f64>,
-    global: f64,
-    intrinsics: f64,
-    strings_allowed: bool,
-    wasm_allowed: bool,
+    EvalRealm {
+        global,
+        intrinsics,
+        strings_allowed,
+        wasm_allowed,
+    }: EvalRealm,
 ) -> f64 {
     // Root the prepared cell across environment and closure allocations.
-    let _prepared =
+    let prepared =
         super::function_owner::pin_function(fn_id).expect("registered interpreted function");
     ensure_thunk_registered();
     let env_idx = root_push(def_env);
     let this_idx = root_push(lexical_this.unwrap_or(f64::from_bits(NO_LEXICAL_THIS)));
     let global_idx = root_push(global);
     let intrinsics_idx = root_push(intrinsics);
-    let closure = crate::closure::js_closure_alloc(
-        crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0)),
-        7,
-    );
+    let info = if prepared.kind == FnKind::ClassConstructor {
+        crate::fn_info!(unwind_in_tests super::class::class_ctor_thunk, 1; with_rest(0))
+    } else {
+        crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0))
+    };
+    let closure = crate::closure::js_closure_alloc(info, 7);
     if closure.is_null() {
         roots_truncate(env_idx);
         bridge::throw_range_error("out of memory allocating dynamic function");
@@ -350,44 +382,24 @@ fn interp_thunk_impl(
     closure: *const crate::closure::ClosureHeader,
     raw_args: f64,
 ) -> f64 {
-    let fn_id = crate::closure::js_closure_get_capture_f64(closure, 0);
-    let def_env = f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, 1));
-    let this_bits = crate::closure::js_closure_get_capture_bits(closure, 2);
-    let is_arrow = this_bits != NO_LEXICAL_THIS;
-    let this = if this_bits == NO_LEXICAL_THIS {
-        this.as_f64()
-    } else {
-        f64::from_bits(this_bits)
-    };
-    let global = f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, 3));
-    let intrinsics = f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, 4));
-    let strings_allowed = crate::closure::js_closure_get_capture_f64(closure, 5) != 0.0;
-    let wasm_allowed = crate::closure::js_closure_get_capture_f64(closure, 6) != 0.0;
+    let new_target = crate::object::own_new_target(closure);
+    invoke_closure(closure, this.as_f64(), new_target, &rest_args(raw_args))
+}
+
+/// The arguments a thunk received as one rest array.
+pub(super) fn rest_args(raw_args: f64) -> Vec<f64> {
     let raw_args =
         (raw_args.to_bits() & crate::value::POINTER_MASK) as *const crate::array::ArrayHeader;
-    let args = if raw_args.is_null() {
-        Vec::new()
-    } else {
-        (0..crate::array::js_array_length(raw_args))
-            .map(|index| crate::array::js_array_get_f64(raw_args, index))
-            .collect()
-    };
-    invoke_interp_fn(
-        fn_id,
-        def_env,
-        this,
-        EvalRealm {
-            global,
-            intrinsics,
-            strings_allowed,
-            wasm_allowed,
-        },
-        is_arrow,
-        &args,
-    )
+    if raw_args.is_null() {
+        return Vec::new();
+    }
+    (0..crate::array::js_array_length(raw_args))
+        .map(|index| crate::array::js_array_get_f64(raw_args, index))
+        .collect()
 }
 
 /// The realm evaluated code runs in and what it may compile.
+#[derive(Clone, Copy)]
 pub(crate) struct EvalRealm {
     pub(crate) global: f64,
     pub(crate) intrinsics: f64,
@@ -395,53 +407,40 @@ pub(crate) struct EvalRealm {
     pub(crate) wasm_allowed: bool,
 }
 
+impl EvalRealm {
+    pub(super) fn of(ctx: &Ctx) -> Self {
+        Self {
+            global: root_get(ctx.global_idx),
+            intrinsics: root_get(ctx.intrinsics_idx),
+            strings_allowed: ctx.strings_allowed,
+            wasm_allowed: ctx.wasm_allowed,
+        }
+    }
+}
+
 /// Run one interpreted call: fresh scope chained to the defining env, params
 /// bound (destructuring + defaults), vars hoisted, function declarations
 /// hoisted, body executed. An interpreter entry (`interp_entry`): a throw
 /// out of the call restores the interpreter's state before it propagates.
-pub(crate) fn invoke_interp_fn(
-    fn_id: f64,
-    def_env: f64,
+/// `new_target` is undefined unless the call is a `[[Construct]]`.
+pub(super) fn invoke_closure(
+    closure: *const crate::closure::ClosureHeader,
     this: f64,
-    EvalRealm {
-        global,
-        intrinsics,
-        strings_allowed,
-        wasm_allowed,
-    }: EvalRealm,
-    is_arrow: bool,
+    new_target: f64,
     args: &[f64],
 ) -> f64 {
-    super::interp_entry(|| {
-        invoke_interp_fn_entered(
-            fn_id,
-            def_env,
-            this,
-            EvalRealm {
-                global,
-                intrinsics,
-                strings_allowed,
-                wasm_allowed,
-            },
-            is_arrow,
-            args,
-        )
-    })
+    super::interp_entry(|| invoke_closure_entered(closure, this, new_target, args))
 }
 
-fn invoke_interp_fn_entered(
-    fn_id: f64,
-    def_env: f64,
+fn invoke_closure_entered(
+    closure: *const crate::closure::ClosureHeader,
     this: f64,
-    EvalRealm {
-        global,
-        intrinsics,
-        strings_allowed,
-        wasm_allowed,
-    }: EvalRealm,
-    is_arrow: bool,
+    new_target: f64,
     args: &[f64],
 ) -> f64 {
+    let capture =
+        |index| f64::from_bits(crate::closure::js_closure_get_capture_bits(closure, index));
+    let fn_id = capture(0);
     let fun = match super::function_owner::pin_function(fn_id) {
         Some(f) => f,
         None => bridge::throw_type_error(
@@ -452,6 +451,9 @@ fn invoke_interp_fn_entered(
     if call_depth_enter().is_err() {
         bridge::throw_range_error("Maximum call stack size exceeded (interpreted)");
     }
+    let is_arrow = fun.kind == FnKind::Arrow;
+    let this = if is_arrow { capture(2) } else { this };
+    let global = capture(3);
     let this = if !fun.strict && bridge::is_nullish(this) {
         global
     } else {
@@ -463,8 +465,12 @@ fn invoke_interp_fn_entered(
     let this_idx = root_push(this);
     let ret_idx = root_push(bridge::undefined());
     let global_idx = root_push(global);
-    let intrinsics_idx = root_push(intrinsics);
-    let def_env_idx = root_push(def_env);
+    let intrinsics_idx = root_push(capture(4));
+    let def_env_idx = root_push(capture(1));
+    let callee_idx = root_push(crate::value::js_nanbox_pointer(closure as i64));
+    let new_target_idx = root_push(new_target);
+    let strings_allowed = capture(5) != 0.0;
+    let wasm_allowed = capture(6) != 0.0;
     let arg_idxs = args.iter().copied().map(root_push).collect::<Vec<_>>();
     let nargs = fun.params.len().min(arg_idxs.len());
     let call_env = match &fun.prologue.names {
@@ -496,6 +502,9 @@ fn invoke_interp_fn_entered(
         }
         env::define(root_get(env_idx), "arguments", root_get(arguments_idx));
     }
+    if !is_arrow && (fun.reads_new_target || fun.class.is_some()) {
+        super::class::define_new_target(root_get(env_idx), root_get(new_target_idx));
+    }
 
     let ctx = Ctx {
         this_idx,
@@ -509,6 +518,9 @@ fn invoke_interp_fn_entered(
         owner_fn: fn_id,
         may_eval: fun.prologue.may_eval,
     };
+    if let Some(class) = &fun.class {
+        super::class::enter_constructor(&ctx, class, callee_idx, env_idx);
+    }
 
     // Parameters. Plain names and `var`s are in the scope since its birth.
     let by_pattern = fun.prologue.names.is_none();
@@ -549,63 +561,87 @@ fn invoke_interp_fn_entered(
         }
     }
 
+    if let Some(class) = &fun.class {
+        super::class::run_default_constructor(&ctx, class, callee_idx, &arg_idxs, env_idx);
+        let returned = root_get(ret_idx);
+        root_set(
+            ret_idx,
+            super::class::constructor_result(&ctx, class, returned, env_idx),
+        );
+    }
+
     let result = root_get(ret_idx);
     roots_truncate(base);
     call_depth_leave();
     result
 }
 
-/// Create the interpreted closure for a function expression / declaration /
-/// arrow at its evaluation site.
-pub(crate) fn make_function_value(
+/// Create the interpreted closure of a function expression, declaration or
+/// method at its evaluation site.
+pub(super) fn make_function(
     ctx: &Ctx,
-    params: Vec<ast::Pat>,
-    body: InterpBody,
-    is_arrow: bool,
-    name: Option<String>,
-    node_addr: usize,
+    function: &ast::Function,
+    kind: FnKind,
     env_idx: usize,
 ) -> f64 {
-    let fn_id = fn_id_for_node(ctx, node_addr, || build_interp_fn(params, body, ctx.strict));
-    let _prepared = super::function_owner::pin_function(fn_id).expect("registered nested function");
-    let lexical_this = if is_arrow {
-        Some(root_get(ctx.this_idx))
-    } else {
-        None
-    };
-    if let Some(fn_name) = name.filter(|_| !is_arrow) {
-        // Named function expression: its body sees its own name. Chain a
-        // one-binding scope between the defining env and the body env.
-        let name_env = env::env_new(root_get(env_idx));
-        let name_env_idx = root_push(name_env);
-        let closure = alloc_interp_closure(
-            fn_id,
-            root_get(name_env_idx),
-            lexical_this,
-            root_get(ctx.global_idx),
-            root_get(ctx.intrinsics_idx),
-            ctx.strings_allowed,
-            ctx.wasm_allowed,
-        );
-        let closure_idx = root_push(closure);
-        let closure_ptr = crate::value::js_nanbox_get_pointer(root_get(closure_idx))
-            as *mut crate::closure::ClosureHeader;
-        crate::object::set_bound_native_closure_name(closure_ptr, &fn_name);
-        env::define(root_get(name_env_idx), &fn_name, root_get(closure_idx));
-        let closure = root_get(closure_idx);
-        roots_truncate(name_env_idx);
-        closure
-    } else {
-        alloc_interp_closure(
-            fn_id,
-            root_get(env_idx),
-            lexical_this,
-            root_get(ctx.global_idx),
-            root_get(ctx.intrinsics_idx),
-            ctx.strings_allowed,
-            ctx.wasm_allowed,
-        )
+    if function.is_generator || function.is_async {
+        throw_unsupported("generator/async function");
     }
+    let fn_id = fn_id_for_node(ctx, function as *const ast::Function as usize, || {
+        let params = perry_parser::function_parameter_patterns(function)
+            .map(std::borrow::Cow::into_owned)
+            .collect();
+        let body = function.body.as_ref();
+        let body = body.map(|body| body.stmts.clone()).unwrap_or_default();
+        InterpFn {
+            kind,
+            ..build_interp_fn(params, InterpBody::Block(body), ctx.strict)
+        }
+    });
+    alloc_interp_closure(fn_id, root_get(env_idx), None, EvalRealm::of(ctx))
+}
+
+/// [`make_function`] of a function whose body sees its own name: a
+/// one-binding scope sits between the defining scope and the body's.
+pub(super) fn make_named_function(
+    ctx: &Ctx,
+    function: &ast::Function,
+    name: &str,
+    env_idx: usize,
+) -> f64 {
+    let name_env_idx = root_push(env::env_new(root_get(env_idx)));
+    let closure_idx = root_push(make_function(ctx, function, FnKind::Ordinary, name_env_idx));
+    set_function_name(root_get(closure_idx), name);
+    env::define(root_get(name_env_idx), name, root_get(closure_idx));
+    let closure = root_get(closure_idx);
+    roots_truncate(name_env_idx);
+    closure
+}
+
+pub(super) fn make_arrow(ctx: &Ctx, arrow: &ast::ArrowExpr, env_idx: usize) -> f64 {
+    if arrow.is_generator || arrow.is_async {
+        throw_unsupported("generator/async arrow function");
+    }
+    let fn_id = fn_id_for_node(ctx, arrow as *const ast::ArrowExpr as usize, || {
+        let body = match arrow.body.as_ref() {
+            ast::ArrowFunctionBody::FunctionBody(body) => InterpBody::Block(body.stmts.clone()),
+            ast::ArrowFunctionBody::Expr(expr) => InterpBody::Expr(expr.clone()),
+        };
+        InterpFn {
+            kind: FnKind::Arrow,
+            ..build_interp_fn(arrow.params.clone(), body, ctx.strict)
+        }
+    });
+    let this = root_get(ctx.this_idx);
+    alloc_interp_closure(fn_id, root_get(env_idx), Some(this), EvalRealm::of(ctx))
+}
+
+pub(super) fn set_function_name(function: f64, name: &str) {
+    let closure = crate::value::js_nanbox_get_pointer(function);
+    crate::object::set_bound_native_closure_name(
+        closure as *mut crate::closure::ClosureHeader,
+        name,
+    );
 }
 
 /// Hoist `function f(...) {}` declarations of a statement list into the
@@ -614,27 +650,8 @@ pub(crate) fn make_function_value(
 fn hoist_fn_decls(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize, declare: bool) {
     for stmt in stmts {
         if let ast::Stmt::Decl(ast::Decl::Fn(f)) = stmt {
-            if f.function.is_generator || f.function.is_async {
-                throw_unsupported("generator/async function declaration");
-            }
             let name = f.ident.sym.to_string();
-            let value = make_function_value(
-                ctx,
-                perry_parser::function_parameter_patterns(&f.function)
-                    .map(std::borrow::Cow::into_owned)
-                    .collect(),
-                InterpBody::Block(
-                    f.function
-                        .body
-                        .as_ref()
-                        .map(|b| b.stmts.clone())
-                        .unwrap_or_default(),
-                ),
-                false,
-                Some(name.clone()),
-                f.function.as_ref() as *const ast::Function as usize,
-                env_idx,
-            );
+            let value = make_named_function(ctx, &f.function, &name, env_idx);
             let value_idx = root_push(value);
             if declare {
                 env::define(root_get(env_idx), &name, root_get(value_idx));
@@ -656,6 +673,17 @@ pub(crate) fn exec_stmts(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize) -> Flow
         }
     }
     Flow::Normal
+}
+
+/// The body of a `static { }` block, a function without parameters.
+pub(super) fn exec_static_block(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize) {
+    let mut vars = Vec::new();
+    collect_var_names(stmts, &mut vars);
+    for name in &vars {
+        env::ensure_var_binding(root_get(env_idx), name);
+    }
+    hoist_fn_decls(ctx, stmts, env_idx, true);
+    let _ = exec_stmts(ctx, stmts, env_idx);
 }
 
 /// Execute script/global code in a persistent lexical environment. Top-level
@@ -860,7 +888,14 @@ fn exec_decl(ctx: &Ctx, decl: &ast::Decl, env_idx: usize) -> Flow {
         }
         // Handled by `hoist_fn_decls` before the statement list runs.
         ast::Decl::Fn(_) => Flow::Normal,
-        ast::Decl::Class(_) => throw_unsupported("class declaration"),
+        ast::Decl::Class(class) => {
+            let name: &str = &class.ident.sym;
+            let value = super::class::eval_class(ctx, &class.class, Some(name), name, env_idx);
+            let value_idx = root_push(value);
+            env::define(root_get(env_idx), name, root_get(value_idx));
+            roots_truncate(value_idx);
+            Flow::Normal
+        }
         ast::Decl::Using(_) => throw_unsupported("using declaration"),
         // TS-only declaration forms can't appear (`.cjs` parse), but keep the
         // diagnostic for safety.
@@ -877,7 +912,10 @@ fn exec_var_decl(ctx: &Ctx, v: &ast::VarDecl, env_idx: usize) {
             continue;
         }
         let value = match &d.init {
-            Some(e) => eval_expr(ctx, e, env_idx),
+            Some(e) => match &d.name {
+                ast::Pat::Ident(name) => eval_named(ctx, e, env_idx, &name.id.sym),
+                _ => eval_expr(ctx, e, env_idx),
+            },
             None => bridge::undefined(),
         };
         // `var` writes the FUNCTION-scope hoisted binding (assign through
@@ -903,7 +941,10 @@ pub(crate) fn bind_pattern(ctx: &Ctx, pat: &ast::Pat, value: f64, env_idx: usize
         }
         ast::Pat::Assign(a) => {
             let value = if bridge::is_undefined(value) {
-                eval_expr(ctx, &a.right, env_idx)
+                match a.left.as_ref() {
+                    ast::Pat::Ident(name) => eval_named(ctx, &a.right, env_idx, &name.id.sym),
+                    _ => eval_expr(ctx, &a.right, env_idx),
+                }
             } else {
                 value
             };
@@ -926,7 +967,7 @@ pub(crate) fn bind_pattern(ctx: &Ctx, pat: &ast::Pat, value: f64, env_idx: usize
                         if bridge::is_undefined(sub)
                             && let Some(default) = &a.value
                         {
-                            sub = eval_expr(ctx, default, env_idx);
+                            sub = eval_named(ctx, default, env_idx, name);
                         }
                         let sub_idx = root_push(sub);
                         if declare {
@@ -1288,353 +1329,4 @@ fn exec_try_catch(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
 #[inline(never)]
 fn protected_block(ctx: &Ctx, t: &ast::TryStmt, env_idx: usize) -> Flow {
     exec_block_scope(ctx, &t.block, env_idx)
-}
-
-// ── class expressions (#10661) ──────────────────────────────────────────────
-
-/// `class [Name] { constructor(...) { ... } method(...) { ... } ... }` as a
-/// standalone expression — the shape `generate-function` emits (mysql2's row
-/// parsers: `return class TextRow { constructor(fields) {...} next(...) {...} }`).
-///
-/// **Supported subset, deliberately narrow** (matches what the schema/codegen
-/// corpus behind #6559 actually emits, not general ES2022 class syntax):
-///   * an optional `constructor`; missing one synthesizes an empty no-op
-///     constructor, or with `extends` the default derived constructor, which
-///     constructs the parent with this class as `new.target`;
-///   * regular (non-getter/setter, non-generator/async) methods, instance or
-///     `static`, keyed by identifier / string / numeric literal;
-///   * a named class expression sees its own name inside its body, exactly
-///     like a named function expression.
-///
-/// **Explicitly unsupported** (throws the #6559 diagnostic naming the
-/// construct, same as every other out-of-subset form in this interpreter):
-/// an explicit constructor in a derived class and `super.foo` (no `super`
-/// machinery exists here), `extends null`, decorators, getters/setters,
-/// generator/async methods, class fields (public or private), private methods, static blocks,
-/// auto-accessors, TS index signatures, TS parameter properties, and
-/// computed member keys.
-///
-/// **Why this is sugar, not a new mechanism.** The interpreter already
-/// supports the ES5 pattern this desugars to — `function Foo(){}` plus
-/// `Foo.prototype.bar = function(){}` plus `new Foo()` — because ordinary
-/// property writes on an interpreted closure already land in its dynamic
-/// expando table (ajv's `validate.errors = ...` already exercises that path),
-/// and `new` on ANY closure (host or interpreted) already goes through
-/// `js_new_function_construct`'s generic path, which specifically looks for a
-/// `"prototype"` dynamic prop to link the new instance's `[[Prototype]]`
-/// (`crates/perry-runtime/src/object/class_registry/construct.rs`). So this
-/// function does nothing runtime-side that wasn't already reachable from
-/// interpreted code — it just builds a constructor closure, a plain prototype
-/// object, and wires them together the same way hand-written ES5 would.
-/// Nothing new is added to `js_new_function_construct`, method dispatch, or
-/// `instanceof` — an instance built this way is an ordinary object whose
-/// `[[Prototype]]` happens to be the class's prototype object, found by the
-/// same prototype-chain walk any plain object uses.
-pub(crate) fn eval_class_expr(ctx: &Ctx, class_expr: &ast::ClassExpr, env_idx: usize) -> f64 {
-    let class = class_expr.class.as_ref();
-    if !class.decorators.is_empty() {
-        throw_unsupported("class decorator");
-    }
-
-    let base = roots_len();
-
-    // Named class expressions see their own name inside constructor AND
-    // method bodies — same pattern `make_function_value` uses for named
-    // function expressions: chain a one-binding scope, alloc the closure
-    // over it, then backfill the binding once the closure value exists.
-    let name = class_expr.ident.as_ref().map(|i| i.sym.to_string());
-    let body_env_idx = if let Some(name) = &name {
-        let name_env_idx = root_push(env::env_new(root_get(env_idx)));
-        env::define_uninitialized(root_get(name_env_idx), name);
-        name_env_idx
-    } else {
-        env_idx
-    };
-
-    let ctor_member = class.body.iter().find_map(|m| match m {
-        ast::ClassMember::Constructor(c) => Some(c),
-        _ => None,
-    });
-    let parent_idx = class
-        .super_class
-        .as_ref()
-        .map(|heritage| eval_class_heritage(ctx, heritage, body_env_idx));
-    if parent_idx.is_some() && ctor_member.is_some() {
-        throw_unsupported("derived class constructor (`super(...)`)");
-    }
-    let ctor_fn_id = || match ctor_member {
-        Some(c) => {
-            let mut params = Vec::with_capacity(c.params.len());
-            for p in &c.params {
-                match p {
-                    ast::ParamOrTsParamProp::Param(p) => params.push(p.pat.clone()),
-                    ast::ParamOrTsParamProp::TsParamProp(_) => {
-                        throw_unsupported("TypeScript parameter property in class constructor")
-                    }
-                }
-            }
-            let body =
-                InterpBody::Block(c.body.as_ref().map(|b| b.stmts.clone()).unwrap_or_default());
-            fn_id_for_node(ctx, c as *const ast::Constructor as usize, || {
-                build_interp_fn(params, body, ctx.strict)
-            })
-        }
-        None => {
-            // No constructor written: synthesize an empty one. Keyed on the
-            // `Class` node itself (there is no dedicated AST node for a
-            // synthesized constructor) — only used as a cache key, stable
-            // for the same reason every other node-address key here is:
-            // the entry is scoped to the pinned parent AST and evicted
-            // together with it.
-            fn_id_for_node(ctx, class as *const ast::Class as usize, || {
-                build_interp_fn(Vec::new(), InterpBody::Block(Vec::new()), ctx.strict)
-            })
-        }
-    };
-
-    let ctor_closure = match parent_idx {
-        Some(_) => alloc_derived_default_ctor(),
-        None => alloc_interp_closure(
-            ctor_fn_id(),
-            root_get(body_env_idx),
-            None,
-            root_get(ctx.global_idx),
-            root_get(ctx.intrinsics_idx),
-            ctx.strings_allowed,
-            ctx.wasm_allowed,
-        ),
-    };
-    let ctor_idx = root_push(ctor_closure);
-
-    if let Some(name) = &name {
-        let ctor_ptr = crate::value::js_nanbox_get_pointer(root_get(ctor_idx))
-            as *mut crate::closure::ClosureHeader;
-        crate::object::set_bound_native_closure_name(ctor_ptr, name);
-        env::define(root_get(body_env_idx), name, root_get(ctor_idx));
-    }
-
-    let prototype = match parent_idx {
-        Some(parent_idx) => {
-            // Static members inherit: `MyUint8Array.BYTES_PER_ELEMENT`.
-            crate::object::js_object_set_prototype_of(root_get(ctor_idx), root_get(parent_idx));
-            let parent_proto = bridge::get_member(root_get(parent_idx), "prototype");
-            let proto_bits = parent_proto.to_bits();
-            if proto_bits != crate::value::TAG_NULL
-                && !crate::value::JSValue::from_bits(proto_bits).is_pointer()
-            {
-                bridge::throw_type_error(&format!(
-                    "Class extends value does not have valid prototype property {}",
-                    crate::object::property_ops::value_display_string(parent_proto)
-                ));
-            }
-            crate::object::js_object_create(parent_proto)
-        }
-        // Plain object, `Object.prototype`-rooted — same as any object literal.
-        None => bridge::attach_intrinsic_prototype(
-            bridge::object_new(),
-            root_get(ctx.intrinsics_idx),
-            "Object",
-        ),
-    };
-    let proto_idx = root_push(prototype);
-    let key = bridge::make_string("constructor");
-    bridge::define_own_data(root_get(proto_idx), key, root_get(ctor_idx), true);
-
-    for member in &class.body {
-        match member {
-            ast::ClassMember::Constructor(_) => {}
-            ast::ClassMember::Method(m) => {
-                if m.kind != ast::MethodKind::Method {
-                    throw_unsupported("getter/setter in class body");
-                }
-                if m.function.is_generator || m.function.is_async {
-                    throw_unsupported("generator/async method in class body");
-                }
-                let value = make_function_value(
-                    ctx,
-                    perry_parser::function_parameter_patterns(&m.function)
-                        .map(std::borrow::Cow::into_owned)
-                        .collect(),
-                    InterpBody::Block(
-                        m.function
-                            .body
-                            .as_ref()
-                            .map(|b| b.stmts.clone())
-                            .unwrap_or_default(),
-                    ),
-                    false,
-                    None,
-                    m.function.as_ref() as *const ast::Function as usize,
-                    body_env_idx,
-                );
-                let target_idx = if m.is_static { ctor_idx } else { proto_idx };
-                define_class_member(target_idx, &m.key, value);
-            }
-            ast::ClassMember::PrivateMethod(_) => throw_unsupported("private method (#field)"),
-            ast::ClassMember::ClassProp(_) => throw_unsupported("class field"),
-            ast::ClassMember::PrivateProp(_) => throw_unsupported("private class field (#field)"),
-            ast::ClassMember::TsIndexSignature(_) => {
-                throw_unsupported("TypeScript index signature in class body")
-            }
-            ast::ClassMember::Empty(_) => {}
-            ast::ClassMember::StaticBlock(_) => throw_unsupported("static initialization block"),
-            ast::ClassMember::AutoAccessor(_) => throw_unsupported("auto-accessor class member"),
-        }
-    }
-
-    // Wire the two together last: `Ctor.prototype` is the own property
-    // `js_new_function_construct` reads to link a `new`-built instance's
-    // `[[Prototype]]` to `proto` instead of the closure's default prototype.
-    let key = bridge::make_string("prototype");
-    bridge::define_own_data(root_get(ctor_idx), key, root_get(proto_idx), false);
-
-    let result = root_get(ctor_idx);
-    roots_truncate(base);
-    result
-}
-
-/// Evaluate `extends <heritage>` and root the parent constructor.
-fn eval_class_heritage(ctx: &Ctx, heritage: &ast::Expr, env_idx: usize) -> usize {
-    let parent = eval_expr(ctx, heritage, env_idx);
-    if parent.to_bits() == crate::value::TAG_NULL {
-        throw_unsupported("class expression extending null");
-    }
-    if !crate::object::property_ops::is_constructor_function(parent) {
-        bridge::throw_type_error(&format!(
-            "Class extends value {} is not a constructor or null",
-            crate::object::property_ops::value_display_string(parent)
-        ));
-    }
-    root_push(parent)
-}
-
-/// The default derived constructor, `constructor(...args) { super(...args); }`.
-/// It captures nothing: the parent is its own `[[Prototype]]` when it runs.
-fn alloc_derived_default_ctor() -> f64 {
-    crate::dyn_eval_hooks::install_derived_default();
-    let closure = crate::closure::js_closure_alloc(
-        crate::fn_info!(unwind_in_tests derived_default_ctor_thunk, 1; with_rest(0)),
-        0,
-    );
-    if closure.is_null() {
-        bridge::throw_range_error("out of memory allocating dynamic class constructor");
-    }
-    crate::value::js_nanbox_pointer(closure as i64)
-}
-
-fn is_derived_default_ctor(func: f64) -> bool {
-    let value = crate::value::JSValue::from_bits(func.to_bits());
-    value.is_pointer()
-        && crate::closure::is_closure_ptr(value.as_pointer::<u8>() as usize)
-        && crate::closure::get_valid_func_ptr(value.as_pointer())
-            == derived_default_ctor_thunk as *const u8
-}
-
-/// `[[Construct]]` of a derived class built by [`eval_class_expr`]: it has no
-/// receiver of its own, so the runtime's construct paths call this before
-/// allocating one (which would read `newTarget.prototype` a second time).
-/// `None` for every other callee.
-pub(crate) fn construct_derived_default(func: f64, args: &[f64], new_target: f64) -> Option<f64> {
-    if !is_derived_default_ctor(func) {
-        return None;
-    }
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let func = scope.root_nanbox_f64(func);
-    let new_target = scope.root_nanbox_f64(new_target);
-    let rooted = scope.root_args(args);
-    let mut array = crate::array::js_array_alloc(args.len() as u32);
-    for index in 0..rooted.len() {
-        array = crate::array::js_array_push_f64(array, rooted.get(index).unwrap_or_default());
-    }
-    let args = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(array as i64));
-    Some(construct_derived(
-        func.get_nanbox_f64(),
-        args.get_nanbox_f64(),
-        new_target.get_nanbox_f64(),
-    ))
-}
-
-fn construct_derived(func: f64, args: f64, new_target: f64) -> f64 {
-    let scope = crate::gc::RuntimeHandleScope::new();
-    let func = scope.root_nanbox_f64(func);
-    let args = scope.root_nanbox_f64(args);
-    let new_target = scope.root_nanbox_f64(new_target);
-    let parent = scope.root_nanbox_f64(crate::object::js_object_get_prototype_of(
-        func.get_nanbox_f64(),
-    ));
-    if !crate::object::property_ops::is_constructor_function(parent.get_nanbox_f64()) {
-        let name = bridge::to_rust_string(bridge::get_member(func.get_nanbox_f64(), "name"));
-        bridge::throw_type_error(&format!(
-            "Super constructor {} of {} is not a constructor",
-            crate::object::property_ops::value_display_string(parent.get_nanbox_f64()),
-            if name.is_empty() {
-                "anonymous class"
-            } else {
-                &name
-            }
-        ));
-    }
-    crate::object::property_ops::reflect_misc::js_reflect_construct(
-        parent.get_nanbox_f64(),
-        args.get_nanbox_f64(),
-        new_target.get_nanbox_f64(),
-    )
-}
-
-#[cfg(not(panic = "abort"))]
-extern "C-unwind" fn derived_default_ctor_thunk(
-    closure: *const crate::closure::ClosureHeader,
-    _this: crate::closure::JsThis,
-    raw_args: f64,
-) -> f64 {
-    derived_default_ctor_impl(closure, raw_args)
-}
-
-#[cfg(panic = "abort")]
-extern "C" fn derived_default_ctor_thunk(
-    closure: *const crate::closure::ClosureHeader,
-    _this: crate::closure::JsThis,
-    raw_args: f64,
-) -> f64 {
-    derived_default_ctor_impl(closure, raw_args)
-}
-
-/// A call of the class: only a `[[Construct]]` path that did not go through
-/// [`construct_derived_default`] gives it a `new.target`.
-fn derived_default_ctor_impl(closure: *const crate::closure::ClosureHeader, raw_args: f64) -> f64 {
-    let new_target = crate::object::own_new_target(closure);
-    if new_target.to_bits() == crate::value::TAG_UNDEFINED {
-        let name = bridge::get_member(crate::value::js_nanbox_pointer(closure as i64), "name");
-        bridge::throw_type_error(&format!(
-            "Class constructor {} cannot be invoked without 'new'",
-            bridge::to_rust_string(name)
-        ));
-    }
-    let args_bits = raw_args.to_bits() & crate::value::POINTER_MASK;
-    let args = if args_bits == 0 {
-        bridge::array_new()
-    } else {
-        f64::from_bits(crate::value::POINTER_TAG | args_bits)
-    };
-    construct_derived(
-        crate::value::js_nanbox_pointer(closure as i64),
-        args,
-        new_target,
-    )
-}
-
-/// Define a class member (method) by its `PropName` on the target (prototype
-/// or constructor, for instance vs. `static`). Rejects computed and bigint
-/// keys — see `eval_class_expr`'s documented subset.
-fn define_class_member(target_idx: usize, key: &ast::PropName, value: f64) {
-    let value_idx = root_push(value);
-    let key = match key {
-        ast::PropName::Ident(i) => bridge::make_string(&i.sym),
-        ast::PropName::Str(s) => bridge::make_string(&String::from_utf8_lossy(s.value.as_bytes())),
-        ast::PropName::Num(n) => bridge::to_string_value(bridge::make_number(n.value)),
-        ast::PropName::Computed(_) => throw_unsupported("computed method name in class body"),
-        ast::PropName::BigInt(_) => throw_unsupported("bigint method name in class body"),
-    };
-    bridge::define_own_data(root_get(target_idx), key, root_get(value_idx), true);
-    roots_truncate(value_idx);
 }

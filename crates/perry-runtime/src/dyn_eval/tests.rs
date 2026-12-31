@@ -417,15 +417,14 @@ fn parse_error_throws_syntax_error() {
 
 #[test]
 fn unsupported_construct_diagnostic_names_the_construct() {
-    // A class getter is outside the interpreted class subset.
     let result = catch_throw(|| {
-        let f = dyn_fn(&["return class { get x() { return 1; } }"]);
+        let f = dyn_fn(&["return import('node:fs')"]);
         call(f, &[])
     });
-    let exc = result.expect_err("class getter must be rejected");
+    let exc = result.expect_err("dynamic import must be rejected");
     let msg = error_message(exc);
     assert!(
-        msg.contains("unsupported construct") && msg.contains("class"),
+        msg.contains("unsupported construct") && msg.contains("dynamic import"),
         "diagnostic must name the construct; got: {msg}"
     );
 }
@@ -1346,52 +1345,10 @@ fn class_expression_extends_non_constructor_throws() {
     );
 }
 
-#[test]
-fn derived_class_expression_constructor_is_unsupported() {
-    let f = dyn_fn(&["return class D extends Array { constructor() { super(); } };"]);
-    let err = catch_throw(|| call(f, &[])).expect_err("derived constructor must throw");
-    assert!(
-        error_message(err).contains("derived class constructor"),
-        "unexpected message: {}",
-        error_message(err)
-    );
-}
-
-#[test]
-fn class_expression_getter_is_unsupported() {
-    let f = dyn_fn(&["return class G { get x() { return 1; } };"]);
-    let err = catch_throw(|| call(f, &[])).expect_err("getter must throw");
-    assert!(error_message(err).contains("getter/setter in class body"));
-}
-
-#[test]
-fn class_expression_field_is_unsupported() {
-    let f = dyn_fn(&["return class F { x = 1; };"]);
-    let err = catch_throw(|| call(f, &[])).expect_err("class field must throw");
-    assert!(error_message(err).contains("class field"));
-}
-
-#[test]
-fn class_expression_computed_key_is_unsupported() {
-    let f = dyn_fn(&[r#"
-        const k = "m";
-        return class C { [k]() { return 1; } };
-    "#]);
-    let err = catch_throw(|| call(f, &[])).expect_err("computed key must throw");
-    assert!(error_message(err).contains("computed method name in class body"));
-}
-
-#[test]
-fn class_declaration_statement_remains_unsupported() {
-    // Only the class EXPRESSION form is in scope for #10661; a class
-    // declaration statement is untouched.
-    let f = dyn_fn(&["class D {} return D;"]);
-    let err = catch_throw(|| call(f, &[])).expect_err("class declaration must throw");
-    assert!(error_message(err).contains("class declaration"));
-}
-
 #[path = "block_scope_tests.rs"]
 mod block_scope_tests;
+#[path = "class_tests.rs"]
+mod class_tests;
 
 /// A source of up to five ASCII bytes is an inline string, and direct eval
 /// runs it like any other.

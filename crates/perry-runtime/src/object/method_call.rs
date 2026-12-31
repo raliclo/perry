@@ -1310,14 +1310,24 @@ unsafe fn weak_receiver_inherited_get(
 /// The generic field get answers a Promise and a native handle (a `Response`, a
 /// `FormData`) with their family's own members only: what
 /// `%Object.prototype%` gives them (`toLocaleString`, `hasOwnProperty`) reads
-/// as absent. `None` for any other receiver.
+/// as absent. `None` for any other receiver, and for a Promise with a recorded
+/// prototype: that get walked its chain, and a getter runs once.
 unsafe fn native_receiver_inherited_get(
     recv: f64,
     key: *const crate::string::StringHeader,
 ) -> Option<f64> {
     let value = crate::value::JSValue::from_bits(recv.to_bits());
-    if !value.is_handle() && crate::promise::js_value_is_promise(recv) == 0 {
-        return None;
+    if !value.is_handle() {
+        #[cfg(feature = "native-host-objects")]
+        let walked = !crate::gc::host_active();
+        #[cfg(not(feature = "native-host-objects"))]
+        let walked = true;
+        if crate::promise::js_value_is_promise(recv) == 0
+            || walked
+                && crate::object::prototype_chain::object_static_prototype(addr_of(recv)).is_some()
+        {
+            return None;
+        }
     }
     prototype_get(recv, key)
 }

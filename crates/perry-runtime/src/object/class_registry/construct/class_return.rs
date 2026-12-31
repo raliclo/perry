@@ -32,7 +32,7 @@ static KEEP_JS_BUILTIN_SUBCLASS_CONSTRUCT: unsafe extern "C" fn(
     usize,
 ) -> f64 = js_builtin_subclass_construct;
 
-fn constructor_return_overrides_this(value: f64) -> bool {
+pub(crate) fn constructor_return_overrides_this(value: f64) -> bool {
     use crate::value::JSValue;
     let jv = JSValue::from_bits(value.to_bits());
     // A POINTER_TAG word names a GC-headed object (honest pointers): its

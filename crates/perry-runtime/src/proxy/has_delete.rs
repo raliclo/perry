@@ -22,6 +22,8 @@ pub extern "C" fn js_proxy_has(proxy_boxed: f64, key: f64) -> f64 {
 
 /// Internal [[HasProperty]] callers already hold a property key.
 pub(crate) extern "C" fn has_property(proxy_boxed: f64, key: f64) -> f64 {
+    // The target's prototype can be this proxy.
+    crate::stack_guard::check_native_stack();
     let _proxy_pin = pin_proxy_for_native_call(proxy_boxed);
     let id = match lookup(proxy_boxed) {
         Some(id) => id,

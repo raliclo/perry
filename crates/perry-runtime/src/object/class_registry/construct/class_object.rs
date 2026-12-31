@@ -282,7 +282,7 @@ fn allocate_class_instance(class_cid: u32, args: &[f64]) -> (*mut ObjectHeader, 
 /// OrdinaryCreateFromConstructor(newTarget). Calling the ordinary Object thunk
 /// would instead coerce and return the first argument, binding an unrelated
 /// object as the derived `this` and losing its class prototype and brand.
-unsafe fn construct_object_with_new_target(new_target: f64) -> f64 {
+pub(crate) unsafe fn construct_object_with_new_target(new_target: f64) -> f64 {
     let scope = crate::gc::RuntimeHandleScope::new();
     let new_target = scope.root_nanbox_f64(new_target);
     let prototype = new_target_custom_object_prototype(new_target.get_nanbox_f64())

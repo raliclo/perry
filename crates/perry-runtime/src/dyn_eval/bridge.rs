@@ -263,6 +263,7 @@ pub(crate) fn define_own_data(target: f64, key: f64, value: f64, writable_config
     let value_idx = root_push(value);
     let desc_idx = root_push(object_new());
     set_member(root_get(desc_idx), "value", root_get(value_idx));
+    set_member(root_get(desc_idx), "enumerable", boolean(false));
     set_member(
         root_get(desc_idx),
         "writable",
@@ -279,6 +280,28 @@ pub(crate) fn define_own_data(target: f64, key: f64, value: f64, writable_config
         root_get(desc_idx),
     );
     roots_truncate(target_idx);
+}
+
+/// DefinePropertyOrThrow of one half of an accessor: `role` is `get` or
+/// `set`. The other half of an existing accessor stays.
+pub(crate) fn define_accessor(
+    target_idx: usize,
+    key_idx: usize,
+    role: &str,
+    function: f64,
+    enumerable: bool,
+) {
+    let function_idx = root_push(function);
+    let desc_idx = root_push(object_new());
+    set_member(root_get(desc_idx), role, root_get(function_idx));
+    set_member(root_get(desc_idx), "enumerable", boolean(enumerable));
+    set_member(root_get(desc_idx), "configurable", boolean(true));
+    crate::object::js_object_define_property(
+        root_get(target_idx),
+        root_get(key_idx),
+        root_get(desc_idx),
+    );
+    roots_truncate(function_idx);
 }
 
 pub(crate) fn set_member(base: f64, name: &str, value: f64) {

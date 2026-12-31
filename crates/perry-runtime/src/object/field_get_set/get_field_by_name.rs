@@ -7,7 +7,41 @@ use super::*;
 mod class_wtf8;
 mod shape_inherited;
 use crate::codegen_abi::LayoutWord;
+use crate::object::prototype_chain::resolve_inherited_field_from_prototype as inherited_from;
 use class_wtf8::class_value_get_wtf8_field;
+
+/// An inherited member of a Promise with a recorded prototype: a subclass
+/// instance or a promise of another realm. A built-in `then`, `catch`,
+/// `finally` or `constructor` found there is answered as this realm's.
+unsafe fn linked_promise_member(
+    raw: usize,
+    name: &str,
+    key: *const crate::StringHeader,
+) -> JSValue {
+    let intrinsic = ["then", "catch", "finally", "constructor"]
+        .into_iter()
+        .find(|intrinsic| *intrinsic == name);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let promise = scope.root_nanbox_f64(crate::value::js_nanbox_pointer(raw as i64));
+    let inherited = crate::object::prototype_chain::resolve_inherited_field(raw, key);
+    let Some(intrinsic) = intrinsic else {
+        return inherited.unwrap_or_else(JSValue::undefined);
+    };
+    if let Some(value) = inherited
+        && !crate::builtin_write_guard::is_builtin_function(f64::from_bits(value.bits()))
+    {
+        return value;
+    }
+    if intrinsic == "constructor" {
+        let value = crate::object::builtin_constructor_value("Promise");
+        return JSValue::from_bits(value.to_bits());
+    }
+    let promise = crate::value::js_nanbox_get_pointer(promise.get_nanbox_f64());
+    crate::promise::js_promise_bound_method(promise as *mut _, intrinsic)
+        .map_or_else(JSValue::undefined, |value| {
+            JSValue::from_bits(value.to_bits())
+        })
+}
 
 /// Wall 10 — read a property a framework attached to a native registry handle
 /// via `Object.setPrototypeOf(handle, proto)` (Express's `res`/`req`). The link
@@ -1632,14 +1666,12 @@ fn get_field_by_name_past_data_probe(
                         );
                         let proto = crate::date_hook_slots::date_cell_prototype(receiver);
                         let pv = JSValue::from_bits(proto.to_bits());
-                        if pv.is_pointer() {
-                            let proto_ptr = pv.as_pointer::<ObjectHeader>();
-                            if !proto_ptr.is_null() {
-                                let m = js_object_get_field_by_name(proto_ptr, key);
-                                if !m.is_undefined() {
-                                    return JSValue::from_bits(m.bits());
-                                }
-                            }
+                        // The Date, not the prototype, is the `this` of an
+                        // accessor there.
+                        if pv.is_pointer()
+                            && let Some(m) = inherited_from(addr, pv.bits(), key)
+                        {
+                            return m;
                         }
                     }
                 }
@@ -1844,6 +1876,9 @@ fn get_field_by_name_past_data_probe(
                         ) {
                             return JSValue::from_bits(v.to_bits());
                         }
+                        if crate::object::prototype_chain::object_static_prototype(raw).is_some() {
+                            return linked_promise_member(raw, prop, key);
+                        }
                         if matches!(name_bytes, b"then" | b"catch" | b"finally")
                             && let Some(v) = crate::promise::js_promise_bound_method(
                                 raw as *mut crate::promise::Promise,
@@ -1865,14 +1900,10 @@ fn get_field_by_name_past_data_probe(
                             let v = crate::object::builtin_constructor_value("Promise");
                             return JSValue::from_bits(v.to_bits());
                         }
-                        // Any other name is a member of `Promise.prototype`; a
-                        // recorded prototype was walked before this arm. A Promise
-                        // is a `GC_TYPE_PROMISE` cell, not an `ObjectHeader`;
-                        // never fall through to the field/vtable path below (it
-                        // would reinterpret the promise's bytes).
-                        if crate::object::prototype_chain::object_static_prototype(raw).is_some() {
-                            return JSValue::undefined();
-                        }
+                        // Any other name is a member of `Promise.prototype`. A
+                        // Promise is a `GC_TYPE_PROMISE` cell, not an
+                        // `ObjectHeader`; never fall through to the field/vtable
+                        // path below (it would reinterpret the promise's bytes).
                         let proto = crate::object::builtin_prototype_value("Promise");
                         let value = crate::proxy::js_reflect_get(
                             proto,

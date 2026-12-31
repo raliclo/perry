@@ -187,6 +187,8 @@ pub(crate) use prototype_methods::{
 };
 
 // ── construct.rs / vm_brand.rs ──────────────────────────────────────────────
+#[cfg(feature = "dyn-eval")]
+pub(crate) use construct::{construct_object_with_new_target, constructor_return_overrides_this};
 pub(crate) use construct::{
     extends_target_must_throw, is_callable_function_value, js_value_is_constructor,
     nm_ctor_child_process, nm_ctor_cluster, nm_ctor_events, nm_ctor_fs, nm_ctor_readline,

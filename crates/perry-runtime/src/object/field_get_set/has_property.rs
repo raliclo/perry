@@ -780,6 +780,26 @@ fn object_has_property_generic(obj: f64, key: f64) -> f64 {
                 };
             }
         }
+        // A recorded prototype answers for its members without running a
+        // getter among them.
+        let recorded = crate::object::prototype_chain::object_static_prototype(obj_addr as usize);
+        let (obj_addr, key) = if let Some(proto) = recorded.map(JSValue::from_bits)
+            && proto.is_pointer()
+        {
+            let scope = crate::gc::RuntimeHandleScope::new();
+            let rooted_obj = scope.root_nanbox_f64(obj);
+            let rooted_key = scope.root_nanbox_f64(key);
+            let present = js_object_has_property(f64::from_bits(proto.bits()), key);
+            if present.to_bits() == nanbox_true.to_bits() {
+                return nanbox_true;
+            }
+            (
+                crate::value::js_nanbox_get_pointer(rooted_obj.get_nanbox_f64()) as u64,
+                rooted_key.get_nanbox_f64(),
+            )
+        } else {
+            (obj_addr, key)
+        };
         // Inherited prototype members (`"getTime" in date`, `"exec" in re`,
         // `"name" in err`, `"toString" in any`): the per-kind get arms in
         // `js_object_get_field_by_name` already resolve prototype methods,

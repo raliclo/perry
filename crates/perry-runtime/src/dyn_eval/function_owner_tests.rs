@@ -18,12 +18,7 @@ fn call0(function: f64) -> f64 {
 }
 fn empty() -> InterpFn {
     InterpFn {
-        params: Vec::new(),
-        body: InterpBody::Block(Vec::new()),
-        hoisted_vars: Vec::new(),
-        strict: false,
-        prologue: Default::default(),
-        node_functions: Default::default(),
+        ..Default::default()
     }
 }
 #[test]

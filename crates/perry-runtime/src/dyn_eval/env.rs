@@ -263,6 +263,32 @@ pub(crate) fn env_parent(env: f64) -> Option<f64> {
     Scope::of(env).parent()
 }
 
+/// The nearest scope of the chain that itself holds `key`. Object
+/// environments are not asked: `key` is no identifier.
+pub(crate) fn find_owner(env: f64, key: &str) -> Option<f64> {
+    let mut env = env;
+    // Neither step allocates.
+    loop {
+        let scope = Scope::of(env);
+        if scope.slot(key).is_some() {
+            return Some(env);
+        }
+        env = scope.parent()?;
+    }
+}
+
+/// The value under `key`, which is no identifier.
+pub(crate) fn lookup_internal(env: f64, key: &str) -> Option<f64> {
+    let scope = Scope::of(find_owner(env, key)?);
+    scope.slot(key).map(|slot| scope.read(slot))
+}
+
+pub(crate) fn assign_internal(env: f64, key: &str, value: f64) {
+    if let Some(env) = find_owner(env, key) {
+        env_write(env, key, value);
+    }
+}
+
 fn env_has_own(env: f64, name: &str) -> bool {
     Scope::of(env).slot(name).is_some()
 }
