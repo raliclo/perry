@@ -1,0 +1,46 @@
+name: known reads, every condition; the spilled value of a short list (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/spill-births-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  spill:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" 227953d99608d55cc4fb23e2a579d169b1856342 && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Which births reach the entry slot
+        shell: bash
+        run: |
+          mkdir -p results; d=crates/perry-runtime/src/object/layout_probe; perl doe/print.pl < $d/chain_glue.rs > x.rs; mv x.rs $d/chain_glue.rs; cat doe/variants.rs >> $d/store_desc_tests.rs
+          RUST_TEST_THREADS=1 cargo test --locked --profile perry-dev -p perry-runtime --lib -- --nocapture variants_of_a_birth nonclass_link_keeps synthetic_instance_null_edge a_written_chain_is_declined born_prototypes_are_read inline_and_spilled > results/births.log 2>&1 || true
+          grep -aE '^error|VARIANT|REACHED|^test ' -A3 results/births.log | head -300
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: spill
+          path: results/
+          retention-days: '14'
+
