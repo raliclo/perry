@@ -1596,6 +1596,12 @@ pub(crate) fn process_env_set_field(
     true
 }
 
+/// Does a store on `addr` belong to [`process_env_set_field`]? `false` for the
+/// mirror's own writes.
+pub(crate) fn process_env_takes_store(addr: usize) -> bool {
+    is_process_env_ptr(addr) && !env_cache_mutation_active()
+}
+
 /// Intercept a generic property delete on an aliased `process.env` object.
 pub(crate) fn process_env_delete_field(
     obj: *mut crate::ObjectHeader,
