@@ -1,0 +1,45 @@
+name: births, who makes objects and stores properties (fork only)
+
+# A count, not a test and not a release: the call graph of the programs that run 52977155180 built.
+on:
+  push:
+    branches: ['doe/births-0101']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: doe-births
+jobs:
+  graph:
+    strategy:
+      fail-fast: false
+      matrix:
+        row: [react, next-page, next-api]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout this commit
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA"; git checkout -q --detach "$GITHUB_SHA"
+      - name: HW_INFO
+        run: mkdir -p graph && bash doe/hw-info.sh graph/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: Count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; mkdir -p apps
+          gh run download 52977155180 -R "$GITHUB_REPOSITORY" -n apps-a -D down; zstd -dc down/apps.tar.zst | tar -xf - -C down
+          ls down down/apps; mv down/apps apps/a
+          ln -s a/next apps/next; ls apps apps/a
+          bash doe/graph.sh ${{ matrix.row }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'graph-${{ matrix.row }}', path: graph/, retention-days: '90' }
