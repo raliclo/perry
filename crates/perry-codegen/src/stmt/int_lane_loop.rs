@@ -31,6 +31,7 @@
 
 mod ranges;
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -210,12 +211,29 @@ pub(super) fn lower(
     }
     // The offsets of a cursor belong to one string, and this run of the loop
     // may have another one than the last.
-    for id in &plan.indexed {
+    for id in plan.indexed.iter().filter(|_| arm() == 0) {
         let cursor = ctx.func.alloca_entry("[3 x i32]");
         ctx.block().store("[3 x i32]", "zeroinitializer", &cursor);
         lane.cursors.insert(*id, cursor);
     }
-    lane.run(ctx, "for.int_lane.unit", parts, &exit_label);
+    if arm() == 0 {
+        lane.run(ctx, "for.int_lane.unit", parts, &exit_label);
+    } else {
+        // Each read has its own place in the string, set to the start here,
+        // where the loop's reads are known only after it is lowered.
+        lane.cursors.clear();
+        lane.places = Some(RefCell::default());
+        let init_idx = ctx.current_block;
+        let start_idx = ctx.new_block("for.int_lane.unit.start");
+        let start_label = ctx.block_label(start_idx);
+        ctx.current_block = start_idx;
+        lane.run(ctx, "for.int_lane.unit", parts, &exit_label);
+        ctx.current_block = init_idx;
+        for slot in lane.places.take().expect("set above").into_inner() {
+            ctx.block().store(I64, "0", &slot);
+        }
+        ctx.block().br(&start_label);
+    }
 
     ctx.current_block = exit_idx;
     for (id, _) in &plan.written {
@@ -324,6 +342,20 @@ struct Lane {
     /// In the loop for strings that are not all ASCII, the decoder's cursor
     /// of each receiver with a `charCodeAt`. Empty in the other.
     cursors: BTreeMap<u32, String>,
+    /// In that loop, the slots of the reads lowered so far. `None` elsewhere.
+    places: Option<RefCell<Vec<String>>>,
+}
+
+/// EXPERIMENT: 0 calls the decoder for each unit, 1 reads an ASCII character
+/// inline, 2 one of two or three bytes too.
+fn arm() -> u8 {
+    static ARM: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *ARM.get_or_init(|| match std::env::var("PERRY_DOE_UNITS").as_deref() {
+        Err(_) | Ok("0") => 0,
+        Ok("1") => 1,
+        Ok("2") => 2,
+        Ok(other) => panic!("PERRY_DOE_UNITS={other}"),
+    })
 }
 
 impl Lane {
@@ -433,6 +465,9 @@ impl Lane {
     /// The code unit at `index`, which is inside the string.
     fn char_code(&self, ctx: &mut FnCtx<'_>, receiver: u32, index: &str) -> String {
         let text = &self.strings[&receiver];
+        if let Some(places) = &self.places {
+            return unit_at_place(ctx, text, index, places);
+        }
         let blk = ctx.block();
         let Some(cursor) = self.cursors.get(&receiver) else {
             let at = blk.gep_inbounds(I8, &text.bytes, &[(I64, index)]);
@@ -502,6 +537,128 @@ impl Lane {
             }
         }
     }
+}
+
+/// The code unit at `index` of a string that is not all ASCII.
+///
+/// The read keeps the place it will most likely ask for next: a unit index and
+/// the byte where that unit's character starts. The payload is canonical WTF-8
+/// (the entry test), so the first byte says how long the character is and all
+/// its bytes are there. The runtime answers for any other index and for a
+/// character of two units (`js_string_utf16_unit_from_place`).
+fn unit_at_place(
+    ctx: &mut FnCtx<'_>,
+    text: &Text,
+    index: &str,
+    places: &RefCell<Vec<String>>,
+) -> String {
+    let place_unit = ctx.func.alloca_entry(I64);
+    let place_byte = ctx.func.alloca_entry(I64);
+    places
+        .borrow_mut()
+        .extend([place_unit.clone(), place_byte.clone()]);
+    let mut block = |name: &str| {
+        let idx = ctx.new_block(&format!("for.int_lane.unit.{name}"));
+        (idx, ctx.block_label(idx))
+    };
+    let (lead_idx, lead_label) = block("lead");
+    let (one_idx, one_label) = block("one");
+    let (call_idx, call_label) = block("call");
+    let (done_idx, done_label) = block("done");
+    let unit = ctx.block().load(I64, &place_unit);
+    let byte = ctx.block().load(I64, &place_byte);
+    let next = ctx.block().icmp_eq(I64, index, &unit);
+    ctx.block().cond_br(&next, &lead_label, &call_label);
+
+    let mut found: Vec<(String, String, String)> = Vec::new();
+    let load = |ctx: &mut FnCtx<'_>, offset: &str| {
+        let blk = ctx.block();
+        let at = blk.add(I64, &byte, offset);
+        let at = blk.gep_inbounds(I8, &text.bytes, &[(I64, &at)]);
+        let value = blk.load(I8, &at);
+        blk.zext(I8, &value, I64)
+    };
+    // `high << 6 | low` of a byte that continues a character.
+    let join = |ctx: &mut FnCtx<'_>, high: &str, low: &str| {
+        let blk = ctx.block();
+        let high = blk.shl(I64, high, "6");
+        let low = blk.and(I64, low, "63");
+        blk.or(I64, &high, &low)
+    };
+    ctx.current_block = lead_idx;
+    let lead = load(ctx, "0");
+    let ascii = ctx.block().icmp_ult(I64, &lead, "128");
+    if arm() == 1 {
+        ctx.block().cond_br(&ascii, &one_label, &call_label);
+    } else {
+        let mut block = |name: &str| {
+            let idx = ctx.new_block(&format!("for.int_lane.unit.{name}"));
+            (idx, ctx.block_label(idx))
+        };
+        let (wide_idx, wide_label) = block("wide");
+        let (short_idx, short_label) = block("short");
+        let (two_idx, two_label) = block("two");
+        let (three_idx, three_label) = block("three");
+        ctx.block().cond_br(&ascii, &one_label, &wide_label);
+        // 0xE0 to 0xEF: three bytes.
+        ctx.current_block = wide_idx;
+        let kind = ctx.block().and(I64, &lead, "240");
+        let is_three = ctx.block().icmp_eq(I64, &kind, "224");
+        ctx.block().cond_br(&is_three, &three_label, &short_label);
+        // 0xC0 to 0xDF: two bytes. Else four, or the second half of a pair.
+        ctx.current_block = short_idx;
+        let kind = ctx.block().and(I64, &lead, "224");
+        let is_two = ctx.block().icmp_eq(I64, &kind, "192");
+        ctx.block().cond_br(&is_two, &two_label, &call_label);
+        ctx.current_block = two_idx;
+        let high = ctx.block().and(I64, &lead, "31");
+        let low = load(ctx, "1");
+        let value = join(ctx, &high, &low);
+        let after = ctx.block().add(I64, &byte, "2");
+        ctx.block().br(&done_label);
+        found.push((value, after, two_label));
+        ctx.current_block = three_idx;
+        let high = ctx.block().and(I64, &lead, "15");
+        let middle = load(ctx, "1");
+        let low = load(ctx, "2");
+        let high = join(ctx, &high, &middle);
+        let value = join(ctx, &high, &low);
+        let after = ctx.block().add(I64, &byte, "3");
+        ctx.block().br(&done_label);
+        found.push((value, after, three_label));
+    }
+    ctx.current_block = one_idx;
+    let after = ctx.block().add(I64, &byte, "1");
+    ctx.block().br(&done_label);
+    found.push((lead, after, one_label));
+
+    ctx.current_block = call_idx;
+    let blk = ctx.block();
+    let both = blk.call(
+        I64,
+        "js_string_utf16_unit_from_place",
+        &[
+            (I64, &text.handle),
+            (I64, index),
+            (I64, &unit),
+            (I64, &byte),
+        ],
+    );
+    let value = blk.and(I64, &both, "65535");
+    let after = blk.lshr(I64, &both, "16");
+    blk.br(&done_label);
+    found.push((value, after, call_label));
+
+    ctx.current_block = done_idx;
+    let values: Vec<_> = found.iter().map(|(v, _, l)| (&**v, &**l)).collect();
+    let afters: Vec<_> = found.iter().map(|(_, a, l)| (&**a, &**l)).collect();
+    let blk = ctx.block();
+    let value = blk.phi(I64, &values);
+    let after = blk.phi(I64, &afters);
+    let following = blk.add(I64, index, "1");
+    blk.store(I64, &following, &place_unit);
+    blk.store(I64, &after, &place_byte);
+    value
 }
 
 fn binary(ctx: &mut FnCtx<'_>, op: BinaryOp, l: &str, r: &str) -> String {

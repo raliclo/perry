@@ -86,3 +86,45 @@ fn ascii_runs_between_longer_sequences_read_every_unit() {
     let end = expected.len();
     assert_eq!(units_through_cursor(text, &[end - 1, end]), [104, -1]);
 }
+
+/// From every place to every index, over characters of one to four bytes and
+/// lone halves: the unit, and a place that the next read can start from.
+#[test]
+fn a_place_leads_to_every_unit() {
+    let mut text = "a\u{e9}\u{8fb2}\u{1f600}z\u{1f601}\u{7ff}\u{800}\u{1f602}"
+        .as_bytes()
+        .to_vec();
+    let mut expected: Vec<i64> = std::str::from_utf8(&text)
+        .unwrap()
+        .encode_utf16()
+        .map(i64::from)
+        .collect();
+    text.extend(b"\xed\xa0\xbdb\xed\xb8\x80");
+    expected.extend([0xd83d, 0x62, 0xde00]);
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let s = scope.root_string_ptr(js_string_from_wtf8_bytes(text.as_ptr(), text.len() as u32));
+    s.with_const_ptr(|s: *const StringHeader| {
+        let mut places = vec![(0, 0)];
+        for i in 0..expected.len() as i64 {
+            let (unit, byte) = places[i as usize];
+            places.push((
+                i + 1,
+                js_string_utf16_unit_from_place(s, i, unit, byte) >> 16,
+            ));
+        }
+        assert_eq!(
+            places.last(),
+            Some(&(expected.len() as i64, text.len() as i64))
+        );
+        for &(unit, byte) in &places {
+            for (i, want) in expected.iter().enumerate() {
+                let both = js_string_utf16_unit_from_place(s, i as i64, unit, byte);
+                assert_eq!(
+                    (both & 0xffff, both >> 16),
+                    (*want, places[i + 1].1),
+                    "{i} from {unit}"
+                );
+            }
+        }
+    });
+}

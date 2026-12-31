@@ -1,0 +1,385 @@
+name: code units of strings that are not ASCII, read inline (temporary)
+
+# Temporary, fork-only: a designed experiment. No result of it is a release.
+# One build for all arms: PERRY_DOE_UNITS is read when a program is compiled.
+on:
+  push:
+    branches: ['doe/etagunits-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail; bad=0; mkdir -p results
+          cargo test --locked -p perry-runtime --lib string 2>&1 | tee results/runtime.log | grep -E '^(error|test result|test .*FAILED)|panicked|left:|right:' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          cargo test --locked -p perry-codegen --lib 2>&1 | tee results/codegen.log | grep -E '^(error|test result|test .*FAILED)|panicked' ; [ ${PIPESTATUS[0]} = 0 ] || bad=1
+          exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: unit-logs
+          path: results/
+          retention-days: '14'
+
+  build-x64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: kit-x64
+          path: kit/
+          retention-days: '14'
+
+  measure-x64:
+    needs: build-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-x64
+          path: kit
+      - name: Unpack
+        run: mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$PWD/p" >> "$GITHUB_ENV"
+      - name: Compile
+        shell: bash
+        run: |
+          set -euo pipefail; mkdir bin
+          for a in 0 1 2; do PERRY_DOE_UNITS=$a p/perry compile doe/forms.ts -o bin/u$a > c.log 2>&1 || { tail -30 c.log; exit 1; }; done; ls -la bin
+      - name: Measure
+        shell: bash
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.block }}-x64
+          path: results/
+          retention-days: '14'
+
+  site-x64:
+    needs: build-x64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-x64
+          path: kit
+      - name: Unpack
+        run: mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$PWD/p" >> "$GITHUB_ENV"
+      - name: The demo with each arm
+        shell: bash
+        env:
+          PERRY_KEEP_SYMBOLS: '1'
+        run: |
+          set -euo pipefail
+          DYNAMIC=src/app/about/page.tsx bash doe/nextsite/scripts/prepare.sh startup work > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+          # The pages need no image work; main asks a site to allow the addon.
+          rm -rf work/src/.next/standalone/node_modules/sharp work/src/.next/standalone/node_modules/@img
+          for a in 0 1 2; do
+            s=$SECONDS; PERRY_DOE_UNITS=$a p/perry compile --next work/src -o site-$a > next.log 2>&1 || { tail -40 next.log | cut -c1-400; exit 1; }
+            echo "arm $a: $((SECONDS - s)) s, $(stat -c %s site-$a/server-perry) bytes"
+          done
+      - name: Measure
+        shell: bash
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind wrk > /dev/null
+          python3 doe/site.py results/site.json
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: site-x64
+          path: results/
+          retention-days: '14'
+
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: kit-arm64
+          path: kit/
+          retention-days: '14'
+
+  measure-arm64:
+    needs: build-arm64
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [8, 9, 10]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-arm64
+          path: kit
+      - name: Unpack
+        run: mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$PWD/p" >> "$GITHUB_ENV"
+      - name: Compile
+        shell: bash
+        run: |
+          set -euo pipefail; mkdir bin
+          for a in 0 1 2; do PERRY_DOE_UNITS=$a p/perry compile doe/forms.ts -o bin/u$a > c.log 2>&1 || { tail -30 c.log; exit 1; }; done; ls -la bin
+      - name: Measure
+        shell: bash
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.block }}-arm64
+          path: results/
+          retention-days: '14'
+
+  site-arm64:
+    needs: build-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-arm64
+          path: kit
+      - name: Unpack
+        run: mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$PWD/p" >> "$GITHUB_ENV"
+      - name: The demo with each arm
+        shell: bash
+        env:
+          PERRY_KEEP_SYMBOLS: '1'
+        run: |
+          set -euo pipefail
+          DYNAMIC=src/app/about/page.tsx bash doe/nextsite/scripts/prepare.sh startup work > prepare.log 2>&1 || { tail -40 prepare.log; exit 1; }
+          # The pages need no image work; main asks a site to allow the addon.
+          rm -rf work/src/.next/standalone/node_modules/sharp work/src/.next/standalone/node_modules/@img
+          for a in 0 1 2; do
+            s=$SECONDS; PERRY_DOE_UNITS=$a p/perry compile --next work/src -o site-$a > next.log 2>&1 || { tail -40 next.log | cut -c1-400; exit 1; }
+            echo "arm $a: $((SECONDS - s)) s, $(stat -c %s site-$a/server-perry) bytes"
+          done
+      - name: Measure
+        shell: bash
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind wrk > /dev/null
+          python3 doe/site.py results/site.json
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: site-arm64
+          path: results/
+          retention-days: '14'
+
+  parity:
+    needs: build-x64
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [0, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-x64
+          path: kit
+      - name: Unpack
+        run: mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; rm -r kit; echo "PERRY_RUNTIME_DIR=$PWD/p" >> "$GITHUB_ENV"
+      - name: String cases
+        shell: bash
+        run: |
+          set +e; mkdir -p results; npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          export PERRY_BIN="$PWD/p/perry" PERRY_DOE_UNITS=${{ matrix.arm }}
+          python3 scripts/parity.py run language/{string,array,regexp} node-suite/{string,string_decoder,buffer,url,querystring,crypto} --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log
+          [ -s results/parity.json ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: parity-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
+
+  analyze:
+    needs: [measure-x64, measure-arm64]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: block-*
+          path: all
+      - name: Tables
+        shell: bash
+        run: set -o pipefail; python3 -I doe/analyze.py all | tee -a "$GITHUB_STEP_SUMMARY"
