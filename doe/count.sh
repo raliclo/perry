@@ -12,5 +12,4 @@ arm() {
   echo "$line"
 }
 PERRY=$1; export PERRY
-arm a0 X=1 & arm a0b X=1 & arm m1 PERRY_RUNONCE=1 & arm m3 PERRY_RUNONCE=3 & wait
-arm m7 PERRY_RUNONCE=7 & arm m15 PERRY_RUNONCE=15 & arm s0 $S & arm s15 $S PERRY_RUNONCE=15 & wait
+arm a0 X=1 & arm a0b X=1 & arm m3 PERRY_RUNONCE=3 & arm m7 PERRY_RUNONCE=7 & wait

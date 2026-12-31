@@ -312,6 +312,16 @@ pub(crate) fn run_once_mask() -> u32 {
     })
 }
 
+/// Whether the code being lowered runs once, and is in no loop.
+pub(crate) fn in_run_once_code() -> bool {
+    RUN_ONCE.with(Cell::get).is_some()
+}
+
+/// Whether property access is outlined here only because the code runs once.
+pub(crate) fn outlined_by_run_once() -> bool {
+    RUN_ONCE.with(Cell::get) == Some(false)
+}
+
 /// A cold site takes the runtime's complete operation alone.
 pub(crate) fn cold_site() -> bool {
     in_cold_body() && run_once_mask() & 2 != 0

@@ -12,26 +12,58 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  mac:
-    runs-on: macos-15
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, fetch-depth: 1 }
       - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
       - uses: ./.github/actions/setup-llvm23
-      - run: cargo build-perry --locked --release
+      - name: Build Perry (release) and the archives
+        run: cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh target/release
       - name: Pack
-        run: mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt; tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
       - uses: actions/upload-artifact@v4
-        with: { name: kit-mac, path: kit/, retention-days: 14 }
+        with: { name: 'kit-${{ matrix.on.arch }}', path: kit/, retention-days: 14 }
+
+  units:
+    strategy:
+      fail-fast: false
+      matrix: { mask: [0, 7] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env: { PERRY_RUNONCE: '${{ matrix.mask }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - name: Unit tests of the code generator
+        shell: bash
+        run: |
+          mkdir -p results; set +e
+          cargo test --locked --profile perry-dev -p perry-codegen --no-fail-fast > results/units.log 2>&1; echo "exit $?"
+          grep -E '^test .*FAILED|^test result' results/units.log | sort | uniq -c | tail -150
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'units-${{ matrix.mask }}', path: results/, retention-days: 14 }
 
   measure:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        block: [1, 2, 3]
+        block: [1, 2, 3, 4]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     env: { PERRY_NO_AUTO_OPTIMIZE: '1', PERRY_NO_CACHE: '1' }
@@ -44,7 +76,7 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with: { node-version-file: .node-version }
       - uses: actions/download-artifact@v4
-        with: { name: 'kit-${{ matrix.on.arch }}', path: kit, run-id: '52908847537', github-token: '${{ github.token }}' }
+        with: { name: 'kit-${{ matrix.on.arch }}', path: kit }
       - name: Measure
         shell: bash
         run: |
@@ -52,17 +84,18 @@ jobs:
           mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; export PERRY_RUNTIME_DIR=$PWD/p
           bash doe/sources.sh
           if [ ${{ matrix.block }} = 1 ]; then sudo apt-get install -y -q valgrind > /dev/null; bash doe/count.sh p/perry | tee results/count.txt; fi
-          python3 doe/bench.py p/perry results/result.json ${{ matrix.block }} 8
+          python3 doe/bench.py p/perry results/result.json ${{ matrix.block }} 10 a0,a0b,m3,m7
           python3 doe/sum.py results/result.json | tee results/sum.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'block-${{ matrix.on.arch }}-${{ matrix.block }}', path: results/, retention-days: 14 }
 
   cases:
+    needs: build
     strategy:
       fail-fast: false
       matrix:
-        mask: [0, 3, 7, 15]
+        mask: [3, 7]
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     env: { PERRY_RUNONCE: '${{ matrix.mask }}' }
@@ -73,7 +106,7 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with: { node-version-file: .node-version }
       - uses: actions/download-artifact@v4
-        with: { name: kit-x64, path: kit, run-id: '52908847537', github-token: '${{ github.token }}' }
+        with: { name: kit-x64, path: kit }
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Cases
         shell: bash
@@ -85,3 +118,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'cases-${{ matrix.mask }}', path: results/, retention-days: 14 }
+
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - run: cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack
+        run: mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt; tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: { name: kit-mac, path: kit/, retention-days: 14 }

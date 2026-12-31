@@ -701,7 +701,7 @@ pub(crate) fn lower_property_site_tail(
         }
         // An array-index name may be an element key no layout lists. A body
         // that never runs has no use for the probe.
-        if crate::verify_facts::in_cold_body()
+        if (crate::verify_facts::in_cold_body() && !crate::verify_facts::in_run_once_code())
             || (!property.is_empty() && property.bytes().all(|b| b.is_ascii_digit()))
         {
             return Ok(ctx

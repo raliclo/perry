@@ -776,6 +776,7 @@ fn lower_instance_method_call(
             // emitted after all source arguments (rest/`arguments` bundles or
             // debug call-location bookkeeping) extends every window.
             let collapse_dynamic = crate::codegen::full_outline_ic_enabled()
+                && (spread.is_none() || !crate::verify_facts::outlined_by_run_once())
                 && implementors
                     .iter()
                     .all(|(_, f)| !f.starts_with("perry_static_"));
