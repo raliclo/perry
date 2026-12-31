@@ -2585,7 +2585,7 @@ pub(super) fn run_copied_minor_attempt<const DIAGNOSTICS: bool>(
     );
     // An untraced cycle counts every promoted byte as live, so its influx is an
     // assumption too: the nursery is not resized on it.
-    if from_space_bytes != 0 && !untraced {
+    if from_space_bytes != 0 && (!untraced || super::doe_mask() & 2 != 0) {
         retune_after_scavenge(
             collector.stats.eden_live_bytes,
             collector.stats.eden_copied_bytes,

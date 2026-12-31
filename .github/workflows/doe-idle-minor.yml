@@ -1,0 +1,195 @@
+name: a server that is idle for seconds, a designed experiment (temporary)
+
+# One build, four masks of the change (doe/README.md). Fork only.
+on:
+  push:
+    branches: ['doe/idle-minor-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+concurrency:
+  group: doe-idle-minor
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - &checkout
+        name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
+      - &hw
+        name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - &node
+        uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: Build Perry (release), its archives and the instrumented ones
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh
+      - name: Compile the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/apps.sh apps "$PWD/target/release"
+          mkdir up kit; tar -cf - apps | zstd -T0 -10 -o up/apps.tar.zst; ls -la up
+          (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: apps, path: up/, retention-days: '30' }
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: kit, path: kit/, retention-days: '14' }
+
+  loads:
+    needs: build
+    strategy: { fail-fast: false, matrix: { block: [1, 2, 3] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env: { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC, ARMS: 'node base note tune both' }
+    steps:
+      - *checkout
+      - *hw
+      - *node
+      - &apps
+        uses: ./.github/actions/perry/actions/download-artifact
+        with: { name: apps, path: down }
+      - id: ready
+        run: |
+          bash doe/setup.sh; zstd -dc down/apps.tar.zst | tar -xf -; cp doe/kit/wire/*.bin apps/a/wire/
+          docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
+      - name: Answers
+        run: python3 doe/measure.py check apps results/check.json --shard ${{ matrix.block }}
+      - name: Time
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: ARMS='base note tune both' python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 40
+      - name: Instructions
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: ARMS='base note tune both' python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 30
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'loads-${{ matrix.block }}', path: results/, retention-days: '30' }
+
+  programs:
+    needs: build
+    strategy: { fail-fast: false, matrix: { shard: [1, 2, 3] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - *checkout
+      - *hw
+      - *node
+      - *apps
+      - run: bash doe/setup.sh; zstd -dc down/apps.tar.zst | tar -xf -
+      - run: python3 doe/programs.py time apps/programs results/ptime.json ${{ matrix.shard }}/3
+      - run: python3 doe/programs.py count apps/programs results/pcount.json ${{ matrix.shard }}/3
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'programs-${{ matrix.shard }}', path: results/, retention-days: '30' }
+
+  idle:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - *checkout
+      - *hw
+      - *apps
+      - run: zstd -dc down/apps.tar.zst | tar -xf - && python3 doe/idle.py apps/idle-server results/idle 450
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: idle, path: results/, retention-days: '30' }
+
+  forced:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - *checkout
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - &kit
+        uses: ./.github/actions/perry/actions/download-artifact
+        with: { name: kit, path: kit }
+      - &unpack
+        run: mkdir -p results target/release; zstd -dc kit/perry.tar.zst | tar -C target/release -xf -; npm ci --ignore-scripts --no-audit --no-fund
+      - name: Weak tables and promotion under forced collections, main and change
+        run: python3 doe/gc.py target/release results/gc.json
+      - name: The moving-collector matrix with the change
+        if: '!cancelled()'
+        run: r=0; timeout 7000 ./scripts/gc/gc_repsel_matrix.sh --no-build --arms default,evac_minor,force_verify --filter /gc/ --json results/matrix.json > results/matrix.log 2>&1 || r=$?; tail -40 results/matrix.log; exit $r
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: forced, path: results/, retention-days: '14' }
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - &full
+        uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - name: The new tests fail without the change
+        shell: bash
+        run: |
+          mkdir -p results; set +e
+          PERRY_DOE_IDLE_MINOR=3 cargo test --locked --profile perry-dev -p perry-runtime --lib idle_minor_pacing > results/red.log 2>&1; r=$?; grep -E '^test |panicked' results/red.log
+          [ $r != 0 ] && grep -q 'an_idle_minor_right_after_a_minor_leaves_the_nursery_policy_alone .*FAILED' results/red.log && grep -q 'an_untraced_promotion_does_not_resize_the_nursery .*FAILED' results/red.log
+      - name: All tests of the runtime
+        if: '!cancelled()'
+        shell: bash
+        run: |
+          r=0; python3 scripts/ci/runtime_test_batches.py > results/runtime.log 2>&1 || r=$?
+          grep -E '^test .*FAILED|^test result: F|^error|panicked' results/runtime.log | sort | uniq -c | tail -40 || true; grep -c '^test .* ok$' results/runtime.log; exit $r
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: results/, retention-days: 14 }
+
+  cases:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        mask: ['3', '0']
+        part: ['language typescript npm perry', 'node-suite --shard 1/2', 'node-suite --shard 2/2']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env: { PERRY_DOE_IDLE_MINOR: '${{ matrix.mask }}' }
+    steps:
+      - *full
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - *kit
+      - *unpack
+      - shell: bash
+        run: |
+          set +e; export PERRY_BIN=$PWD/target/release/perry PERRY_RUNTIME_DIR=$PWD/target/release
+          timeout 19000 python3 scripts/parity.py run ${{ matrix.part }} --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; echo "exit $?"; tail -4 results/parity.log
+          [ -s results/parity.json ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "cases-${{ matrix.mask }}-${{ strategy.job-index }}", path: results/, retention-days: 14 }

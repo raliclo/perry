@@ -628,6 +628,17 @@ pub(super) fn note_young_survival(young_bytes: usize, live_bytes: usize) {
     }
 }
 
+/// The experiment's switch: 1 records every reading, 2 resizes after an untraced promotion.
+pub(super) fn doe_mask() -> u32 {
+    static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MASK.get_or_init(|| {
+        std::env::var("PERRY_DOE_IDLE_MINOR")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
 /// Did a traced minor that found nearly everything alive see (almost) only the
 /// survivors of the minor before it? Then its ratio describes that cohort, not
 /// what the program allocates. "Almost": the program had allocated less than a
@@ -639,7 +650,8 @@ pub(super) fn minor_saw_survivors_only(
     young_bytes: usize,
     live_bytes: usize,
 ) -> bool {
-    eden_allocated_bytes < eden_budget_bytes / 4
+    doe_mask() & 1 == 0
+        && eden_allocated_bytes < eden_budget_bytes / 4
         && (live_bytes as u64).saturating_mul(1000)
             >= (young_bytes as u64)
                 .saturating_mul(super::policy::MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE)
