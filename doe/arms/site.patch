@@ -368,14 +368,17 @@ index 689b3dbef85..b20ad6df2e8 100644
      while !n.is_null() {
          let next = (*n).all_next;
 diff --git a/crates/perry-runtime/src/object/layout_probe/inherited.rs b/crates/perry-runtime/src/object/layout_probe/inherited.rs
-index 67dd4ca3ce6..4102bfc721d 100644
+index 67dd4ca3ce6..45c383185c3 100644
 --- a/crates/perry-runtime/src/object/layout_probe/inherited.rs
 +++ b/crates/perry-runtime/src/object/layout_probe/inherited.rs
-@@ -519,6 +519,9 @@ pub(super) unsafe fn own_miss(
+@@ -519,6 +519,12 @@ pub(super) unsafe fn own_miss(
      if probe & PROBE_ATOMS == 0 {
          return hole();
      }
-+    if crate::codegen_abi::READ_CACHE & crate::codegen_abi::READ_CACHE_TABLE != 0 {
++    // A null prototype answers at once, without the table.
++    if crate::codegen_abi::READ_CACHE & crate::codegen_abi::READ_CACHE_TABLE != 0
++        && (*r).proto_id != super::super::PROTO_ID_NULL
++    {
 +        return super::read_site::table_get(dir, obj, r, key_bits, hash);
 +    }
      ordinary_chain(dir, obj, r, key_bits, hash)
@@ -383,10 +386,10 @@ index 67dd4ca3ce6..4102bfc721d 100644
  
 diff --git a/crates/perry-runtime/src/object/layout_probe/read_site.rs b/crates/perry-runtime/src/object/layout_probe/read_site.rs
 new file mode 100644
-index 00000000000..a7ad146f90c
+index 00000000000..bbe50984eea
 --- /dev/null
 +++ b/crates/perry-runtime/src/object/layout_probe/read_site.rs
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,376 @@
 +//! EXPERIMENT (#10495, `perry_abi::READ_CACHE`): a named read site keeps
 +//! where its last answer was found, for a key the receiver inherits or the
 +//! whole chain lacks.
@@ -682,6 +685,7 @@ index 00000000000..a7ad146f90c
 +struct Row {
 +    key_bits: u64,
 +    epoch: usize,
++    /// 0: the answer has no place that can be kept.
 +    at: usize,
 +    word: u32,
 +}
@@ -718,6 +722,9 @@ index 00000000000..a7ad146f90c
 +        && (*row).key_bits == key_bits
 +        && (*row).epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
 +    {
++        if (*row).at == 0 {
++            return inherited::inherited_get(dir, obj, r, key_bits, hash);
++        }
 +        let value = *((*row).at as *const f64);
 +        if value.to_bits() != TAG_HOLE {
 +            return value;
@@ -734,14 +741,21 @@ index 00000000000..a7ad146f90c
 +    key_bits: u64,
 +    hash: u64,
 +) -> f64 {
-+    if let Some(Place::Fixed(at)) = place(dir, obj, key_bits, hash) {
-+        let word = (*obj).parent_class_id;
++    let word = (*obj).parent_class_id;
++    let at = match place(dir, obj, key_bits, hash) {
++        Some(Place::Fixed(at)) => at,
++        // Until the epoch ends, no second search for a place.
++        _ => 0,
++    };
++    if !crate::gc::heap_generation::heap_change_open() {
 +        row_of(word, hash).set(Row {
 +            key_bits,
 +            epoch: crate::agent_ptrs::read_epoch_for_keeping(),
 +            at,
 +            word,
 +        });
++    }
++    if at != 0 {
 +        // `place` has found a value there.
 +        return *(at as *const f64);
 +    }

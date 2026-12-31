@@ -293,6 +293,7 @@ unsafe fn learn(
 struct Row {
     key_bits: u64,
     epoch: usize,
+    /// 0: the answer has no place that can be kept.
     at: usize,
     word: u32,
 }
@@ -329,6 +330,9 @@ pub(super) unsafe fn table_get(
         && (*row).key_bits == key_bits
         && (*row).epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
     {
+        if (*row).at == 0 {
+            return inherited::inherited_get(dir, obj, r, key_bits, hash);
+        }
         let value = *((*row).at as *const f64);
         if value.to_bits() != TAG_HOLE {
             return value;
@@ -345,14 +349,21 @@ unsafe fn table_miss(
     key_bits: u64,
     hash: u64,
 ) -> f64 {
-    if let Some(Place::Fixed(at)) = place(dir, obj, key_bits, hash) {
-        let word = (*obj).parent_class_id;
+    let word = (*obj).parent_class_id;
+    let at = match place(dir, obj, key_bits, hash) {
+        Some(Place::Fixed(at)) => at,
+        // Until the epoch ends, no second search for a place.
+        _ => 0,
+    };
+    if !crate::gc::heap_generation::heap_change_open() {
         row_of(word, hash).set(Row {
             key_bits,
             epoch: crate::agent_ptrs::read_epoch_for_keeping(),
             at,
             word,
         });
+    }
+    if at != 0 {
         // `place` has found a value there.
         return *(at as *const f64);
     }

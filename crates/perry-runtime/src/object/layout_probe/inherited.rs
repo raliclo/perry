@@ -519,7 +519,10 @@ pub(super) unsafe fn own_miss(
     if probe & PROBE_ATOMS == 0 {
         return hole();
     }
-    if crate::codegen_abi::READ_CACHE & crate::codegen_abi::READ_CACHE_TABLE != 0 {
+    // A null prototype answers at once, without the table.
+    if crate::codegen_abi::READ_CACHE & crate::codegen_abi::READ_CACHE_TABLE != 0
+        && (*r).proto_id != super::super::PROTO_ID_NULL
+    {
         return super::read_site::table_get(dir, obj, r, key_bits, hash);
     }
     ordinary_chain(dir, obj, r, key_bits, hash)
