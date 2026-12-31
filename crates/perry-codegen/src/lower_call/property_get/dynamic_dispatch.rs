@@ -896,8 +896,21 @@ fn lower_instance_method_call(
             let mut call_one = (0usize, 0usize);
             // #11910: a receiver no compiled body claims reads its method
             // through the split method site before the arguments.
+            // A Buffer is no compiled class's instance: the generic arm answers
+            // its members as an ordinary site does.
+            let numeric = if closed {
+                None
+            } else {
+                crate::lower_call::buffer_numeric::Accessor::of(property, args)
+            };
+            let mut plain = None;
             let pre_lookup = if split {
-                let claimed = ctx.block().icmp_ne(I32, &selected, "0");
+                let mut claimed = ctx.block().icmp_ne(I32, &selected, "0");
+                if let Some(accessor) = numeric {
+                    let test = accessor.emit_plain_test(ctx, &recv);
+                    claimed = ctx.block().or(crate::types::I1, &claimed, &test);
+                    plain = Some(test);
+                }
                 crate::expr::calls::emit_call_location_at(ctx, call_byte_offset);
                 let lookup = crate::expr::method_site::emit_method_site_lookup_unless(
                     ctx,
@@ -1171,21 +1184,42 @@ fn lower_instance_method_call(
                 ctx.block().unreachable();
             }
             if !closed {
+                let direct = match (numeric, &pre_lookup) {
+                    (Some(accessor), None) => {
+                        Some(accessor.emit_direct(ctx, &recv_box, &static_user_args))
+                    }
+                    _ => None,
+                };
                 let v_generic = match pre_lookup {
                     Some((lookup, value_root)) => {
                         let value = roots.reread_emitted(ctx, value_root);
-                        crate::lower_call::console_promise::emit_split_call_half(
-                            ctx,
-                            &lookup,
-                            SplitCallOperands {
-                                recv_box: &recv_box,
-                                value: &value,
-                                lowered_args: &static_user_args,
-                            },
-                            property,
-                            call_byte_offset,
-                            &method_id,
-                        )
+                        let call_half = |ctx: &mut FnCtx<'_>| {
+                            crate::lower_call::console_promise::emit_split_call_half(
+                                ctx,
+                                &lookup,
+                                SplitCallOperands {
+                                    recv_box: &recv_box,
+                                    value: &value,
+                                    lowered_args: &static_user_args,
+                                },
+                                property,
+                                call_byte_offset,
+                                &method_id,
+                            )
+                        };
+                        match (numeric, &plain) {
+                            (Some(accessor), Some(plain)) => {
+                                crate::expr::calls::emit_call_location_at(ctx, call_byte_offset);
+                                accessor.emit_builtin_if(
+                                    ctx,
+                                    plain,
+                                    &recv_box,
+                                    &static_user_args,
+                                    call_half,
+                                )
+                            }
+                            _ => call_half(ctx),
+                        }
                     }
                     None => crate::lower_call::console_promise::emit_native_method_str_dispatch(
                         ctx,
@@ -1194,6 +1228,10 @@ fn lower_instance_method_call(
                         &recv_box,
                         &static_user_args,
                     ),
+                };
+                let v_generic = match direct {
+                    Some(direct) => direct.join(ctx, &v_generic),
+                    None => v_generic,
                 };
                 let after_generic = ctx.block().label.clone();
                 if !ctx.block().is_terminated() {
