@@ -1,0 +1,58 @@
+name: the page loop on the new collector, main against the change (temporary)
+
+# Temporary, fork-only. No result of it is a release. Arm 0 is main, arm 1 the change.
+on:
+  push:
+    branches: ['tmp/string-units-page-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 5 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Both programs
+        shell: bash
+        run: |
+          set -euo pipefail; mkdir bin
+          for a in 1 0; do
+            [ $a = 1 ] || { git rm -rq --cached crates; rm -rf crates; git checkout -q HEAD~2 -- crates; git diff HEAD --stat -- crates | tail -3; }
+            cargo build-perry --locked --release; scripts/gc_call_effects/sidecars.sh target/release
+            PERRY_RUNTIME_DIR=$PWD/target/release target/release/perry compile doe/forms.ts -o bin/u$a > c.log 2>&1 || { tail -30 c.log; exit 1; }
+          done
+          ls -la bin; ! cmp bin/u0 bin/u1
+      - name: Measure
+        shell: bash
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          python3 doe/run.py bin results/result.json 1
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: page
+          path: results/
+          retention-days: '14'
