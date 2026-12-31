@@ -294,9 +294,71 @@ thread_local! {
     static COLD: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Whether the body being lowered is one that never runs.
+/// Whether the code being lowered is in a body that never runs, or runs once
+/// (`run_once`).
 pub(crate) fn in_cold_body() -> bool {
     COLD.with(Cell::get)
+}
+
+/// `PERRY_RUNONCE`: 1 lowers run-once code small, 2 the further small arms,
+/// 4 holds the optimizer off run-once functions without a loop, 8 the backend's.
+pub(crate) fn run_once_mask() -> u32 {
+    static MASK: OnceLock<u32> = OnceLock::new();
+    *MASK.get_or_init(|| {
+        std::env::var("PERRY_RUNONCE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// A cold site takes the runtime's complete operation alone.
+pub(crate) fn cold_site() -> bool {
+    in_cold_body() && run_once_mask() & 2 != 0
+}
+
+thread_local! {
+    /// The usual form of the run-once body being lowered: whether it outlines
+    /// property access.
+    static RUN_ONCE: Cell<Option<bool>> = const { Cell::new(None) };
+    /// The module's functions that run once besides its top level.
+    static RUN_ONCE_IDS: std::cell::RefCell<std::collections::HashSet<u32>> =
+        std::cell::RefCell::default();
+}
+
+pub(crate) fn set_run_once_functions(ids: std::collections::HashSet<u32>) {
+    RUN_ONCE_IDS.with(|set| *set.borrow_mut() = ids);
+}
+
+/// Lowers what follows, until dropped, as code that runs once.
+pub(crate) fn run_once(lf: &mut crate::function::LlFunction) -> ColdBody {
+    let before = ColdBody {
+        cold: in_cold_body(),
+        outline: crate::codegen::full_outline_ic_enabled(),
+        once: RUN_ONCE.with(Cell::get),
+    };
+    lf.runs_once = run_once_mask() & 4 != 0;
+    RUN_ONCE.with(|c| c.set(Some(before.outline)));
+    if run_once_mask() & 1 != 0 {
+        COLD.with(|c| c.set(true));
+        crate::codegen::set_full_outline_ic(true);
+    }
+    before
+}
+
+/// A loop of a run-once body is lowered as in any other body.
+pub(crate) fn in_loop(lf: &mut crate::function::LlFunction) -> Option<ColdBody> {
+    let usual = RUN_ONCE.with(Cell::get)?;
+    let before = ColdBody {
+        cold: in_cold_body(),
+        outline: crate::codegen::full_outline_ic_enabled(),
+        once: Some(usual),
+    };
+    lf.runs_once = false;
+    RUN_ONCE.with(|c| c.set(None));
+    COLD.with(|c| c.set(false));
+    crate::codegen::set_full_outline_ic(usual);
+    Some(before)
 }
 
 /// Lowers what follows, until dropped, as the body `id` of `lf`: small if it
@@ -305,14 +367,21 @@ pub(crate) fn in_cold_body() -> bool {
 pub(crate) struct ColdBody {
     cold: bool,
     outline: bool,
+    once: Option<bool>,
 }
 
 pub(crate) fn cold_body(lf: &mut crate::function::LlFunction, id: u32) -> ColdBody {
     let before = ColdBody {
         cold: in_cold_body(),
         outline: crate::codegen::full_outline_ic_enabled(),
+        once: RUN_ONCE.with(Cell::get),
     };
-    if cold_bodies_enabled() && (all_bodies_cold() || inactive(id, "")) {
+    let never = cold_bodies_enabled() && (all_bodies_cold() || inactive(id, ""));
+    if !never && RUN_ONCE_IDS.with(|ids| ids.borrow().contains(&id)) {
+        return run_once(lf);
+    }
+    RUN_ONCE.with(|c| c.set(None));
+    if never {
         COLD.with(|c| c.set(true));
         crate::codegen::set_full_outline_ic(true);
     }
@@ -324,6 +393,7 @@ impl Drop for ColdBody {
     fn drop(&mut self) {
         COLD.with(|c| c.set(self.cold));
         crate::codegen::set_full_outline_ic(self.outline);
+        RUN_ONCE.with(|c| c.set(self.once));
     }
 }
 

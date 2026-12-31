@@ -658,6 +658,18 @@ pub(crate) fn emit_method_site(
     use crate::expr::receiver_range::{
         RECEIVER_BIAS, emit_field_ptr, emit_fused_receiver_test, emit_handle,
     };
+    if crate::verify_facts::cold_site() {
+        ctx.create_families.method_holder = None;
+        ctx.map_kind_arm = false;
+        return emit_slow_call(
+            ctx,
+            property,
+            recv_box,
+            lowered_args,
+            feedback_site,
+            method_id,
+        );
+    }
     let probe_idx = ctx.new_block("msite.probe");
     let slow_idx = ctx.new_cold_block("msite.slow");
     let merge_idx = ctx.new_block("msite.merge");

@@ -618,6 +618,13 @@ pub(crate) fn lower_property_site_tail(
             (I64, key_handle.as_str()),
             (I64, feedback_site_id.as_str()),
         ];
+        if property == "length" && crate::verify_facts::cold_site() {
+            return Ok(ctx.block().call(
+                DOUBLE,
+                "js_value_length_property_f64",
+                &[(DOUBLE, &obj_box)],
+            ));
+        }
         if property == "length" {
             // A plain Array's `length` from its header, a flat string's from
             // its header; every other receiver takes the complete read.

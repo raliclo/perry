@@ -19,7 +19,7 @@ use llvm_sys::transforms::pass_builder::{
 };
 
 /// On the define line of a body that never runs (`LlFunction::never_runs`).
-const ATTRIBUTE: &str = "perry-never-runs";
+const ATTRIBUTES: [&str; 2] = ["perry-never-runs", "perry-runs-once"];
 const CLEANUP: &std::ffi::CStr = c"sroa,early-cse<memssa>,simplifycfg,dce";
 
 /// Cleans up every such body of `module` and holds the optimizer off it, until
@@ -42,6 +42,12 @@ pub(super) fn hold(module: &Module<'_>, machine: &TargetMachine) -> Result<()> {
 /// size also at `-O2` and `-O3`: their speed does not count.
 pub(super) fn release(module: &Module<'_>) {
     for function in marked(module) {
+        let once = function
+            .get_string_attribute(AttributeLoc::Function, ATTRIBUTES[1])
+            .is_some();
+        if once && crate::verify_facts::run_once_mask() & 8 != 0 {
+            continue;
+        }
         function.remove_enum_attribute(AttributeLoc::Function, kind("optnone"));
         add(module, function, "optsize");
     }
@@ -49,9 +55,12 @@ pub(super) fn release(module: &Module<'_>) {
 
 fn marked<'ctx>(module: &Module<'ctx>) -> impl Iterator<Item = FunctionValue<'ctx>> {
     module.get_functions().filter(|function| {
-        function
-            .get_string_attribute(AttributeLoc::Function, ATTRIBUTE)
-            .is_some()
+        function.get_first_basic_block().is_some()
+            && ATTRIBUTES.iter().any(|name| {
+                function
+                    .get_string_attribute(AttributeLoc::Function, name)
+                    .is_some()
+            })
     })
 }
 
