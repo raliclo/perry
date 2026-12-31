@@ -1,0 +1,28 @@
+name: code that runs once, tests on the newest main (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/run-once-final-1231']
+permissions:
+  contents: read
+jobs:
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env: { CARGO_INCREMENTAL: '0' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          set +e
+          cargo test --locked --profile perry-dev -p perry-codegen --no-fail-fast > u.log 2>&1; echo "units exit $?"; grep -E '^test .*FAILED|^error' u.log; awk '/^test result/{p+=$4;f+=$6}END{print "units", p, f}' u.log
+          cargo build-perry --locked --release > b.log 2>&1; scripts/gc_call_effects/sidecars.sh target/release; export PERRY_BIN=$PWD/target/release/perry PERRY_RUNTIME_DIR=$PWD/target/release
+          cargo test --locked --release -p perry --test run_once_code_small --test realm_reach_births --no-fail-fast 2>&1 | grep -E '^test |^error'
+          npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1
+          timeout 9000 python3 scripts/parity.py run language typescript --mode fast --jobs 4 --report p.json 2>&1 | grep -E 'REGRESSION|^crash|snapshot|^pass|pass=|fail=' | tail -60
