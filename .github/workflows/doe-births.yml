@@ -81,6 +81,11 @@ jobs:
       - &node
         uses: ./.github/actions/perry/actions/setup-node
         with: { node-version: '26.12.1' }
+      - name: The fix that the Next sample needs, on every arm (PerryTS/perry#19207)
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth 2 "https://github.com/${GITHUB_REPOSITORY}.git" 494de2d931d1a2db679d7e0619d5d2376b609050
+          git diff FETCH_HEAD^ FETCH_HEAD | git apply; git status --short | head
       - name: Build Perry (release) and the archives
         run: |
           cargo build-perry --locked --release
