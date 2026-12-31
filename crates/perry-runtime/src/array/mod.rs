@@ -419,11 +419,11 @@ pub(crate) use self::subclass::{
 };
 
 pub(crate) use self::alloc::array_length_from_property_value_or_throw;
-#[cfg(feature = "regex-engine")]
-pub(crate) use self::alloc::js_array_alloc_named_props_reserved;
 pub(crate) use self::alloc::{
     arraylike_has_no_indexed_properties, js_array_from_arraylike, js_array_from_string_codepoints,
 };
+#[cfg(feature = "regex-engine")]
+pub(crate) use self::alloc::{js_array_alloc_named_props_reserved, js_array_from_values_named};
 pub(crate) use self::flat_clone::{
     dense_number_prefix, dense_spread_copy, dense_spread_source, dense_value_prefix,
     flattenable_array_ptr, number_prefix_resolved, plain_call_spread_source,
