@@ -45,7 +45,7 @@ jobs:
           cargo build-perry --locked --release
           scripts/gc_call_effects/sidecars.sh target/release
           npm ci --ignore-scripts --no-audit --no-fund
-          mkdir -p kit results; cp target/release/perry target/release/*.a kit/; ls -la kit; tar -czf kit.tgz -C kit .
+          mkdir -p kit results; cp target/release/perry target/release/*.a target/release/*.gc-effects kit/; ls -la kit; tar -czf kit.tgz -C kit .
       - uses: ./.github/actions/perry/actions/upload-artifact
         with:
           name: kit-${{ matrix.arm.name }}
