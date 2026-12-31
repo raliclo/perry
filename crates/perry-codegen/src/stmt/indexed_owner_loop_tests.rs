@@ -1209,6 +1209,25 @@ fn a_declared_receiver_admits_a_fixed_length_view_of_a_plain_owner() {
     }
 }
 
+/// A `Buffer` argument enters the region of a declared `Uint8Array`, as an
+/// owner and as a view. No other declared width admits one.
+#[test]
+fn a_declared_uint8array_also_admits_a_node_buffer() {
+    let buffer = crate::runtime_abi::GC_TYPE_BUFFER;
+    let view = buffer | crate::runtime_abi::BYTES_TYPE_VIEW;
+    let compares = |pre: &str, brand: u8| {
+        pre.lines()
+            .any(|l| l.contains("icmp eq i64") && l.trim_end().ends_with(&format!(", {brand}")))
+    };
+    for (kind, admitted) in [("Uint8Array", true), ("Int8Array", false)] {
+        let ir = ir(kind, rmw());
+        assert_eq!(fast_blocks(&ir).len(), 1, "{kind}: region entered");
+        let pre = region_preheader(&ir);
+        assert_eq!(compares(&pre, buffer), admitted, "{kind}: owner:\n{pre}");
+        assert_eq!(compares(&pre, view), admitted, "{kind}: view:\n{pre}");
+    }
+}
+
 /// Negative control: `PERRY_REGION_VIEWS=0` admits only the owner brand at
 /// a declared receiver, as before views reached the region.
 #[test]
