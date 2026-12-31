@@ -1,0 +1,174 @@
+name: sample kits and the Next.js demos (temporary)
+
+# Temporary, fork-only. Kits stay artifacts of this run: no release, no tag. Public code only.
+on:
+  push:
+    branches: ['tmp/sample-demos-1231']
+permissions:
+  contents: read
+concurrency:
+  group: tmp-sample-demos-1231
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  NEXT_TELEMETRY_DISABLED: '1'
+  PLAYWRIGHT: 1.66.0
+  NODE: '26.12.1'
+  SAMPLE: 7c1e52b65b8c96f43f6dc03326187482efa67f5f
+  DEMOS: 092f1460506af68fe10375828532c14c4294b722
+defaults:
+  run: { shell: bash }
+jobs:
+  cargo-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: '${{ env.SAMPLE }}', persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - run: cargo check --locked -p perry -p perry-runtime-static -p perry-stdlib-static -p perry-wasm-host -p perry-ext-argon2 -p perry-ext-better-sqlite3 -p perry-ext-parcel-watcher -p perry-ext-sharp -p perry-ext-bun
+  kit:
+    needs: cargo-check
+    name: kit ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-24.04 }
+          - { platform: macos-arm64, os: macos-15 }
+          - { platform: windows-x86_64, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with: { ref: '${{ env.SAMPLE }}', persist-credentials: false }
+      - if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            while IFS= read -r p; do p=${p%$'\r'}; if [ -n "$p" ] && "$(cygpath -u "$p")" -MLocale::Maketext::Simple -e1 2> /dev/null; then export OPENSSL_SRC_PERL=$p; break; fi; done < <(where.exe perl 2> /dev/null; echo 'C:\Strawberry\perl\bin\perl.exe')
+            echo "perl: ${OPENSSL_SRC_PERL:-none}"
+          fi
+          cargo build-perry --locked --profile prod
+          if [ "$RUNNER_OS" = Windows ]; then
+            export PATH="$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin:$PATH"
+            python scripts/release/strip_archive_members.py --strip-debug target/prod/perry_stdlib.lib
+          fi
+          scripts/gc_call_effects/sidecars.sh target/prod
+      - if: runner.os == 'macOS'
+        name: No Homebrew library is linked
+        run: otool -L target/prod/perry; ! otool -L target/prod/perry | tail -n +2 | grep -E '/opt/homebrew/|/usr/local/(opt|Cellar)/'
+      - name: Pack
+        run: |
+          mkdir -p kit/bin
+          if [ "$RUNNER_OS" = Windows ]; then cp target/prod/perry.exe target/prod/perry_{runtime,stdlib,wasm_host}.lib target/prod/perry_ext_*.lib target/prod/*.gc-effects "$(cygpath -u "$LLVM_SYS_231_PREFIX")/bin/LLVM-C.dll" kit/bin/
+          else cp target/prod/perry target/prod/*.a target/prod/*.gc-effects kit/bin/; fi
+          cp LICENSE* kit/ 2>/dev/null || true
+          printf 'Unofficial test build of Perry. Not a release of the PerryTS project.\nSource: https://github.com/raliclo/perry/tree/%s\n' "$SAMPLE" > kit/SOURCE.txt
+          ls -lh kit/bin; tar -czf kit.tar.gz kit; ls -l kit.tar.gz; (sha256sum kit.tar.gz 2> /dev/null || shasum -a 256 kit.tar.gz) | tee kit.tar.gz.sha256
+      - uses: actions/upload-artifact@v4
+        with: { name: 'kit-${{ matrix.platform }}', path: 'kit.tar.gz*', retention-days: 14, compression-level: 0 }
+  check:
+    needs: kit
+    if: ${{ !cancelled() }}
+    name: check ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { platform: linux-x86_64, os: ubuntu-24.04, perry: perry }
+          - { platform: macos-arm64, os: macos-15, perry: perry }
+          - { platform: windows-x86_64, os: windows-latest, perry: perry.exe }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { repository: raliclo/perry-nextjs-demos, ref: '${{ env.DEMOS }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: 'kit-${{ matrix.platform }}' }
+      - run: tar -xzf kit.tar.gz && scripts/check-kit.sh "$PWD/kit/bin/${{ matrix.perry }}"
+  demo:
+    needs: kit
+    if: ${{ !cancelled() }}
+    name: demo ${{ matrix.site }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    env: { SITE: '${{ matrix.site }}' }
+    strategy:
+      fail-fast: false
+      matrix:
+        site: [startup, next-enterprise, starter-blog, material-kit, tailadmin, shadcn-admin, saas-starter, app-router-playground, nextchat, ai-draw-io]
+    services:
+      postgres: { image: 'postgres:18', env: { POSTGRES_PASSWORD: postgres }, ports: ['5432:5432'], options: '--health-cmd pg_isready --health-interval 5s --health-retries 10' }
+      stripe: { image: 'stripe/stripe-mock:latest', ports: ['12111:12111'] }
+    steps:
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v4
+        with: { repository: raliclo/perry-nextjs-demos, ref: '${{ env.DEMOS }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: kit-linux-x86_64 }
+      - run: tar -xzf kit.tar.gz && kit/bin/perry --version && npm install --no-save --no-audit --no-fund playwright@$PLAYWRIGHT && npx playwright install --with-deps chromium
+      - name: Build the demo
+        run: bash scripts/prepare.sh $SITE work 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      # The folder that --next reads, outside the demo's node_modules: .next/standalone, .next/static and public.
+      - name: Compile it with perry compile --next
+        run: |
+          sudo fallocate -l 12G /more-swap && sudo chmod 600 /more-swap && sudo mkswap /more-swap > /dev/null && sudo swapon /more-swap; free -g
+          root=$PWD; cp -R work/src/.next/standalone "$RUNNER_TEMP/standalone"; cd "$RUNNER_TEMP"; mkdir -p project/.next; cp -R standalone "$root/work/src/.next/BUILD_ID" project/.next/
+          mv project/.next/standalone/.next/static project/.next/static; [ ! -d project/.next/standalone/public ] || mv project/.next/standalone/public project/public
+          rc=0; PERRY_MODULE_JOBS=2 /usr/bin/time -v timeout 330m "$root/kit/bin/perry" compile --next project -o perry-site > "$root/compile.log" 2>&1 || rc=$?; tail -60 "$root/compile.log" | cut -c1-400; ls -l perry-site/server-perry | tee -a "$root/compile.log"; exit $rc
+      - name: Compare with Node and photograph
+        run: |
+          root=$PWD; (cd "$RUNNER_TEMP/standalone" && PORT=4100 HOSTNAME=localhost node server.js > "$root/node.log" 2>&1 &)
+          (set -a; [ ! -f "$RUNNER_TEMP/standalone/.env" ] || . "$RUNNER_TEMP/standalone/.env"; cd "$RUNNER_TEMP/perry-site" && NODE_ENV=production PERRY_GC_PROMOTE_IN_PLACE=0 PORT=4200 HOSTNAME=localhost ./server-perry > "$root/perry.log" 2>&1 &)
+          for p in 4100 4200; do for i in $(seq 120); do curl -s -o /dev/null http://localhost:$p/ && break; sleep 0.5; done; done
+          node scripts/shots.mjs $SITE http://localhost:4100 out/node || true
+          a=0; b=0; node scripts/compare.mjs out/node/pages.json http://localhost:4100 http://localhost:4200 out/compare.json || a=$?
+          node scripts/shots.mjs $SITE http://localhost:4200 out/perry || b=$?; tail -40 perry.log | cut -c1-400; exit $((a || b))
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: 'demo-${{ matrix.site }}', path: "out\nbuild.log\ncompile.log\nperry.log\nnode.log", if-no-files-found: warn }
+  windows-demo:
+    needs: kit
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 350
+    env: { SITE: startup }
+    steps:
+      - run: git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with: { repository: raliclo/perry-nextjs-demos, ref: '${{ env.DEMOS }}', persist-credentials: false }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE }}' }
+      - uses: actions/download-artifact@v4
+        with: { name: kit-windows-x86_64 }
+      - run: tar -xzf kit.tar.gz && npm install --no-save --no-audit --no-fund playwright@$PLAYWRIGHT && npx playwright install chromium
+      - name: Build the demo
+        run: bash scripts/prepare.sh $SITE work 2>&1 | tee build.log; exit ${PIPESTATUS[0]}
+      - name: Compile it with perry compile --next
+        run: |
+          out=$(cygpath -m "$RUNNER_TEMP/perry-site")
+          rc=0; PERRY_MODULE_JOBS=2 kit/bin/perry.exe compile --next work/src -o "$out" > compile.log 2>&1 || rc=$?; tail -60 compile.log | cut -c1-400; ls -l "$out" | grep server-perry | tee -a compile.log; exit $rc
+      - name: Compare with Node and photograph
+        run: |
+          root=$PWD; (cd work/src/.next/standalone && PORT=4100 HOSTNAME=localhost node server.js > "$root/node.log" 2>&1 &)
+          cd "$RUNNER_TEMP/perry-site"; exe=$(ls server-perry* | head -1); (NODE_ENV=production PERRY_GC_PROMOTE_IN_PLACE=0 PORT=4200 HOSTNAME=localhost "./$exe" > "$root/perry.log" 2>&1 &); cd "$root"
+          for p in 4100 4200; do for i in $(seq 120); do curl -s -o /dev/null http://localhost:$p/ && break; sleep 0.5; done; done
+          node scripts/shots.mjs $SITE http://localhost:4100 out/node || true
+          a=0; b=0; node scripts/compare.mjs out/node/pages.json http://localhost:4100 http://localhost:4200 out/compare.json || a=$?
+          node scripts/shots.mjs $SITE http://localhost:4200 out/perry || b=$?; tail -40 perry.log | cut -c1-400; exit $((a || b))
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with: { name: 'demo-windows-startup', path: "out\nbuild.log\ncompile.log\nperry.log\nnode.log", if-no-files-found: warn }
