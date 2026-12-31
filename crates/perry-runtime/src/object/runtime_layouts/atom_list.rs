@@ -666,6 +666,7 @@ atoms! {
     perry_atom_777269746550726f63657373696e67
     perry_atom_77726974655265706f7274
     perry_atom_77726974656c656e
+    perry_atom_7772697474656e
     perry_atom_78
     perry_atom_79
     perry_atom_7a6c6962
