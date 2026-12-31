@@ -539,7 +539,23 @@ pub(super) fn flow_buffered(stream: f64, mut replaced: bool) {
     };
     let mut first = !replaced;
     let mut took_last = false;
-    while goes_on(replaced) {
+    loop {
+        let mut has_read = false;
+        if !replaced {
+            match super::steps::flow(s, &chunk, first, &mut has_hook) {
+                super::steps::Turn::General => {}
+                super::steps::Turn::Read => has_read = true,
+                super::steps::Turn::Done => {
+                    first = false;
+                    took_last = false;
+                    replaced |= super::follow_replaced_state(s.get_nanbox_f64());
+                    continue;
+                }
+            }
+        }
+        if !goes_on(replaced) {
+            break;
+        }
         let [reading, ended, waiting] = read_slots(
             s.get_nanbox_f64(),
             [
@@ -551,7 +567,10 @@ pub(super) fn flow_buffered(stream: f64, mut replaced: bool) {
         let mut ended = ended.to_bits() == TAG_TRUE;
         // node's `read()` never calls `_read` after EOF: an ended stream does
         // not even look its hook up.
-        let reads_ahead = reading.to_bits() != TAG_TRUE && !ended && has_hook(s.get_nanbox_f64());
+        let reads_ahead = !has_read
+            && reading.to_bits() != TAG_TRUE
+            && !ended
+            && has_hook(s.get_nanbox_f64());
         if pending_length(waiting) == 0 {
             if !reads_ahead {
                 break;
@@ -1821,7 +1840,7 @@ pub(super) fn has_read_hook(stream: f64) -> bool {
     resolve_read_callback(stream).is_some()
 }
 
-fn resolve_read_callback(stream: f64) -> Option<f64> {
+pub(super) fn resolve_read_callback(stream: f64) -> Option<f64> {
     let own = crate::object::js_object_get_own_field_or_undef(stream, b"_read".as_ptr(), 5);
     if is_callable_value(own) {
         return Some(own);
@@ -1874,10 +1893,15 @@ fn invoke_read_once_inner(stream: f64, emit_default_error: bool) {
         Slot::ReadableSync,
         f64::from_bits(TAG_TRUE),
     );
+    call_read(s, read.get_nanbox_f64(), size);
+}
+
+/// Call `_read`, whose flags are set, and clear `kSync` behind it.
+pub(super) fn call_read(s: &RuntimeHandle<'_>, read: f64, size: f64) {
     let args = [size];
     let result = crate::exception::catch_js_throw(|| unsafe {
         crate::closure::native_call_value_this(
-            read.get_nanbox_f64(),
+            read,
             crate::closure::JsThis::from_f64(s.get_nanbox_f64()),
             args.as_ptr(),
             1,
