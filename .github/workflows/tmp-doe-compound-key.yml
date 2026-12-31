@@ -1,0 +1,133 @@
+name: computed-key compound stores, base against fix (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/compound-key-final-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  BASE: 9127b3d9e276f9955922be7d47093e86e53a3137
+  NEW: 03c639058389e15b0c9c11e9291da60e32563767
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { on: { arch: x64, os: ubuntu-24.04 }, side: base }
+          - { on: { arch: x64, os: ubuntu-24.04 }, side: new }
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - run: git checkout -q ${{ matrix.side == 'base' && env.BASE || env.NEW }} && git log --oneline -1
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - run: cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: { name: 'kit-${{ matrix.on.arch }}-${{ matrix.side }}', path: kit/, retention-days: 14 }
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - run: git checkout -q "$NEW"
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - name: Tests of the code generator, then the same on the base
+        shell: bash
+        run: |
+          mkdir -p results; set +e
+          cargo test --locked --profile perry-dev -p perry-codegen -p perry-transform --no-fail-fast > results/units.log 2>&1; echo "exit $?" | tee results/units.exit
+          grep -E '^test .*FAILED|^test result|^error' results/units.log | sort | uniq -c | tail -60
+          git checkout -q "$BASE"
+          cargo test --locked --profile perry-dev -p perry-codegen -p perry-transform --no-fail-fast > results/units-base.log 2>&1; echo "exit $?" | tee results/units-base.exit
+          grep -E '^test .*FAILED|^test result|^error' results/units-base.log | sort | uniq -c | tail -60
+          git checkout -q "$NEW"
+          python3 scripts/ci/runtime_test_batches.py > results/runtime.log 2>&1; echo "runtime exit $?" | tee results/runtime.exit
+          grep -E 'FAILED|^error|panicked' results/runtime.log | sort | uniq -c | tail -40 || true
+      - name: Tests of the compiler
+        shell: bash
+        run: |
+          set +e
+          cargo build-perry --locked --release > results/build.log 2>&1 || tail -30 results/build.log
+          scripts/gc_call_effects/sidecars.sh target/release
+          export PERRY_RUNTIME_DIR=$PWD/target/release
+          args=($(for a in typed_array_write_set gc_property_key_operand_rooting_6935 compound_const_base_roots issue_5135_proxy_compound_and_function_tostring issue_8968_private_compound_assignment issue_9526_declared_static_compound_assignment; do echo --test $a; done))
+          for s in new base; do
+            [ $s = new ] || { git checkout -q "$BASE"; cargo build-perry --locked --release > results/build-base.log 2>&1; scripts/gc_call_effects/sidecars.sh target/release; }
+            timeout 7000 cargo test --locked --release -p perry --no-fail-fast "${args[@]}" > results/perry-$s.log 2>&1; echo "$s exit $?" | tee results/perry-$s.exit
+            grep -E '^test .*FAILED|^test result|^error' results/perry-$s.log | sort | uniq -c | tail -60
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: results/, retention-days: 14 }
+
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - run: git checkout -q "$NEW"
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src,clippy,rustfmt
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          set +e; mkdir -p results; python3 -c 'import yaml' || pip install -q pyyaml; npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1
+          RUSTFLAGS='-D warnings' cargo check --locked -p perry-codegen -p perry-transform -p perry-runtime -p perry --all-targets > results/warnings.log 2>&1; echo "warnings exit $?"
+          cargo clippy --locked -p perry-codegen -p perry-transform -p perry-runtime > results/clippy.log 2>&1; echo "clippy exit $?"
+          SKIP_COMPILE_GATES=1 BASE_SHA=$BASE bash scripts/run_lint_gates.sh > results/lint.log 2>&1; echo "lint exit $?"; tail -40 results/lint.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lint, path: results/, retention-days: 14 }
+
+  cases:
+    needs: build
+    if: '!cancelled()'
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, new]
+        part: ['language typescript npm perry', 'node-suite --shard 1/2', 'node-suite --shard 2/2']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - run: git checkout -q "$NEW"
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - uses: actions/download-artifact@v4
+        with: { name: 'kit-x64-${{ matrix.side }}', path: kit }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Cases
+        shell: bash
+        run: |
+          set +e; mkdir -p results target/release; zstd -dc kit/perry.tar.zst | tar -C target/release -xf -
+          export PERRY_BIN=$PWD/target/release/perry PERRY_RUNTIME_DIR=$PWD/target/release
+          timeout 19000 python3 scripts/parity.py run ${{ matrix.part }} --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; echo "exit $?"; tail -4 results/parity.log
+          git fetch -q origin "$GITHUB_SHA" && git show "$GITHUB_SHA:doe/ck/probe.cts" > probe.cts && node probe.cts > results/probe.node && $PERRY_BIN probe.cts -o probe-out > results/probe.log 2>&1 && ./probe-out > results/probe.perry; diff results/probe.node results/probe.perry
+          [ -s results/parity.json ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "cases-${{ matrix.side }}-${{ strategy.job-index }}", path: results/, retention-days: 14 }
