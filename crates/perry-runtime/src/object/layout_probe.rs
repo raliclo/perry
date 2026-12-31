@@ -2694,7 +2694,7 @@ pub(crate) unsafe fn symbol_store(obj_bits: u64, sym_bits: u64, value: f64) -> b
 
 #[path = "layout_probe/write.rs"]
 mod write;
-pub(crate) use write::PROTO_KEY_HASH;
+pub(crate) use write::{PROTO_KEY_HASH, prototype_admits_add};
 use write::hole_fill_admitted;
 pub(crate) use write::layouts_admit_add;
 use write::probe_add;

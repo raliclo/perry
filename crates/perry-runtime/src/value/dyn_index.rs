@@ -242,6 +242,9 @@ pub extern "C" fn js_dyn_index_get(value: f64, index: f64) -> f64 {
         {
             return value;
         }
+        if let Some(value) = unsafe { crate::buffer::named_key::try_get(value, index) } {
+            return value;
+        }
     }
     // #5525 hot fast path: `obj[i]` where `obj` is dynamically an owning numeric
     // typed array and `i` a canonical index. bcryptjs's Blowfish core reaches
@@ -842,6 +845,9 @@ pub extern "C" fn js_dyn_index_set_strict(obj: f64, index: f64, value: f64, stri
                     strict,
                 )
             };
+        }
+        if unsafe { crate::buffer::named_key::try_put(obj, index, value) } {
+            return value;
         }
         let target = if jsval.is_pointer() {
             obj
