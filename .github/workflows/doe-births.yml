@@ -39,8 +39,8 @@ jobs:
           set -euo pipefail
           git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHU4001c5124a705407b035831ec966e253a9981b3a" && break; sleep 20; done
-          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHU4001c5124a705407b035831ec966e253a9981b3a" -- doe
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
       - id: p
         shell: bash
         env:
