@@ -135,26 +135,39 @@ pub(super) fn materialize(
     } else {
         crate::array::NamedPropertyKeys::ExecResult
     };
-    #[cfg(test)]
-    super::perex_api::before_result_alloc();
-    let array =
-        crate::array::js_array_alloc_named_props_reserved(captures.len() as u32, result_keys);
-    let array = scope.root_raw_mut_ptr(array);
-    array.with_mut_ptr::<ArrayHeader, _>(|array| unsafe {
-        (*array).length = captures.len() as u32;
-    });
-    let mut stride = host::PieceStride::new();
-    for (index, capture) in captures.iter().enumerate() {
-        let value = if let Some(span) = capture {
-            capture_value(subject, *span, near, budget, &mut stride, poll)?.to_bits()
-        } else {
-            crate::value::TAG_UNDEFINED
-        };
-        // Re-read after `copy_span`, which allocates; the store itself does not.
+    let array = if captures.len() <= FEW_CAPTURES {
+        scope.root_raw_mut_ptr(few_captures(
+            input,
+            subject,
+            captures,
+            near,
+            result_keys,
+            budget,
+            poll,
+        )?)
+    } else {
+        #[cfg(test)]
+        super::perex_api::before_result_alloc();
+        let array =
+            crate::array::js_array_alloc_named_props_reserved(captures.len() as u32, result_keys);
+        let array = scope.root_raw_mut_ptr(array);
         array.with_mut_ptr::<ArrayHeader, _>(|array| unsafe {
-            crate::array::fill_resolved_array_slot(array, index, value);
+            (*array).length = captures.len() as u32;
         });
-    }
+        let mut stride = host::PieceStride::new();
+        for (index, capture) in captures.iter().enumerate() {
+            let value = if let Some(span) = capture {
+                capture_value(subject, *span, near, budget, &mut stride, poll)?.to_bits()
+            } else {
+                crate::value::TAG_UNDEFINED
+            };
+            // Re-read after `copy_span`, which allocates; the store itself does not.
+            array.with_mut_ptr::<ArrayHeader, _>(|array| unsafe {
+                crate::array::fill_resolved_array_slot(array, index, value);
+            });
+        }
+        array
+    };
     let indices = if has_indices {
         let array = crate::array::js_array_alloc_named_props_reserved(
             captures.len() as u32,
@@ -296,6 +309,82 @@ pub(super) fn materialize(
         crate::value::js_nanbox_get_pointer(g.get_nanbox_f64()) as *mut ObjectHeader
     });
     Ok((array.with_mut_ptr::<ArrayHeader, _>(|array| array), groups))
+}
+
+/// Captures whose values are collected on the stack before their array exists.
+const FEW_CAPTURES: usize = 16;
+
+/// The result array of a match with few captures. Its values come first: the
+/// short ASCII ones from one view of the subject, the others as rooted
+/// strings, a capture of the whole subject as the subject itself. The array
+/// is then written once.
+fn few_captures(
+    input: &RuntimeHandle<'_>,
+    subject: &BoundSubject<HeapSubject<'_>>,
+    captures: &[Option<perex::span::Span>],
+    near: Option<perex::input::Position>,
+    keys: crate::array::NamedPropertyKeys,
+    budget: &mut Budget,
+    poll: &mut impl FnMut() -> Result<(), EngineError>,
+) -> Result<*mut ArrayHeader, EngineError> {
+    let mut values = [f64::from_bits(crate::value::TAG_UNDEFINED); FEW_CAPTURES];
+    let values = &mut values[..captures.len()];
+    // Fewer than sixteen pieces of at most `SHORT_STRING_MAX_LEN` bytes stay
+    // below one output block, so they are charged and need no poll.
+    let mut copied = 0;
+    let mut long = 0u32;
+    subject
+        .with_view(|view| {
+            let bytes = view.ascii_bytes();
+            for (index, capture) in captures.iter().enumerate() {
+                let Some(span) = capture else { continue };
+                let short = match bytes {
+                    Some(bytes) if span.len() <= crate::value::SHORT_STRING_MAX_LEN => {
+                        crate::value::JSValue::try_short_string(
+                            bytes
+                                .get(span.start()..span.end())
+                                .ok_or(EngineError::InvalidSpan)?,
+                        )
+                    }
+                    _ => None,
+                };
+                match short {
+                    Some(value) => {
+                        values[index] = f64::from_bits(value.bits());
+                        copied += span.len();
+                    }
+                    None => long |= 1 << index,
+                }
+            }
+            Ok::<(), EngineError>(())
+        })
+        .map_err(EngineError::Subject)??;
+    host::charge(budget, copied)?;
+    let units =
+        input.with_const_ptr::<StringHeader, _>(|input| unsafe { (*input).utf16_len as usize });
+    let scope = RuntimeHandleScope::new();
+    // Room for every capture, so the list stays on the stack: a native handle
+    // is the value itself, and the collector does not scan the Rust heap.
+    let mut heap = smallvec::SmallVec::<[(usize, RuntimeHandle<'_>); FEW_CAPTURES]>::new();
+    while long != 0 {
+        let index = long.trailing_zeros() as usize;
+        long &= long - 1;
+        let span = captures[index].ok_or(EngineError::InvalidSpan)?;
+        let value = if span.start() == 0 && span.end() == units {
+            input.with_const_ptr::<StringHeader, _>(|input| {
+                crate::value::js_nanbox_string(input as i64)
+            })
+        } else {
+            copy_span_value_near(subject, span, near, budget, OUTPUT_BYTES, QUANTUM, poll)?
+        };
+        heap.push((index, scope.root_nanbox_f64(value)));
+        debug_assert!(!heap.spilled());
+    }
+    #[cfg(test)]
+    super::perex_api::before_result_alloc();
+    Ok(crate::array::js_array_from_values_named(
+        values, &heap, keys,
+    ))
 }
 
 /// Only the demanded capture is observable; neither the result nor any of its
@@ -477,5 +566,46 @@ mod projection_tests {
         // The automaton answers this one-start program, and its answer does
         // not poll (the pre-search poll is strided); no per-inline-string poll.
         assert!(polls <= 1);
+    }
+
+    /// The elements are the array's plain prefix from its birth, and a capture
+    /// of the whole subject is the subject, marked shared.
+    #[test]
+    fn an_exec_result_is_born_with_its_elements() {
+        let _global = crate::gc::global_side_table_test_lock();
+        let _threshold = crate::gc::GcTriggerThresholdTestGuard::suppress_automatic_triggers();
+        let scope = RuntimeHandleScope::new();
+        let re = scope.root_raw_mut_ptr(crate::regex::js_regexp_new(
+            make_string("^((\\w+) (x)?.*)$"),
+            make_string(""),
+        ));
+        let input = scope.root_string_ptr(make_string("a subject of some length"));
+        let array = scope.root_raw_mut_ptr(input.with_const_ptr::<StringHeader, _>(|input| {
+            re.with_mut_ptr::<crate::regex::RegExpHeader, _>(|re| {
+                crate::regex::js_regexp_exec(re, input)
+            })
+        }));
+        array.with_const_ptr::<ArrayHeader, _>(|array| unsafe {
+            assert_eq!((*array).length, 4);
+            assert_eq!((*array).ek_prefix, 4);
+            assert!(!(*array).named.is_null());
+            let subject = input.with_const_ptr::<StringHeader, _>(|input| {
+                crate::value::js_nanbox_string(input as i64)
+            });
+            for index in [0, 1] {
+                assert_eq!(
+                    crate::array::js_array_get_f64(array, index).to_bits(),
+                    subject.to_bits()
+                );
+            }
+            assert_eq!(
+                crate::array::js_array_get_f64(array, 2).to_bits(),
+                crate::value::JSValue::short_string_unchecked(b"a").bits()
+            );
+            assert_eq!(
+                crate::array::js_array_get_f64(array, 3).to_bits(),
+                crate::value::TAG_UNDEFINED
+            );
+        });
     }
 }

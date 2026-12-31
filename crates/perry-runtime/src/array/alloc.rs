@@ -231,22 +231,55 @@ pub(crate) fn js_array_alloc_named_props_reserved(
     let scope = crate::gc::RuntimeHandleScope::new();
     let array = scope.root_raw_mut_ptr(js_array_alloc(capacity));
     unsafe {
-        let (named, array) = array.across_mut::<ArrayHeader, _>(|| {
-            crate::object::layout_desc::perry_alloc_layout(match set {
-                crate::array::NamedPropertyKeys::ExecResult => {
-                    crate::object::runtime_layouts::REGEX_EXEC_NAMED::desc()
-                }
-                crate::array::NamedPropertyKeys::ExecResultIndices => {
-                    crate::object::runtime_layouts::REGEX_EXEC_INDICES_NAMED::desc()
-                }
-                crate::array::NamedPropertyKeys::IndicesGroups => {
-                    crate::object::runtime_layouts::REGEX_INDICES_GROUPS_NAMED::desc()
-                }
-            })
-        });
+        let (named, array) = array.across_mut::<ArrayHeader, _>(|| alloc_named_layout(set));
         super::named_props::publish_named(array, named);
         array
     }
+}
+
+/// An exec result's array and its named layout, from the values of all its
+/// elements: `values`, with each slot `heap` names replaced by its handle's
+/// value once nothing allocates any more. One layout decision for the whole
+/// array, and the elements are the array's plain prefix, so `match[1]` reads
+/// as the element of any other array does. The named slots start `undefined`.
+#[cfg(feature = "regex-engine")]
+pub(crate) fn js_array_from_values_named(
+    values: &mut [f64],
+    heap: &[(usize, crate::gc::RuntimeHandle<'_>)],
+    set: crate::array::NamedPropertyKeys,
+) -> *mut ArrayHeader {
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let named = scope.root_raw_mut_ptr(alloc_named_layout(set));
+    let array = js_array_alloc_literal(values.len() as u32);
+    for (index, handle) in heap {
+        let value = handle.get_nanbox_f64();
+        // The string is shared from here on, as an ordinary store marks it.
+        crate::string::addref_heap_string_bits(value.to_bits());
+        values[*index] = value;
+    }
+    // SAFETY: `array` is that newborn, and nothing has collected since.
+    unsafe {
+        fill_newborn_array(array, values.as_ptr(), values.len() as u32);
+        named.with_mut_ptr(|named| super::named_props::publish_named(array, named));
+    }
+    array
+}
+
+#[cfg(feature = "regex-engine")]
+fn alloc_named_layout(set: crate::array::NamedPropertyKeys) -> *mut crate::object::ObjectHeader {
+    let desc = match set {
+        crate::array::NamedPropertyKeys::ExecResult => {
+            crate::object::runtime_layouts::REGEX_EXEC_NAMED::desc()
+        }
+        crate::array::NamedPropertyKeys::ExecResultIndices => {
+            crate::object::runtime_layouts::REGEX_EXEC_INDICES_NAMED::desc()
+        }
+        crate::array::NamedPropertyKeys::IndicesGroups => {
+            crate::object::runtime_layouts::REGEX_INDICES_GROUPS_NAMED::desc()
+        }
+    };
+    // SAFETY: a runtime layout descriptor, live for the program.
+    unsafe { crate::object::layout_desc::perry_alloc_layout(desc) }
 }
 
 /// A fresh array whose element layout is born tag-scanned
