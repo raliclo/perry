@@ -1,0 +1,136 @@
+name: the two halves of the spilled value (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/spill-halves-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [{ name: base, sha: a1d3c54a7250e4787aafe5d342c6d502370bd350 }, { name: read, sha: 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 }, { name: both, sha: e2de7500b5b28556824a75f502c47f7168e788a4 }]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" a1d3c54a7250e4787aafe5d342c6d502370bd350 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 e2de7500b5b28556824a75f502c47f7168e788a4 && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: The arm
+        run: git checkout -q ${{ matrix.arm.sha }} -- crates tests && git diff --cached --stat | tail -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          npm ci --ignore-scripts --no-audit --no-fund
+          mkdir -p kit results; cp target/release/perry target/release/*.a kit/; ls -la kit; tar -czf kit.tgz -C kit .
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: kit-${{ matrix.arm.name }}
+          path: kit.tgz
+          retention-days: '3'
+      - name: Cases of the language
+        shell: bash
+        run: |
+          set +e; export PERRY_BIN="$PWD/target/release/perry" PERRY_RUNTIME_DIR="$PWD/target/release"; unset PERRY_NO_AUTO_OPTIMIZE
+          python3 scripts/parity.py run --suite all --filter language/object --mode fast --jobs 4 --report "$PWD/results/object.json" > results/object.log 2>&1; tail -3 results/object.log; [ -s results/object.json ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: cases-${{ matrix.arm.name }}
+          path: results/
+          retention-days: '14'
+  count:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" a1d3c54a7250e4787aafe5d342c6d502370bd350 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 e2de7500b5b28556824a75f502c47f7168e788a4 && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: kit-*
+          path: in
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Instructions of one step
+        shell: bash
+        run: |
+          set -euo pipefail; sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null; npm ci --ignore-scripts --no-audit --no-fund; mkdir -p results
+          for a in base read both; do mkdir -p kits/$a; tar -xzf in/kit-$a/kit.tgz -C kits/$a; done
+          python3 doe/halves.py results/halves.json base read both
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: count
+          path: results/
+          retention-days: '14'
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" a1d3c54a7250e4787aafe5d342c6d502370bd350 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 e2de7500b5b28556824a75f502c47f7168e788a4 && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: The unit tests with the change, and with each half broken
+        shell: bash
+        run: |
+          mkdir -p results; d=crates/perry-runtime/src/object/layout_probe; f=$d/chain_glue.rs; bad=0
+          t() { RUST_TEST_THREADS=1 cargo test --locked --profile perry-dev -p perry-runtime --lib -- --nocapture $2 > results/$1.log 2>&1; r=$?; echo "$1: exit $r"; grep -aE '^test .*spilled_data|^test result|panicked|left:|right:|^error' -A2 results/$1.log | head -30; return $r; }
+          t both 'layout_probe' || bad=1
+          git checkout -q 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 -- $f
+          t short-list-without-entry spilled_data_of_a_short_list && { echo '::error::the short-list test passes without the entry slot'; bad=1; }
+          git checkout -q 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 -- crates; t read layout_probe || bad=1
+          perl -pi -e 's/spill_get_present\(h as usize, slot\)/spill_get_present(h as usize, slot ^ 1)/' $f; git diff --quiet 94e5f8e12ad685c2607e9ef840b6aecbd4e98184 -- $f && { echo '::error::nothing replaced'; bad=1; }
+          t wrong-read spilled_data_is_read && { echo '::error::the test passes with a wrong read'; bad=1; }
+          exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: unit
+          path: results/
+          retention-days: '14'
