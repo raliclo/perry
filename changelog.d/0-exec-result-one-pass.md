@@ -1,0 +1,1 @@
+`RegExp.prototype.exec` and `String.prototype.match` build the array of a match with up to sixteen elements in one pass: a match with short groups costs up to a quarter less, and `match[1]` reads as the element of any other array.
