@@ -1,0 +1,190 @@
+name: one look at the stream state per step, a designed experiment (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/stream-one-look-3-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        of: [{ arm: base, sha: bf84a04487bcd5af9d2309bf785e949a75a498fb }, { arm: look, sha: 99aad6eb78ad2cb1faacc697ca073710a92d920a }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 340
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: 'none'
+      CARGO_PROFILE_RELEASE_DEBUG: 'line-tables-only'
+      PERRY_KEEP_SYMBOLS: '1'
+    steps:
+      - &checkout
+        name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ matrix.of.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe tests/parity/node-suite/stream/pipeline/state-inside-each-step.ts
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release, with symbols) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir bin; export PERRY_RUNTIME_DIR=$PWD/target/release
+          for p in doe/*.ts; do n=$(basename $p .ts); b=bin/${{ matrix.of.arm }}.$n
+            target/release/perry compile $p -o $b > c.log 2>&1 || { tail -30 c.log; exit 1; }
+            $b 2 | diff - <(node $p 2)
+          done
+          target/release/perry compile tests/parity/node-suite/stream/pipeline/state-inside-each-step.ts -o case.bin > c.log 2>&1 || tail -30 c.log
+          diff <(node tests/parity/node-suite/stream/pipeline/state-inside-each-step.ts) <(./case.bin) || echo 'the case differs from Node'
+          tar -czf bin.tgz bin; ls -la bin.tgz
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with:
+          name: bin-${{ matrix.on.arch }}-${{ matrix.of.arm }}
+          path: bin.tgz
+          retention-days: '30'
+      - name: Random programs
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e; export PERRY_RUNTIME_DIR=$PWD/target/release; mkdir -p random/node random/perry src
+          for s in 1 2 3 4 5 6 7 8; do node doe/gen.mjs $s 40 src; done; ls src | wc -l
+          one() { n=$(basename $1 .ts); node $1 > random/node/$n 2> /dev/null
+            target/release/perry compile $1 -o src/$n.bin > src/$n.log 2>&1 || { echo "compile $n"; tail -5 src/$n.log; return; }
+            timeout 120 src/$n.bin > random/perry/$n 2> src/$n.err || { echo "exit $? $n"; tail -3 src/$n.err; }; rm -f src/$n.bin; }
+          export -f one; ls src/*.ts | xargs -P 4 -I{} bash -c 'one {}' | tee random/failures.txt | tail -20
+          tar -czf random.tgz random
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: random-${{ matrix.on.arch }}-${{ matrix.of.arm }}
+          path: random.tgz
+          retention-days: '30'
+      - name: Parity of the stream folders
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e; unset PERRY_NO_AUTO_OPTIMIZE PERRY_NO_CACHE; mkdir -p results; npm ci --ignore-scripts --no-audit --no-fund > /dev/null || exit 1
+          export PERRY_BIN="$PWD/target/release/perry" PERRY_RUNTIME_DIR="$PWD/target/release"
+          for d in stream zlib fs http; do
+            timeout 6000 python3 scripts/parity.py run tests/parity/node-suite/$d --mode fast --jobs 4 --report "$PWD/results/$d.json" > results/$d.log 2>&1; tail -3 results/$d.log
+          done
+          [ -s results/stream.json ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: parity-${{ matrix.on.arch }}-${{ matrix.of.arm }}
+          path: results/
+          retention-days: '30'
+
+  random:
+    needs: programs
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: ubuntu-24.04
+    steps:
+      - *checkout
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: random-${{ matrix.arch }}-*
+          path: r
+      - shell: bash
+        run: |
+          for a in base look; do mkdir -p $a; tar -xzf r/random-${{ matrix.arch }}-$a/random.tgz -C $a; echo "$a"; cat $a/random/failures.txt; done
+          python3 doe/compare.py look/random/node base/random/perry look/random/perry
+
+  measure:
+    needs: programs
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        block: [1, 2, 3]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - *checkout
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: bin-${{ matrix.on.arch }}-*
+          path: arms
+      - name: Measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind time > /dev/null
+          mkdir raw; for a in arms/*/bin.tgz; do tar -xzf $a -C raw; done; mkdir bin; for f in $(ls raw/bin | shuf --random-source=<(yes ${{ matrix.block }})); do cp raw/bin/$f bin/$f; case $f in base.*) cp raw/bin/$f bin/base2.${f#base.};; esac; done; ls bin | wc -l
+          python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.on.arch }}-${{ matrix.block }}
+          path: results/
+          retention-days: '30'
+
+  gc:
+    strategy:
+      fail-fast: false
+      matrix:
+        of: [{ arm: base, sha: bf84a04487bcd5af9d2309bf785e949a75a498fb }, { arm: look, sha: 99aad6eb78ad2cb1faacc697ca073710a92d920a }]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    steps:
+      - *checkout
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build, with the instrumented archives
+        run: |
+          cargo build-perry --locked --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+          PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh "" perry-dev
+          ls -la target/perry-dev/*_instr.a*
+      - name: Forced collections
+        shell: bash
+        run: |
+          set -o pipefail; mkdir -p results; for s in 1 2; do node doe/gen.mjs $s 6 doe/gc; done
+          python3 doe/gc.py target/perry-dev results/gc.json 2>&1 | tee results/gc.txt
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: gc-${{ matrix.of.arm }}
+          path: results/
+          retention-days: '30'
