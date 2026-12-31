@@ -1052,9 +1052,20 @@ pub(crate) fn lower_property_site_tail(
             arm
         });
     crate::expr::note_site("probe");
+    let keeps = crate::runtime_abi::READ_CACHE_SITE
+        && !index_name
+        && !private_name
+        && !global_binding
+        && !inline_string_length
+        && !crate::expr::typed_feedback_emission_enabled()
+        && !crate::verify_facts::in_cold_body()
+        && crate::expr::agent_ptr::agent_ptr_access(ctx)
+            != crate::expr::agent_ptr::AgentPtrAccess::Call;
     let answered = if index_name && !global_binding {
         ctx.block()
             .bitcast_i64_to_double(crate::nanbox::TAG_HOLE_I64)
+    } else if keeps {
+        super::read_site::emit_kept_read(ctx, &probe_recv, &probe_args)
     } else {
         ctx.block().call(
             DOUBLE,

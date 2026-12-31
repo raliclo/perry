@@ -252,7 +252,36 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
 }
 
 /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
-pub const AGENT_PTR_SLOTS: usize = 6 + INTRINSIC_FAMILIES;
+pub const AGENT_PTR_SLOTS: usize = 7 + INTRINSIC_FAMILIES;
+/// EXPERIMENT (#10495, `layout_probe/read_site.rs`): this agent's read epoch,
+/// a number and not an address. A value is given out once in the process;
+/// [`READ_EPOCH_NONE`] until the first answer is kept.
+pub const AGENT_PTR_READ_EPOCH: usize = 6 + INTRINSIC_FAMILIES;
+/// The epoch of an agent that keeps no answer. An empty site holds 0.
+pub const READ_EPOCH_NONE: usize = 1;
+/// A read site that missed this often on another layout asks no more.
+pub const READ_SITE_MISSES: u32 = 16;
+/// The arm of the experiment, a sum of `READ_CACHE_*`; 0 emits no site.
+pub const READ_CACHE: u32 = match option_env!("PERRY_DOE_ARM") {
+    Some(text) => arm_number(text.as_bytes()),
+    None => 0,
+};
+pub const READ_CACHE_INHERITED: u32 = 1;
+pub const READ_CACHE_ABSENT: u32 = 2;
+pub const READ_CACHE_OWN: u32 = 4;
+/// One table for each agent, by layout and key, in place of or below the sites.
+pub const READ_CACHE_TABLE: u32 = 8;
+/// Do compiled sites keep an answer?
+pub const READ_CACHE_SITE: bool = READ_CACHE & 7 != 0;
+const fn arm_number(text: &[u8]) -> u32 {
+    let (mut value, mut i) = (0, 0);
+    while i < text.len() {
+        assert!(text[i].is_ascii_digit(), "PERRY_DOE_ARM is a number");
+        value = value * 10 + (text[i] - b'0') as u32;
+        i += 1;
+    }
+    value
+}
 /// The slot after them: this agent's table of the object spreads it made
 /// (`object::spread::Spreads`), null before the first.
 pub const AGENT_PTR_SPREADS: usize = 5 + INTRINSIC_FAMILIES;

@@ -44,8 +44,11 @@
 //! `TAG_HOLE`, and the site takes its complete slow operation.
 #[path = "layout_probe_indexed.rs"]
 mod indexed;
+#[path = "layout_probe/read_site.rs"]
+pub(crate) mod read_site;
 #[path = "layout_probe_site_memo.rs"]
 pub(crate) mod site_memo;
+pub use read_site::{ReadSite, perry_probe_get_keep};
 #[path = "layout_probe_store.rs"]
 mod store_target;
 #[path = "layout_probe_unloaded.rs"]
@@ -2766,6 +2769,15 @@ static KEEP_PERRY_PROBE_GET_VALUE: unsafe extern "C" fn(*const u8, u64, u64, u64
 #[used(compiler)]
 static KEEP_PERRY_PROBE_GET: unsafe extern "C" fn(*const u8, i64, u64, u64) -> f64 =
     perry_probe_get;
+#[cfg(feature = "keepalive-anchors")]
+#[used(compiler)]
+static KEEP_PERRY_PROBE_GET_KEEP: unsafe extern "C" fn(
+    *const u8,
+    i64,
+    u64,
+    u64,
+    *mut ReadSite,
+) -> f64 = perry_probe_get_keep;
 #[cfg(feature = "keepalive-anchors")]
 #[used(compiler)]
 static KEEP_PERRY_PROBE_GET_BINDING: unsafe extern "C" fn(*const u8, i64, u64, u64) -> f64 =

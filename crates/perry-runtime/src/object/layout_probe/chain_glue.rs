@@ -226,6 +226,10 @@ unsafe fn realm_default_first(o: *const ObjectHeader) {
 /// layout that carries a chain image, with a pristine chain, copies the
 /// image instead of listing its keys ([`image_desc`]).
 unsafe fn rebuild(n: *mut ChainNode) {
+    // A first desc without children voids nothing: no kept read passed `n`.
+    if !(*n).desc.is_null() || !(*n).first_child.is_null() {
+        crate::agent_ptrs::void_kept_reads();
+    }
     cd::rebuild_subtree_imaging(
         n,
         |n| unsafe { image_desc(n) },
@@ -1162,6 +1166,7 @@ pub(crate) unsafe fn for_each_node_word(mut f: impl FnMut(*mut u64)) {
 
 /// GC: free the nodes (and descs) of dead prototypes.
 pub(crate) unsafe fn prune(is_dead_owner: &dyn Fn(usize) -> bool) {
+    crate::agent_ptrs::void_kept_reads();
     let mut n = ALL.with(|a| a.get());
     while !n.is_null() {
         let next = (*n).all_next;

@@ -5549,6 +5549,7 @@ perry_poll	i32s
 perry_probe_family_method	i64	ptr,i64,i64,i64,i32u
 perry_probe_get	f64	ptr,i64,i64,i64
 perry_probe_get_binding	f64	ptr,i64,i64,i64
+perry_probe_get_keep	f64	ptr,i64,i64,i64,ptr
 perry_probe_get_keyed	f64	ptr,i64,i64
 perry_probe_get_length	f64	ptr,i64,i64,i64
 perry_probe_get_memo	f64	ptr,i64,i64,ptr

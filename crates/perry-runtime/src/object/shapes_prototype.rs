@@ -466,6 +466,10 @@ pub(crate) fn write_identity_word(proto_id: u64, bits: u64) {
         // traces a carrier (`gc_shape_prototype_edge_slot`): a replacement
         // while the mark is open logs the word it drops (SATB).
         crate::gc::satb_pre_store(slot as *const u64);
+        if *slot != bits && *slot != 0 {
+            // The receivers of this identity get another prototype.
+            crate::agent_ptrs::void_kept_reads();
+        }
         // GC_STORE_AUDIT(ROOT): identity word, scanned by
         // scan_shape_prototype_words_mut and traced through its carriers.
         *slot = bits;

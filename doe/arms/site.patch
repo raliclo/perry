@@ -1,0 +1,838 @@
+diff --git a/crates/perry-abi/src/lib.rs b/crates/perry-abi/src/lib.rs
+index 3e50653dcd7..9f72a6c6830 100644
+--- a/crates/perry-abi/src/lib.rs
++++ b/crates/perry-abi/src/lib.rs
+@@ -252,7 +252,36 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
+ }
+ 
+ /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
+-pub const AGENT_PTR_SLOTS: usize = 6 + INTRINSIC_FAMILIES;
++pub const AGENT_PTR_SLOTS: usize = 7 + INTRINSIC_FAMILIES;
++/// EXPERIMENT (#10495, `layout_probe/read_site.rs`): this agent's read epoch,
++/// a number and not an address. A value is given out once in the process;
++/// [`READ_EPOCH_NONE`] until the first answer is kept.
++pub const AGENT_PTR_READ_EPOCH: usize = 6 + INTRINSIC_FAMILIES;
++/// The epoch of an agent that keeps no answer. An empty site holds 0.
++pub const READ_EPOCH_NONE: usize = 1;
++/// A read site that missed this often on another layout asks no more.
++pub const READ_SITE_MISSES: u32 = 16;
++/// The arm of the experiment, a sum of `READ_CACHE_*`; 0 emits no site.
++pub const READ_CACHE: u32 = match option_env!("PERRY_DOE_ARM") {
++    Some(text) => arm_number(text.as_bytes()),
++    None => 0,
++};
++pub const READ_CACHE_INHERITED: u32 = 1;
++pub const READ_CACHE_ABSENT: u32 = 2;
++pub const READ_CACHE_OWN: u32 = 4;
++/// One table for each agent, by layout and key, in place of or below the sites.
++pub const READ_CACHE_TABLE: u32 = 8;
++/// Do compiled sites keep an answer?
++pub const READ_CACHE_SITE: bool = READ_CACHE & 7 != 0;
++const fn arm_number(text: &[u8]) -> u32 {
++    let (mut value, mut i) = (0, 0);
++    while i < text.len() {
++        assert!(text[i].is_ascii_digit(), "PERRY_DOE_ARM is a number");
++        value = value * 10 + (text[i] - b'0') as u32;
++        i += 1;
++    }
++    value
++}
+ /// The slot after them: this agent's table of the object spreads it made
+ /// (`object::spread::Spreads`), null before the first.
+ pub const AGENT_PTR_SPREADS: usize = 5 + INTRINSIC_FAMILIES;
+diff --git a/crates/perry-codegen/src/expr/property_get.rs b/crates/perry-codegen/src/expr/property_get.rs
+index f85596967f1..cb07bd3a5c6 100644
+--- a/crates/perry-codegen/src/expr/property_get.rs
++++ b/crates/perry-codegen/src/expr/property_get.rs
+@@ -56,6 +56,7 @@ pub(crate) mod generic_dispatch;
+ pub(crate) mod globalget;
+ mod helpers;
+ mod host_binding_read;
++mod read_site;
+ 
+ mod composed_ics;
+ pub(crate) mod typed_named;
+diff --git a/crates/perry-codegen/src/expr/property_get/generic_dispatch.rs b/crates/perry-codegen/src/expr/property_get/generic_dispatch.rs
+index 3e1f68c8fd1..6ab8910d1b9 100644
+--- a/crates/perry-codegen/src/expr/property_get/generic_dispatch.rs
++++ b/crates/perry-codegen/src/expr/property_get/generic_dispatch.rs
+@@ -1052,9 +1052,20 @@ pub(crate) fn lower_property_site_tail(
+             arm
+         });
+     crate::expr::note_site("probe");
++    let keeps = crate::runtime_abi::READ_CACHE_SITE
++        && !index_name
++        && !private_name
++        && !global_binding
++        && !inline_string_length
++        && !crate::expr::typed_feedback_emission_enabled()
++        && !crate::verify_facts::in_cold_body()
++        && crate::expr::agent_ptr::agent_ptr_access(ctx)
++            != crate::expr::agent_ptr::AgentPtrAccess::Call;
+     let answered = if index_name && !global_binding {
+         ctx.block()
+             .bitcast_i64_to_double(crate::nanbox::TAG_HOLE_I64)
++    } else if keeps {
++        super::read_site::emit_kept_read(ctx, &probe_recv, &probe_args)
+     } else {
+         ctx.block().call(
+             DOUBLE,
+diff --git a/crates/perry-codegen/src/expr/property_get/read_site.rs b/crates/perry-codegen/src/expr/property_get/read_site.rs
+new file mode 100644
+index 00000000000..cdf90524f5f
+--- /dev/null
++++ b/crates/perry-codegen/src/expr/property_get/read_site.rs
+@@ -0,0 +1,101 @@
++//! EXPERIMENT (#10495): the inline check of a site that keeps where its last
++//! answer was found. The rules are in perry-runtime
++//! `object/layout_probe/read_site.rs`; the words are its `ReadSite`.
++
++use crate::expr::FnCtx;
++use crate::runtime_abi::{
++    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_OWN, READ_EPOCH_NONE, READ_SITE_MISSES,
++};
++use crate::types::{DOUBLE, I8, I32, I64, PTR};
++
++/// The probe's answer (`TAG_HOLE`: declined) for `args`, which are those of
++/// `perry_probe_get`; `recv` is the biased receiver. Ends in a fresh block.
++pub(super) fn emit_kept_read(
++    ctx: &mut FnCtx<'_>,
++    recv: &str,
++    args: &[(&'static str, &str)],
++) -> String {
++    let id = ctx.next_site();
++    let site = format!("@{}", ctx.site_global("perry_read_site_", id));
++    ctx.typed_parse_rodata.push(format!(
++        "{site} = private global [4 x i64] zeroinitializer, align 8"
++    ));
++    let [ask, word_same, load, keep, plain, done] = [
++        "pget.site_ask",
++        "pget.site_epoch",
++        "pget.site_load",
++        "pget.site_keep",
++        "pget.site_plain",
++        "pget.site_done",
++    ]
++    .map(|name| ctx.new_block(name));
++    let label = |ctx: &FnCtx<'_>, block| ctx.block_label(block);
++    let (ask_l, word_l, load_l) = (label(ctx, ask), label(ctx, word_same), label(ctx, load));
++    let (keep_l, plain_l, done_l) = (label(ctx, keep), label(ctx, plain), label(ctx, done));
++
++    // { u32 misses, u32 word, u64 epoch, u64 at, u64 receiver }
++    let blk = ctx.block();
++    let misses = blk.load(I32, &site);
++    let asks = blk.icmp_ult(I32, &misses, &READ_SITE_MISSES.to_string());
++    blk.cond_br(&asks, &ask_l, &plain_l);
++
++    ctx.current_block = ask;
++    let blk = ctx.block();
++    let word_at = crate::expr::receiver_range::emit_field_ptr(blk, recv, 4);
++    let word = blk.load(I32, &word_at);
++    let kept_at = blk.gep(I8, &site, &[(I64, "4")]);
++    let kept = blk.load(I32, &kept_at);
++    let same = blk.icmp_eq(I32, &word, &kept);
++    blk.cond_br(&same, &word_l, &keep_l);
++
++    ctx.current_block = word_same;
++    // `READ_EPOCH_NONE` is in no site.
++    let absent = format!("inttoptr (i64 {READ_EPOCH_NONE} to ptr)");
++    let now = crate::expr::agent_ptr::emit_agent_ptr_or(ctx, AGENT_PTR_READ_EPOCH, &absent);
++    let blk = ctx.block();
++    let now = blk.ptrtoint(&now, I64);
++    let epoch_at = blk.gep(I8, &site, &[(I64, "8")]);
++    let epoch = blk.load(I64, &epoch_at);
++    let valid = blk.icmp_eq(I64, &now, &epoch);
++    blk.cond_br(&valid, &load_l, &keep_l);
++
++    ctx.current_block = load;
++    let blk = ctx.block();
++    let place_at = blk.gep(I8, &site, &[(I64, "16")]);
++    let mut place = blk.load(I64, &place_at);
++    if READ_CACHE & READ_CACHE_OWN != 0 {
++        let mask_at = blk.gep(I8, &site, &[(I64, "24")]);
++        let mask = blk.load(I64, &mask_at);
++        let handle = crate::expr::receiver_range::emit_handle(blk, recv);
++        let base = blk.and(I64, &handle, &mask);
++        place = blk.add(I64, &place, &base);
++    }
++    let place = blk.inttoptr(I64, &place);
++    let hit = blk.load(DOUBLE, &place);
++    let hit_bits = blk.bitcast_double_to_i64(&hit);
++    let present = blk.icmp_ne(I64, &hit_bits, crate::nanbox::TAG_HOLE_I64);
++    let hit_end = blk.label.clone();
++    blk.cond_br(&present, &done_l, &keep_l);
++
++    ctx.current_block = keep;
++    let mut with_site = args.to_vec();
++    with_site.push((PTR, site.as_str()));
++    let learned = ctx.block().call(DOUBLE, "perry_probe_get_keep", &with_site);
++    let keep_end = ctx.block().label.clone();
++    ctx.block().br(&done_l);
++
++    ctx.current_block = plain;
++    let probed = ctx.block().call(DOUBLE, "perry_probe_get", args);
++    let plain_end = ctx.block().label.clone();
++    ctx.block().br(&done_l);
++
++    ctx.current_block = done;
++    ctx.block().phi(
++        DOUBLE,
++        &[
++            (&hit, &hit_end),
++            (&learned, &keep_end),
++            (&probed, &plain_end),
++        ],
++    )
++}
+diff --git a/crates/perry-codegen/src/gc_effects_test_world.tsv b/crates/perry-codegen/src/gc_effects_test_world.tsv
+index c3cd7ec0c58..06ffa9cf71e 100644
+--- a/crates/perry-codegen/src/gc_effects_test_world.tsv
++++ b/crates/perry-codegen/src/gc_effects_test_world.tsv
+@@ -70,6 +70,7 @@ perry_class_value_dir_cell	Leaf	no
+ perry_intrinsic_proto	Leaf	no
+ perry_probe_get	Leaf	no
+ perry_probe_get_site	Leaf	no
++perry_probe_get_keep	Leaf	no
+ perry_probe_get_keyed	Leaf	no
+ perry_probe_get_length	Leaf	no
+ perry_probe_get_value	Leaf	no
+diff --git a/crates/perry-codegen/src/root_reload.rs b/crates/perry-codegen/src/root_reload.rs
+index d126e9901c2..b3466fd7f2f 100644
+--- a/crates/perry-codegen/src/root_reload.rs
++++ b/crates/perry-codegen/src/root_reload.rs
+@@ -197,6 +197,7 @@ const NON_COLLECTING: &[&str] = &[
+     // Object model step 5: the unknown-receiver probe, proven `Leaf`.
+     "perry_probe_family_method",
+     "perry_probe_get",
++    "perry_probe_get_keep",
+     "perry_probe_get_value",
+     "perry_probe_get_binding",
+     "perry_probe_get_keyed",
+diff --git a/crates/perry-codegen/src/runtime_decls/objects.rs b/crates/perry-codegen/src/runtime_decls/objects.rs
+index 68ca9f01fe8..47e7565b9ba 100644
+--- a/crates/perry-codegen/src/runtime_decls/objects.rs
++++ b/crates/perry-codegen/src/runtime_decls/objects.rs
+@@ -482,6 +482,7 @@ pub fn declare_phase_b_objects(module: &mut LlModule) {
+     // A GC leaf; `TAG_HOLE` = declined.
+     module.declare_function("perry_probe_family_method", I64, &[PTR, I64, I64, I64, I32]);
+     module.declare_function("perry_probe_get", DOUBLE, &[PTR, I64, I64, I64]);
++    module.declare_function("perry_probe_get_keep", DOUBLE, &[PTR, I64, I64, I64, PTR]);
+     module.declare_function("perry_probe_get_memo", DOUBLE, &[PTR, I64, I64, PTR]);
+     module.declare_function("perry_probe_get_value_memo", DOUBLE, &[PTR, I64, I64, PTR]);
+     module.declare_function("perry_probe_get_site", DOUBLE, &[PTR, I64, I64, I64, PTR]);
+diff --git a/crates/perry-codegen/src/wasm32/runtime_abi.tsv b/crates/perry-codegen/src/wasm32/runtime_abi.tsv
+index be109572a10..51187a58681 100644
+--- a/crates/perry-codegen/src/wasm32/runtime_abi.tsv
++++ b/crates/perry-codegen/src/wasm32/runtime_abi.tsv
+@@ -5549,6 +5549,7 @@ perry_poll	i32s
+ perry_probe_family_method	i64	ptr,i64,i64,i64,i32u
+ perry_probe_get	f64	ptr,i64,i64,i64
+ perry_probe_get_binding	f64	ptr,i64,i64,i64
++perry_probe_get_keep	f64	ptr,i64,i64,i64,ptr
+ perry_probe_get_keyed	f64	ptr,i64,i64
+ perry_probe_get_length	f64	ptr,i64,i64,i64
+ perry_probe_get_memo	f64	ptr,i64,i64,ptr
+diff --git a/crates/perry-runtime/src/agent_ptrs.rs b/crates/perry-runtime/src/agent_ptrs.rs
+index 215f27aa4ae..f07bae5a01a 100644
+--- a/crates/perry-runtime/src/agent_ptrs.rs
++++ b/crates/perry-runtime/src/agent_ptrs.rs
+@@ -71,6 +71,9 @@ pub static PERRY_AGENT_PTRS: AgentPtrs = AgentPtrs({
+             Cell::new(std::ptr::addr_of!(PERRY_PRISTINE_PROTO) as *const u8);
+         family += 1;
+     }
++    slots[crate::codegen_abi::AGENT_PTR_READ_EPOCH] = Cell::new(std::ptr::without_provenance(
++        crate::codegen_abi::READ_EPOCH_NONE,
++    ));
+     slots
+ });
+ 
+@@ -210,6 +213,37 @@ core::arch::global_asm!(
+     agent_ptrs = sym PERRY_AGENT_PTRS,
+ );
+ 
++/// EXPERIMENT (#10495): the next read epoch of the process.
++static NEXT_READ_EPOCH: std::sync::atomic::AtomicUsize =
++    std::sync::atomic::AtomicUsize::new(crate::codegen_abi::READ_EPOCH_NONE + 1);
++
++/// Every answer this agent keeps at a read site is void from now on. Nothing
++/// to do for an agent that has kept none since the last call.
++#[inline]
++pub(crate) fn void_kept_reads() {
++    if crate::codegen_abi::READ_CACHE != 0 {
++        publish(
++            crate::codegen_abi::AGENT_PTR_READ_EPOCH,
++            std::ptr::without_provenance(crate::codegen_abi::READ_EPOCH_NONE),
++        );
++    }
++}
++
++/// The epoch to keep an answer under: this agent's, or a fresh one.
++#[inline]
++pub(crate) fn read_epoch_for_keeping() -> usize {
++    let now = read(crate::codegen_abi::AGENT_PTR_READ_EPOCH).addr();
++    if now != crate::codegen_abi::READ_EPOCH_NONE {
++        return now;
++    }
++    let fresh = NEXT_READ_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    publish(
++        crate::codegen_abi::AGENT_PTR_READ_EPOCH,
++        std::ptr::without_provenance(fresh),
++    );
++    fresh
++}
++
+ /// Publish (or clear, with null) one of this agent's pointers.
+ #[inline]
+ pub(crate) fn publish(slot: usize, ptr: *const u8) {
+diff --git a/crates/perry-runtime/src/gc/heap_generation.rs b/crates/perry-runtime/src/gc/heap_generation.rs
+index 3a144a86554..e9cd94e5611 100644
+--- a/crates/perry-runtime/src/gc/heap_generation.rs
++++ b/crates/perry-runtime/src/gc/heap_generation.rs
+@@ -77,6 +77,7 @@ pub(crate) fn heap_generation() -> u64 {
+ fn advance() {
+     // `try_with`: a scope can close while thread-locals are being destroyed.
+     let _ = HEAP_GENERATION.try_with(|g| g.set(g.get().wrapping_add(1)));
++    crate::agent_ptrs::void_kept_reads();
+     // #10698: the allocation-point trigger's watermark holds the young
+     // generation's sealed bytes fixed, which is only true until the heap
+     // changes -- the same key `arena::from_space`'s sealed-bytes cache uses.
+diff --git a/crates/perry-runtime/src/object/layout_probe.rs b/crates/perry-runtime/src/object/layout_probe.rs
+index 3df72eeb580..db481ef93a2 100644
+--- a/crates/perry-runtime/src/object/layout_probe.rs
++++ b/crates/perry-runtime/src/object/layout_probe.rs
+@@ -44,8 +44,11 @@
+ //! `TAG_HOLE`, and the site takes its complete slow operation.
+ #[path = "layout_probe_indexed.rs"]
+ mod indexed;
++#[path = "layout_probe/read_site.rs"]
++pub(crate) mod read_site;
+ #[path = "layout_probe_site_memo.rs"]
+ pub(crate) mod site_memo;
++pub use read_site::{ReadSite, perry_probe_get_keep};
+ #[path = "layout_probe_store.rs"]
+ mod store_target;
+ #[path = "layout_probe_unloaded.rs"]
+@@ -2768,6 +2771,15 @@ static KEEP_PERRY_PROBE_GET: unsafe extern "C" fn(*const u8, i64, u64, u64) -> f
+     perry_probe_get;
+ #[cfg(feature = "keepalive-anchors")]
+ #[used(compiler)]
++static KEEP_PERRY_PROBE_GET_KEEP: unsafe extern "C" fn(
++    *const u8,
++    i64,
++    u64,
++    u64,
++    *mut ReadSite,
++) -> f64 = perry_probe_get_keep;
++#[cfg(feature = "keepalive-anchors")]
++#[used(compiler)]
+ static KEEP_PERRY_PROBE_GET_BINDING: unsafe extern "C" fn(*const u8, i64, u64, u64) -> f64 =
+     perry_probe_get_binding;
+ 
+diff --git a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+index 689b3dbef85..b20ad6df2e8 100644
+--- a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
++++ b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+@@ -226,6 +226,10 @@ unsafe fn realm_default_first(o: *const ObjectHeader) {
+ /// layout that carries a chain image, with a pristine chain, copies the
+ /// image instead of listing its keys ([`image_desc`]).
+ unsafe fn rebuild(n: *mut ChainNode) {
++    // A first desc without children voids nothing: no kept read passed `n`.
++    if !(*n).desc.is_null() || !(*n).first_child.is_null() {
++        crate::agent_ptrs::void_kept_reads();
++    }
+     cd::rebuild_subtree_imaging(
+         n,
+         |n| unsafe { image_desc(n) },
+@@ -1162,6 +1166,7 @@ pub(crate) unsafe fn for_each_node_word(mut f: impl FnMut(*mut u64)) {
+ 
+ /// GC: free the nodes (and descs) of dead prototypes.
+ pub(crate) unsafe fn prune(is_dead_owner: &dyn Fn(usize) -> bool) {
++    crate::agent_ptrs::void_kept_reads();
+     let mut n = ALL.with(|a| a.get());
+     while !n.is_null() {
+         let next = (*n).all_next;
+diff --git a/crates/perry-runtime/src/object/layout_probe/inherited.rs b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+index 67dd4ca3ce6..4102bfc721d 100644
+--- a/crates/perry-runtime/src/object/layout_probe/inherited.rs
++++ b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+@@ -519,6 +519,9 @@ pub(super) unsafe fn own_miss(
+     if probe & PROBE_ATOMS == 0 {
+         return hole();
+     }
++    if crate::codegen_abi::READ_CACHE & crate::codegen_abi::READ_CACHE_TABLE != 0 {
++        return super::read_site::table_get(dir, obj, r, key_bits, hash);
++    }
+     ordinary_chain(dir, obj, r, key_bits, hash)
+ }
+ 
+diff --git a/crates/perry-runtime/src/object/layout_probe/read_site.rs b/crates/perry-runtime/src/object/layout_probe/read_site.rs
+new file mode 100644
+index 00000000000..a6527ba11a3
+--- /dev/null
++++ b/crates/perry-runtime/src/object/layout_probe/read_site.rs
+@@ -0,0 +1,283 @@
++//! EXPERIMENT (#10495, `perry_abi::READ_CACHE`): a named read site keeps
++//! where its last answer was found, for a key the receiver inherits or the
++//! whole chain lacks.
++//!
++//! # What is kept, and why it stays true
++//!
++//! A [`ReadSite`] says: "a receiver on layout word `word`, while this agent's
++//! read epoch is `epoch`, finds this site's key in the 8 bytes at `at`". An
++//! absent key names [`PERRY_ABSENT_VALUE`], so both kinds are one path: two
++//! compares, the load of `at`, the load of the value, and the hole test the
++//! site has anyway. The value itself is never kept.
++//!
++//! 1. The word fixes the receiver's own keys, its kind and its [[Prototype]]
++//!    (`shapes_prototype`: two objects share a word only if they share a
++//!    prototype). A key added to the receiver, a delete, a relink, an overflow
++//!    or a dictionary gives it another word. On 64-bit targets a word is not
++//!    given to a second layout; a static word can come back with another
++//!    prototype, which rule 3 covers.
++//! 2. Only what the chain's desc proves is kept: a data key of the nearest
++//!    holder, or a miss with no boundary. An accessor, a private or TEXT key,
++//!    a Proxy, an exotic, native-alias or per-object receiver, a hole and an
++//!    unbuilt desc are not kept.
++//! 3. `crate::agent_ptrs::void_kept_reads` ends the epoch when a desc is
++//!    rebuilt (every structural change of a marked prototype), when a
++//!    prototype identity names another object, when a prototype's spill buffer
++//!    is replaced, and when heap memory is freed or moved
++//!    (`gc::heap_generation`, the maintainers' own funnel). So `at` is no
++//!    root: no address outlives a collection.
++//! 4. An epoch value is given out once in the process, so another agent's
++//!    entry never matches. The words of an entry are not written together, so
++//!    only one thread, the first that keeps an answer, writes and matches
++//!    sites. Every other agent has [`READ_EPOCH_NONE`] in its slot, or with the
++//!    table arm an epoch that no site holds.
++//! 5. A plain store to the holder's slot needs nothing: the slot is read each
++//!    time. A delete leaves a hole or a new layout, and a hole asks the probe.
++use super::*;
++use crate::codegen_abi::{
++    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_ABSENT, READ_CACHE_INHERITED, READ_CACHE_OWN,
++    READ_EPOCH_NONE, READ_SITE_MISSES,
++};
++use crate::object::chain_desc::{ChainDesc, Found, act};
++use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
++
++/// One compiled site's words, zero at start (`generic_dispatch.rs` reads them).
++#[repr(C)]
++pub struct ReadSite {
++    /// Reads that found another layout or an answer that cannot be kept.
++    misses: u32,
++    word: u32,
++    epoch: usize,
++    at: usize,
++    /// All ones when `at` is an offset in the receiver (the `own` arm).
++    receiver: usize,
++}
++const _: () = assert!(std::mem::size_of::<ReadSite>() == 32);
++
++/// Where an absent key's value is read.
++#[unsafe(no_mangle)]
++pub static PERRY_ABSENT_VALUE: u64 = crate::value::TAG_UNDEFINED;
++
++/// The one thread whose agent uses sites, as `thread_native_id + 1`.
++static SITE_THREAD: AtomicU64 = AtomicU64::new(0);
++#[thread_local]
++static OWNS_SITES: std::cell::Cell<u8> = std::cell::Cell::new(0);
++
++#[inline]
++fn owns_sites() -> bool {
++    // A unit test owns the sites it made on its own stack.
++    if cfg!(test) {
++        return true;
++    }
++    match OWNS_SITES.get() {
++        0 => {
++            let won = crate::agent::current_agent() == crate::agent::PRIMARY_AGENT
++                && SITE_THREAD.compare_exchange(0, 1, Relaxed, Relaxed).is_ok();
++            OWNS_SITES.set(1 + won as u8);
++            won
++        }
++        n => n == 2,
++    }
++}
++
++/// A place a kept answer is read from.
++enum Place {
++    Fixed(usize),
++    Receiver(usize),
++}
++
++const INLINE: usize = std::mem::size_of::<ObjectHeader>();
++
++/// Where [`perry_probe_get`] finds `key_bits` on `obj`, when rules 1 and 2
++/// let it be kept.
++unsafe fn place(
++    dir: *const u8,
++    obj: *const ObjectHeader,
++    key_bits: u64,
++    hash: u64,
++) -> Option<Place> {
++    let word = (*obj).parent_class_id;
++    if verify::on()
++        || crate::gc::heap_generation::heap_change_open()
++        || (*obj).class_id == crate::object::deferred_namespace::DEFERRED_NAMESPACE_CLASS_ID
++        || !crate::object::shapes::is_site_matchable_layout_word(word)
++    {
++        return None;
++    }
++    let r = record_of(dir, LayoutWord(word));
++    if r.is_null()
++        || !(*r).present()
++        || !(*r).kind_is(crate::object::shapes::ShapeObjectKind::Ordinary)
++        || !positional_layout(&*r)
++        || (*r).proto_id == crate::object::shapes::PROTO_ID_RECORD_HELD
++        || (*r).proto_id == crate::object::shapes::PROTO_ID_PER_OBJECT
++        || !inherited::walks_from(obj, r)
++    {
++        return None;
++    }
++    #[cfg(feature = "native-host-objects")]
++    if !crate::object::global_this::host_core_intrinsics::default_link_is_the_cell() {
++        return None;
++    }
++    match own_entry_load(r, key_bits, hash) {
++        Ok((_, _, load)) => {
++            return (READ_CACHE & READ_CACHE_OWN != 0 && load & SPILL_LOAD == 0)
++                .then_some(Place::Receiver(INLINE + load as usize * 8));
++        }
++        Err(false) => return None,
++        Err(true) => {}
++    }
++    let absent = (READ_CACHE & READ_CACHE_ABSENT != 0)
++        .then_some(Place::Fixed(std::ptr::addr_of!(PERRY_ABSENT_VALUE) as usize));
++    let next = match inherited::link_of(dir, obj, r) {
++        inherited::Next::End => return absent,
++        inherited::Next::Object(next) => next,
++        inherited::Next::Unknown => return None,
++    };
++    let d = chain_glue::desc_of(next);
++    if d.is_null() {
++        return None;
++    }
++    let e = match ChainDesc::lookup(d, key_bits, hash) {
++        Found::Miss(boundary) if boundary.is_null() => return absent,
++        Found::Hit(e) if (*e).act == act::DATA_INLINE => e,
++        _ => return None,
++    };
++    if READ_CACHE & READ_CACHE_INHERITED == 0 {
++        return None;
++    }
++    let holder = chain_glue::obj_of((*e).holder);
++    let load = (*e).load;
++    let at = if load & SPILL_LOAD == 0 {
++        (holder as usize + INLINE + load as usize * 8) as *const u64
++    } else {
++        let slot = if load == NO_LOAD {
++            let rh = record_of(dir, LayoutWord((*holder).parent_class_id));
++            if rh.is_null() || !positional_layout(&*rh) || (*rh).object_kind().is_function_layout()
++            {
++                return None;
++            }
++            spill_slot(&*rh, (*rh).keys as usize as *const _, (*e).loc)?
++        } else {
++            load & !SPILL_LOAD
++        };
++        // `Some` proves the meta record, the buffer and the index.
++        crate::object::spill::spill_get_present(holder as usize, slot as usize)?;
++        let meta = crate::meta_read!(crate::meta_obj_from_storage!(holder as *mut _, slot));
++        let spill = (*meta).spill as *const crate::array::ArrayHeader;
++        (crate::array::array_elements_ptr(spill) as *const u64).add(slot as usize)
++    };
++    (*at != TAG_HOLE).then_some(Place::Fixed(at as usize))
++}
++
++/// [`perry_probe_get`] for a site whose kept answer did not match: the probe's
++/// answer, and the site keeps where it was found. A GC leaf.
++///
++/// # Safety
++/// As [`perry_probe_get`]; `site` is the site's own storage, used with one key.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn perry_probe_get_keep(
++    dir: *const u8,
++    obj_biased: i64,
++    key_bits: u64,
++    hash: u64,
++    site: *mut ReadSite,
++) -> f64 {
++    let value = perry_probe_get(dir, obj_biased, key_bits, hash);
++    if owns_sites() {
++        let obj = (obj_biased as usize).wrapping_add(perry_abi::RECEIVER_HANDLE_FLOOR)
++            as *const ObjectHeader;
++        let found = place(dir, obj, key_bits, hash);
++        let word = (*obj).parent_class_id;
++        // The same layout under a new epoch is no sign of a mixed site.
++        if found.is_none() || (*site).word != word {
++            (*site).misses = (*site).misses.saturating_add(1).min(READ_SITE_MISSES);
++        }
++        if let Some(found) = found {
++            (*site).epoch = crate::agent_ptrs::read_epoch_for_keeping();
++            (*site).word = word;
++            ((*site).at, (*site).receiver) = match found {
++                Place::Fixed(at) => (at, 0),
++                Place::Receiver(at) => (at, usize::MAX),
++            };
++        }
++    }
++    value
++}
++
++/// The table arm: kept answers of one agent by (layout word, key), for a key
++/// the receiver does not own. It lies behind the probe's own-key lookup, so a
++/// site holds nothing and an own read never comes here.
++#[derive(Clone, Copy)]
++struct Row {
++    key_bits: u64,
++    epoch: usize,
++    at: usize,
++    word: u32,
++}
++const ROWS: usize = 256;
++#[thread_local]
++static TABLE: [std::cell::Cell<Row>; ROWS] = [const {
++    std::cell::Cell::new(Row {
++        key_bits: 0,
++        epoch: 0,
++        at: 0,
++        word: 0,
++    })
++}; ROWS];
++
++#[inline(always)]
++fn row_of(word: u32, hash: u64) -> &'static std::cell::Cell<Row> {
++    let mixed = (hash ^ u64::from(word)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
++    // SAFETY: this thread's const-initialised table without drop glue; the
++    // reference does not leave the thread.
++    unsafe { &*std::ptr::addr_of!(TABLE[(mixed >> 56) as usize]) }
++}
++
++/// The chain's answer for a key that `obj`'s own list (record `r`) lacks.
++#[inline(always)]
++pub(super) unsafe fn table_get(
++    dir: *const u8,
++    obj: *const ObjectHeader,
++    r: *mut ShapeRecord,
++    key_bits: u64,
++    hash: u64,
++) -> f64 {
++    let row = row_of((*obj).parent_class_id, hash).as_ptr();
++    if (*row).word == (*obj).parent_class_id
++        && (*row).key_bits == key_bits
++        && (*row).epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
++    {
++        let value = *((*row).at as *const f64);
++        if value.to_bits() != TAG_HOLE {
++            return value;
++        }
++    }
++    table_miss(dir, obj, r, key_bits, hash)
++}
++
++#[inline(never)]
++unsafe fn table_miss(
++    dir: *const u8,
++    obj: *const ObjectHeader,
++    r: *mut ShapeRecord,
++    key_bits: u64,
++    hash: u64,
++) -> f64 {
++    let value = inherited::inherited_get(dir, obj, r, key_bits, hash);
++    if let Some(Place::Fixed(at)) = place(dir, obj, key_bits, hash) {
++        let word = (*obj).parent_class_id;
++        row_of(word, hash).set(Row {
++            key_bits,
++            epoch: crate::agent_ptrs::read_epoch_for_keeping(),
++            at,
++            word,
++        });
++    }
++    value
++}
++const _: () = assert!(READ_EPOCH_NONE != 0);
++
++#[cfg(test)]
++#[path = "read_site_tests.rs"]
++mod tests;
+diff --git a/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs b/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs
+new file mode 100644
+index 00000000000..7c2ae9b845e
+--- /dev/null
++++ b/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs
+@@ -0,0 +1,146 @@
++//! A site's kept answer: it is used while true and void after each change.
++//! With arm 0 no answer is kept, and only the values are checked.
++use super::*;
++use crate::codegen_abi::READ_CACHE_TABLE;
++
++fn on_a_fresh_thread(body: impl FnOnce() + Send + 'static) {
++    std::thread::Builder::new()
++        .stack_size(16 << 20)
++        .spawn(body)
++        .expect("spawn the test thread")
++        .join()
++        .expect("the test thread panicked");
++}
++
++unsafe fn atom(key: &str) -> (u64, u64) {
++    let hash = crate::object::key_bytes_hash(key.as_ptr(), key.len());
++    let a = crate::string::js_string_pool_atom(key.as_ptr(), key.len() as u32, hash, 0);
++    (STRING_TAG | a as u64, hash)
++}
++
++unsafe fn set(obj: usize, key: &str, value: f64) {
++    crate::object::js_object_set_field_by_name(
++        obj as *mut ObjectHeader,
++        (atom(key).0 & POINTER_MASK) as *const crate::StringHeader,
++        value,
++    );
++}
++
++unsafe fn create(proto: usize) -> usize {
++    let proto = f64::from_bits(POINTER_TAG | proto as u64);
++    (crate::object::js_object_create(proto).to_bits() & POINTER_MASK) as usize
++}
++
++fn empty() -> ReadSite {
++    ReadSite {
++        misses: 0,
++        word: 0,
++        epoch: 0,
++        at: 0,
++        receiver: 0,
++    }
++}
++
++/// What the compiled check does, as a value and whether the site answered.
++unsafe fn read(site: &mut ReadSite, obj: usize, key: &str) -> (f64, bool) {
++    let o = obj as *const ObjectHeader;
++    if site.misses < READ_SITE_MISSES
++        && site.word == (*o).parent_class_id
++        && site.epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
++    {
++        let value = *((site.at + (obj & site.receiver)) as *const f64);
++        if value.to_bits() != TAG_HOLE {
++            return (value, true);
++        }
++    }
++    let (bits, hash) = atom(key);
++    let biased = obj as i64 - perry_abi::RECEIVER_HANDLE_FLOOR as i64;
++    let dir = crate::object::shapes::ordinary_dir_addr();
++    (perry_probe_get_keep(dir, biased, bits, hash, site), false)
++}
++
++#[test]
++fn an_answer_is_kept_until_its_prototype_changes() {
++    on_a_fresh_thread(|| unsafe {
++        let _no_move = crate::gc::GcSuppressScope::new();
++        let _ = crate::object::js_get_global_this();
++        let undefined = crate::value::TAG_UNDEFINED;
++        let g = crate::object::js_object_alloc(0, 4) as usize;
++        set(g, "far", 1.0);
++        let p = create(g);
++        set(p, "near", 2.0);
++        let o = create(p);
++        set(o, "own", 3.0);
++        let (mut inherited, mut absent) = (empty(), empty());
++        let kinds = [READ_CACHE_INHERITED, READ_CACHE_ABSENT].map(|k| READ_CACHE & k != 0);
++        let twice = |site: &mut ReadSite, key: &str| (read(site, o, key).0, read(site, o, key));
++
++        assert_eq!(twice(&mut inherited, "far"), (1.0, (1.0, kinds[0])));
++        let (first, (second, kept)) = twice(&mut absent, "none");
++        assert_eq!((first.to_bits(), second.to_bits()), (undefined, undefined));
++        assert_eq!(kept, kinds[1]);
++
++        // A store to the holder is seen through the kept place.
++        set(g, "far", 4.0);
++        assert_eq!(read(&mut inherited, o, "far").0, 4.0);
++        // A nearer holder, and a key that was absent.
++        set(p, "far", 5.0);
++        assert_eq!(read(&mut inherited, o, "far"), (5.0, false));
++        set(g, "none", 6.0);
++        assert_eq!(read(&mut absent, o, "none"), (6.0, false));
++        // More keys than the holder has places inside: its buffer grows.
++        for i in 0..40 {
++            set(g, &format!("grow{i}"), f64::from(i));
++            assert_eq!(read(&mut absent, o, "none").0, 6.0);
++        }
++        // An own key takes another layout.
++        set(o, "far", 7.0);
++        assert_eq!(read(&mut inherited, o, "far").0, 7.0);
++    });
++}
++
++#[test]
++fn another_agent_never_matches_a_site() {
++    on_a_fresh_thread(|| {
++        let _ = crate::object::js_get_global_this();
++        let epoch = crate::agent_ptrs::read_epoch_for_keeping();
++        let other = std::thread::spawn(|| {
++            let before = crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr();
++            (before, crate::agent_ptrs::read_epoch_for_keeping())
++        });
++        let (before, kept) = other.join().expect("the other agent");
++        assert_eq!(before, READ_EPOCH_NONE);
++        assert!(kept != epoch && kept > READ_EPOCH_NONE);
++        if READ_CACHE != 0 {
++            crate::agent_ptrs::void_kept_reads();
++            assert_ne!(crate::agent_ptrs::read_epoch_for_keeping(), epoch);
++        }
++    });
++}
++
++/// The table answers as the walk, before and after a change.
++#[test]
++fn the_table_follows_a_change() {
++    on_a_fresh_thread(|| unsafe {
++        let _no_move = crate::gc::GcSuppressScope::new();
++        let _ = crate::object::js_get_global_this();
++        let p = crate::object::js_object_alloc(0, 4) as usize;
++        set(p, "k", 1.0);
++        let o = create(p);
++        let (bits, hash) = atom("k");
++        let dir = crate::object::shapes::ordinary_dir_addr();
++        let get = || {
++            let biased = o as i64 - perry_abi::RECEIVER_HANDLE_FLOOR as i64;
++            perry_probe_get(dir, biased, bits, hash)
++        };
++        assert_eq!((get(), get()), (1.0, 1.0));
++        let row = row_of((*(o as *const ObjectHeader)).parent_class_id, hash).get();
++        assert_eq!(row.key_bits == bits, READ_CACHE & READ_CACHE_TABLE != 0);
++        set(p, "k", 2.0);
++        assert_eq!(get(), 2.0);
++        let (key, _) = atom("k");
++        let key = (key & POINTER_MASK) as *mut crate::StringHeader;
++        crate::object::js_object_delete_field(p as *mut ObjectHeader, key);
++        assert_eq!(get().to_bits(), crate::value::TAG_UNDEFINED);
++    });
++}
+diff --git a/crates/perry-runtime/src/object/shapes_prototype.rs b/crates/perry-runtime/src/object/shapes_prototype.rs
+index 6177dd5efde..16e550807a1 100644
+--- a/crates/perry-runtime/src/object/shapes_prototype.rs
++++ b/crates/perry-runtime/src/object/shapes_prototype.rs
+@@ -466,6 +466,10 @@ pub(crate) fn write_identity_word(proto_id: u64, bits: u64) {
+         // traces a carrier (`gc_shape_prototype_edge_slot`): a replacement
+         // while the mark is open logs the word it drops (SATB).
+         crate::gc::satb_pre_store(slot as *const u64);
++        if *slot != bits && *slot != 0 {
++            // The receivers of this identity get another prototype.
++            crate::agent_ptrs::void_kept_reads();
++        }
+         // GC_STORE_AUDIT(ROOT): identity word, scanned by
+         // scan_shape_prototype_words_mut and traced through its carriers.
+         *slot = bits;
+diff --git a/crates/perry-runtime/src/object/spill.rs b/crates/perry-runtime/src/object/spill.rs
+index 0f263b53920..2fc70d4be77 100644
+--- a/crates/perry-runtime/src/object/spill.rs
++++ b/crates/perry-runtime/src/object/spill.rs
+@@ -421,6 +421,10 @@ fn spill_set_slow(obj_ptr: usize, field_index: usize, vbits: u64) {
+             let meta = crate::meta_read!(crate::meta_obj_from_storage!(obj as *mut _, field_index));
+             let old = (*meta).spill as *const crate::array::ArrayHeader;
+             if !old.is_null() {
++                if (*meta).flags & crate::object::OBJECT_META_FLAG_IS_PROTOTYPE != 0 {
++                    // A kept read may name a place in the old buffer.
++                    crate::agent_ptrs::void_kept_reads();
++                }
+                 let old_len = (*old).length as usize;
+                 let elements = crate::array::array_elements_ptr(old) as *const u64;
+                 for i in 0..old_len {
