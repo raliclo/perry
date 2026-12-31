@@ -279,8 +279,12 @@ pub(crate) fn find_owner(env: f64, key: &str) -> Option<f64> {
 
 /// The value under `key`, which is no identifier.
 pub(crate) fn lookup_internal(env: f64, key: &str) -> Option<f64> {
-    let scope = Scope::of(find_owner(env, key)?);
-    scope.slot(key).map(|slot| scope.read(slot))
+    own_value(find_owner(env, key)?, key)
+}
+
+fn own_value(env: f64, name: &str) -> Option<f64> {
+    let scope = Scope::of(env);
+    scope.slot(name).map(|slot| scope.read(slot))
 }
 
 pub(crate) fn assign_internal(env: f64, key: &str, value: f64) {
@@ -349,6 +353,22 @@ fn env_write(env: f64, name: &str, value: f64) {
 /// Declare `name` in exactly this scope (let/const/var-hoist/param/function).
 pub(crate) fn define(env: f64, name: &str, value: f64) {
     env_write(env, name, value);
+}
+
+/// Replace the scope at `env_idx` by one with a copy of the bindings `names`.
+pub(crate) fn copy_scope(env_idx: usize, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let parent = env_parent(root_get(env_idx)).expect("a block scope has a parent");
+    let copy_idx = root_push(env_new(parent));
+    for name in names {
+        if let Some(value) = own_value(root_get(env_idx), name) {
+            env_write(root_get(copy_idx), name, value);
+        }
+    }
+    super::root_set(env_idx, root_get(copy_idx));
+    roots_truncate(copy_idx);
 }
 
 /// The value of a binding in its temporal dead zone; reads and writes throw.

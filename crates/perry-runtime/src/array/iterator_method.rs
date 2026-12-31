@@ -140,6 +140,26 @@ pub(crate) unsafe fn array_iterator_method(
     prototype_iterator_method(proto)
 }
 
+/// Whether an iteration of `value`, an array, gives its elements by index: no
+/// `[Symbol.iterator]` of its own or of a subclass, and the built-in one is
+/// as it was. Runs no user code.
+pub(crate) fn array_iterates_by_index(value: f64) -> bool {
+    if !array_iteration_unwritten() {
+        return false;
+    }
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let receiver = scope.root_nanbox_f64(value);
+    let proto = super::array_prototype_addr();
+    let array = js_nanbox_get_pointer(receiver.get_nanbox_f64()) as *const super::ArrayHeader;
+    let array = super::clean_arr_ptr(array);
+    // SAFETY: a live array, and nothing below allocates.
+    !array.is_null()
+        && matches!(
+            unsafe { array_iterator_method(array, proto) },
+            IteratorMethod::Intrinsic
+        )
+}
+
 /// Resolve a descriptor with the receiver already in custody. The caller
 /// retains it across the getter and refreshes it for the following Call.
 pub(super) unsafe fn read_method(

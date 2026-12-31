@@ -179,6 +179,7 @@ pub use truthy::js_is_truthy;
 pub use dynamic_array::{js_dynamic_array_get, js_dynamic_array_length};
 
 // ----- Dynamic object property / collection method / Object.keys -----
+#[cfg(test)]
 pub(crate) use dynamic_object::js_dynamic_object_keys;
 pub use dynamic_object::{
     js_dynamic_object_get_property, js_get_property, js_value_length_f64,

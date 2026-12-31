@@ -56,7 +56,9 @@ mod expr;
 pub(crate) mod function_cell;
 mod function_owner;
 mod interp;
+mod iterate;
 mod scan;
+mod templates;
 pub(crate) use class::construct_class;
 #[cfg(test)]
 mod interp_ns_tests;
@@ -84,6 +86,7 @@ pub(crate) struct InterpFn {
     pub reads_new_target: bool,
     /// Set on a class constructor.
     pub class: Option<Box<class::ClassInfo>>,
+    pub templates: templates::Templates,
     /// What a call has to set up before the first statement runs.
     pub prologue: Prologue,
 }
@@ -380,6 +383,7 @@ pub fn scan_dyn_eval_roots_mut(visitor: &mut crate::gc::RuntimeRootVisitor<'_>) 
     crate::interp_proto_guard::scan_interp_guard_roots(visitor);
     env::scan_env_key_cache_mut(visitor);
     bridge::scan_member_key_cache_mut(visitor);
+    templates::scan_templates_mut(visitor);
 }
 
 // ── entry point ────────────────────────────────────────────────────────────
@@ -788,6 +792,11 @@ fn prepare_function_args(args: &[String]) -> f64 {
         Some(function) => function_cell::new(function),
         None => {
             let id = prepare_source(&source);
+            // Each function has template objects of its own.
+            let function = lookup_fn(id).expect("just prepared AST");
+            if source.contains('`') && scan::has_tagged_template(&function) {
+                return id;
+            }
             SOURCE_FN_CACHE.with(|c| {
                 let mut c = c.borrow_mut();
                 let bytes = SOURCE_FN_CACHE_BYTES.with(|b| b.get());
@@ -795,7 +804,7 @@ fn prepare_function_args(args: &[String]) -> f64 {
                     && bytes + source.len() <= SOURCE_FN_CACHE_MAX_BYTES
                 {
                     SOURCE_FN_CACHE_BYTES.with(|b| b.set(bytes + source.len()));
-                    c.insert(source, lookup_fn(id).expect("just prepared AST"));
+                    c.insert(source, function);
                 }
             });
             id

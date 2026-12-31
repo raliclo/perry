@@ -17,7 +17,7 @@ use perry_parser::swc_ecma_ast as ast;
 
 use super::bridge::{self, throw_unsupported};
 use super::class::{self, private_get, private_set, super_get, super_reference, super_set};
-use super::interp::{self, Ctx, FnKind, bind_pattern};
+use super::interp::{self, Ctx, FnKind};
 use super::{env, root_get, root_push, roots_truncate};
 
 pub(crate) fn eval_expr(ctx: &Ctx, expr: &ast::Expr, env_idx: usize) -> f64 {
@@ -67,7 +67,7 @@ pub(crate) fn eval_expr(ctx: &Ctx, expr: &ast::Expr, env_idx: usize) -> f64 {
             let name = c.ident.as_ref().map(|name| &*name.sym);
             class::eval_class(ctx, &c.class, name, "", env_idx)
         }
-        TaggedTpl(_) => throw_unsupported("tagged template literal"),
+        TaggedTpl(t) => eval_tagged_template(ctx, t, env_idx),
         SuperProp(prop) => {
             let (this_idx, base_idx, key_idx) = super_reference(ctx, prop, env_idx);
             let value = super_get(this_idx, base_idx, key_idx);
@@ -149,7 +149,7 @@ fn eval_lit(lit: &ast::Lit) -> f64 {
         ast::Lit::Bool(b) => bridge::boolean(b.value),
         ast::Lit::Null(_) => bridge::null(),
         ast::Lit::Regex(r) => bridge::make_regex(&r.exp, &r.flags),
-        ast::Lit::BigInt(_) => throw_unsupported("bigint literal"),
+        ast::Lit::BigInt(n) => bridge::make_bigint(&n.value.to_string()),
         ast::Lit::JSXText(_) => throw_unsupported("JSX"),
     }
 }
@@ -189,16 +189,10 @@ fn eval_array_lit(ctx: &Ctx, a: &ast::ArrayLit, env_idx: usize) -> f64 {
             None => bridge::array_push_rooted(arr_idx, f64::from_bits(crate::value::TAG_HOLE)),
             Some(e) if e.spread.is_some() => {
                 let src = eval_expr(ctx, &e.expr, env_idx);
-                let src_idx = root_push(src);
-                if !bridge::is_array_value(root_get(src_idx)) {
-                    throw_unsupported("array spread of a non-array iterable");
-                }
-                let len = bridge::array_length(root_get(src_idx));
-                for i in 0..len {
-                    let v = bridge::array_get(root_get(src_idx), i);
-                    bridge::array_push_rooted(arr_idx, v);
-                }
-                roots_truncate(src_idx);
+                super::iterate::for_each(src, |value| {
+                    bridge::array_push_rooted(arr_idx, value);
+                    None::<()>
+                });
             }
             Some(e) => {
                 let v = eval_expr(ctx, &e.expr, env_idx);
@@ -225,30 +219,11 @@ fn eval_object_lit(ctx: &Ctx, o: &ast::ObjectLit, env_idx: usize) -> f64 {
     for prop in &o.props {
         match prop {
             ast::PropOrSpread::Spread(s) => {
-                // `{ ...src }` — copy own enumerable props (zod's issue-path
-                // rewriting relies on this).
                 let src = eval_expr(ctx, &s.expr, env_idx);
-                if bridge::is_nullish(src) {
-                    continue;
+                if !bridge::is_nullish(src) {
+                    // SAFETY: live values.
+                    unsafe { crate::object::js_object_assign_one(root_get(obj_idx), src) };
                 }
-                let src_idx = root_push(src);
-                let keys = bridge::own_keys(root_get(src_idx));
-                let keys_idx = root_push(keys);
-                let len = bridge::array_length(root_get(keys_idx));
-                for i in 0..len {
-                    let key = bridge::array_get(root_get(keys_idx), i);
-                    let key_idx = root_push(key);
-                    let value = bridge::get_index(root_get(src_idx), root_get(key_idx));
-                    let value_idx = root_push(value);
-                    bridge::set_index(
-                        root_get(obj_idx),
-                        root_get(key_idx),
-                        root_get(value_idx),
-                        false,
-                    );
-                    roots_truncate(key_idx);
-                }
-                roots_truncate(src_idx);
             }
             ast::PropOrSpread::Prop(p) => match p.as_ref() {
                 ast::Prop::Shorthand(ident) => {
@@ -335,7 +310,9 @@ fn set_prop_by_name(ctx: &Ctx, obj_idx: usize, key: &ast::PropName, value: f64, 
             );
             roots_truncate(k_idx);
         }
-        ast::PropName::BigInt(_) => throw_unsupported("bigint property key"),
+        ast::PropName::BigInt(n) => {
+            bridge::set_member(root_get(obj_idx), &n.value.to_string(), root_get(value_idx))
+        }
     }
     roots_truncate(value_idx);
 }
@@ -365,8 +342,8 @@ fn eval_unary(ctx: &Ctx, u: &ast::UnaryExpr, env_idx: usize) -> f64 {
         }
         Minus => {
             let v = eval_expr(ctx, &u.arg, env_idx);
-            let n = bridge::to_number(v);
-            bridge::make_number(-n)
+            // SAFETY: a live value.
+            unsafe { crate::value::dynamic_arith::js_dynamic_neg(v) }
         }
         Plus => {
             let v = eval_expr(ctx, &u.arg, env_idx);
@@ -374,7 +351,8 @@ fn eval_unary(ctx: &Ctx, u: &ast::UnaryExpr, env_idx: usize) -> f64 {
         }
         Tilde => {
             let v = eval_expr(ctx, &u.arg, env_idx);
-            bridge::make_number(!bridge::to_int32(v) as f64)
+            // SAFETY: a live value.
+            unsafe { crate::value::dynamic_arith::js_dynamic_bitnot(v) }
         }
         Void => {
             let _ = eval_expr(ctx, &u.arg, env_idx);
@@ -401,19 +379,27 @@ fn eval_unary(ctx: &Ctx, u: &ast::UnaryExpr, env_idx: usize) -> f64 {
 fn eval_update(ctx: &Ctx, u: &ast::UpdateExpr, env_idx: usize) -> f64 {
     let base = super::roots_len();
     let target = Reference::of_expr(ctx, &u.arg, env_idx);
-    let old_num = bridge::to_number(target.get(ctx, env_idx));
-    let delta = if u.op == ast::UpdateOp::PlusPlus {
+    let current = target.get(ctx, env_idx);
+    // SAFETY: live values here and below.
+    let old_idx = root_push(unsafe { crate::value::js_to_numeric(current) });
+    let one = if crate::value::JSValue::from_bits(root_get(old_idx).to_bits()).is_bigint() {
+        bridge::make_bigint("1")
+    } else {
         1.0
-    } else {
-        -1.0
     };
-    target.set(ctx, bridge::make_number(old_num + delta), env_idx);
+    let new = unsafe {
+        match u.op {
+            ast::UpdateOp::PlusPlus => {
+                crate::value::js_dynamic_string_or_number_add(root_get(old_idx), one)
+            }
+            ast::UpdateOp::MinusMinus => crate::value::js_dynamic_sub(root_get(old_idx), one),
+        }
+    };
+    let new_idx = root_push(new);
+    target.set(ctx, root_get(new_idx), env_idx);
+    let result = root_get(if u.prefix { new_idx } else { old_idx });
     roots_truncate(base);
-    if u.prefix {
-        bridge::make_number(old_num + delta)
-    } else {
-        bridge::make_number(old_num)
-    }
+    result
 }
 
 // ── binary ─────────────────────────────────────────────────────────────────
@@ -504,63 +490,111 @@ fn eval_member_parts(ctx: &Ctx, m: &ast::MemberExpr, env_idx: usize) -> (usize, 
 
 fn eval_member(ctx: &Ctx, m: &ast::MemberExpr, env_idx: usize) -> f64 {
     let obj = eval_expr(ctx, &m.obj, env_idx);
-    match &m.prop {
-        ast::MemberProp::Ident(i) => bridge::get_member(obj, &i.sym),
-        ast::MemberProp::Computed(c) => {
-            let obj_idx = root_push(obj);
-            let key = eval_expr(ctx, &c.expr, env_idx);
-            let key_idx = root_push(key);
+    if let ast::MemberProp::Ident(name) = &m.prop {
+        return bridge::get_member(obj, &name.sym);
+    }
+    let obj_idx = root_push(obj);
+    let value = member_value(ctx, obj_idx, &m.prop, env_idx);
+    roots_truncate(obj_idx);
+    value
+}
+
+fn member_value(ctx: &Ctx, obj_idx: usize, prop: &ast::MemberProp, env_idx: usize) -> f64 {
+    match prop {
+        ast::MemberProp::Ident(name) => bridge::get_member(root_get(obj_idx), &name.sym),
+        ast::MemberProp::Computed(key) => {
+            let key_idx = root_push(eval_expr(ctx, &key.expr, env_idx));
             let value = bridge::get_index(root_get(obj_idx), root_get(key_idx));
-            roots_truncate(obj_idx);
-            let _ = key_idx;
+            roots_truncate(key_idx);
             value
         }
-        ast::MemberProp::PrivateName(name) => {
-            let obj_idx = root_push(obj);
-            let value = private_get(obj_idx, name, env_idx);
-            roots_truncate(obj_idx);
-            value
+        ast::MemberProp::PrivateName(name) => private_get(obj_idx, name, env_idx),
+    }
+}
+
+fn eval_opt_chain(ctx: &Ctx, chain: &ast::OptChainExpr, env_idx: usize) -> f64 {
+    let base = super::roots_len();
+    let value = eval_chain_link(ctx, chain, env_idx)
+        .map_or_else(bridge::undefined, |(value, _)| root_get(value));
+    roots_truncate(base);
+    value
+}
+
+/// The value of a chain and the `this` a call of it receives, as roots; `None`
+/// when a `?.` found nothing, which ends the whole chain.
+fn eval_chain_link(ctx: &Ctx, chain: &ast::OptChainExpr, env_idx: usize) -> Option<(usize, usize)> {
+    match chain.base.as_ref() {
+        ast::OptChainBase::Member(m) => {
+            let (obj_idx, _) = eval_chain_part(ctx, &m.obj, env_idx)?;
+            if chain.optional && bridge::is_nullish(root_get(obj_idx)) {
+                return None;
+            }
+            Some((
+                root_push(member_value(ctx, obj_idx, &m.prop, env_idx)),
+                obj_idx,
+            ))
+        }
+        ast::OptChainBase::Call(call) => {
+            if !chain.optional
+                && let Some((obj, prop, optional)) = chain_member(&call.callee)
+            {
+                let (obj_idx, _) = eval_chain_part(ctx, obj, env_idx)?;
+                if optional && bridge::is_nullish(root_get(obj_idx)) {
+                    return None;
+                }
+                let result = call_member(ctx, obj_idx, prop, &call.args, env_idx);
+                return Some((root_push(result), root_push(bridge::undefined())));
+            }
+            let (callee_idx, this_idx) = eval_chain_part(ctx, &call.callee, env_idx)?;
+            if chain.optional && bridge::is_nullish(root_get(callee_idx)) {
+                return None;
+            }
+            let codegen_blocked =
+                !ctx.strings_allowed && is_string_codegen_callee(ctx, root_get(callee_idx));
+            let by_name = calls_by_name(ctx, &call.callee, env_idx);
+            let args = eval_args(ctx, &call.args, env_idx);
+            if codegen_blocked {
+                bridge::throw_eval_error(
+                    "Code generation from strings disallowed for this context",
+                );
+            }
+            mark_by_name(by_name, root_get(callee_idx), &args);
+            let result = call_with_args(root_get(callee_idx), root_get(this_idx), &args);
+            Some((root_push(result), root_push(bridge::undefined())))
         }
     }
 }
 
-fn eval_opt_chain(ctx: &Ctx, o: &ast::OptChainExpr, env_idx: usize) -> f64 {
-    match o.base.as_ref() {
-        ast::OptChainBase::Member(m) => {
-            let obj = eval_expr(ctx, &m.obj, env_idx);
-            if bridge::is_nullish(obj) {
-                return bridge::undefined();
-            }
-            match &m.prop {
-                ast::MemberProp::Ident(i) => bridge::get_member(obj, &i.sym),
-                ast::MemberProp::Computed(c) => {
-                    let obj_idx = root_push(obj);
-                    let key = eval_expr(ctx, &c.expr, env_idx);
-                    let value = bridge::get_index(root_get(obj_idx), key);
-                    roots_truncate(obj_idx);
-                    value
-                }
-                ast::MemberProp::PrivateName(name) => {
-                    let obj_idx = root_push(obj);
-                    let value = private_get(obj_idx, name, env_idx);
-                    roots_truncate(obj_idx);
-                    value
-                }
-            }
+/// `a.b` or `a?.b` of a chain: its object, its property, whether `?.`.
+fn chain_member(expr: &ast::Expr) -> Option<(&ast::Expr, &ast::MemberProp, bool)> {
+    match expr {
+        ast::Expr::Member(m) => Some((&m.obj, &m.prop, false)),
+        ast::Expr::OptChain(chain) => match chain.base.as_ref() {
+            ast::OptChainBase::Member(m) => Some((&m.obj, &m.prop, chain.optional)),
+            ast::OptChainBase::Call(_) => None,
+        },
+        _ => None,
+    }
+}
+
+fn eval_chain_part(ctx: &Ctx, expr: &ast::Expr, env_idx: usize) -> Option<(usize, usize)> {
+    match expr {
+        ast::Expr::OptChain(chain) => eval_chain_link(ctx, chain, env_idx),
+        ast::Expr::Member(m) => {
+            let obj_idx = root_push(eval_expr(ctx, &m.obj, env_idx));
+            Some((
+                root_push(member_value(ctx, obj_idx, &m.prop, env_idx)),
+                obj_idx,
+            ))
         }
-        ast::OptChainBase::Call(call) => {
-            let (callee, this) = eval_call_callee(ctx, &call.callee, env_idx);
-            if bridge::is_nullish(callee) {
-                return bridge::undefined();
-            }
-            let callee_idx = root_push(callee);
-            let this_idx = root_push(this);
-            let by_name = calls_by_name(ctx, &call.callee, env_idx);
-            let args = eval_args(ctx, &call.args, env_idx);
-            mark_by_name(by_name, root_get(callee_idx), &args);
-            let result = call_with_args(root_get(callee_idx), root_get(this_idx), &args);
-            roots_truncate(callee_idx);
-            result
+        ast::Expr::SuperProp(prop) => {
+            let (this_idx, base_idx, key_idx) = super_reference(ctx, prop, env_idx);
+            Some((root_push(super_get(this_idx, base_idx, key_idx)), this_idx))
+        }
+        other => {
+            let (value, this) = eval_call_callee(ctx, other, env_idx);
+            let value_idx = root_push(value);
+            Some((value_idx, root_push(this)))
         }
     }
 }
@@ -674,12 +708,18 @@ fn eval_assign(ctx: &Ctx, a: &ast::AssignExpr, env_idx: usize) -> f64 {
         ast::AssignTarget::Simple(target) => Reference::of_target(ctx, target, env_idx),
         ast::AssignTarget::Pat(pat) => {
             let value_idx = root_push(eval_expr(ctx, &a.right, env_idx));
-            let pat = match pat {
-                ast::AssignTargetPat::Array(a) => ast::Pat::Array(a.clone()),
-                ast::AssignTargetPat::Object(o) => ast::Pat::Object(o.clone()),
+            // Bound from the tree itself: the functions and templates in it
+            // are known by their address.
+            let value = root_get(value_idx);
+            match pat {
+                ast::AssignTargetPat::Array(a) => {
+                    super::iterate::bind_array_pattern(ctx, a, value, env_idx, false);
+                }
+                ast::AssignTargetPat::Object(o) => {
+                    super::iterate::bind_object_pattern(ctx, o, value, env_idx, false);
+                }
                 ast::AssignTargetPat::Invalid(_) => throw_unsupported("invalid assignment pattern"),
-            };
-            bind_pattern(ctx, &pat, root_get(value_idx), env_idx, false);
+            }
             let value = root_get(value_idx);
             roots_truncate(base);
             return value;
@@ -755,16 +795,15 @@ pub(super) fn eval_args(ctx: &Ctx, args: &[ast::ExprOrSpread], env_idx: usize) -
     let mut idxs = Vec::with_capacity(args.len());
     for a in args {
         if a.spread.is_some() {
-            // Spread-call: flatten array spreads inline.
+            // Collected first: an iterator's own roots end with the iteration.
+            let list_idx = root_push(bridge::array_new());
             let src = eval_expr(ctx, &a.expr, env_idx);
-            let src_idx = root_push(src);
-            if !bridge::is_array_value(root_get(src_idx)) {
-                throw_unsupported("spread call argument that is not an array");
-            }
-            let len = bridge::array_length(root_get(src_idx));
-            for i in 0..len {
-                let v = bridge::array_get(root_get(src_idx), i);
-                idxs.push(root_push(v));
+            super::iterate::for_each(src, |value| {
+                bridge::array_push_rooted(list_idx, value);
+                None::<()>
+            });
+            for i in 0..bridge::array_length(root_get(list_idx)) {
+                idxs.push(root_push(bridge::array_get(root_get(list_idx), i)));
             }
         } else {
             let v = eval_expr(ctx, &a.expr, env_idx);
@@ -886,6 +925,119 @@ fn attach_realm_static_result(ctx: &Ctx, receiver: f64, method: &str, result: f6
     result.get_nanbox_f64()
 }
 
+/// Call the method `prop` of the value at `obj_idx`; its roots end here.
+fn call_member(
+    ctx: &Ctx,
+    obj_idx: usize,
+    prop: &ast::MemberProp,
+    args: &[ast::ExprOrSpread],
+    env_idx: usize,
+) -> f64 {
+    match prop {
+        ast::MemberProp::Ident(i) => {
+            let name = i.sym.to_string();
+            if bridge::is_nullish(root_get(obj_idx)) {
+                bridge::throw_type_error(&format!(
+                    "Cannot read properties of {} (reading '{name}')",
+                    if bridge::is_undefined(root_get(obj_idx)) {
+                        "undefined"
+                    } else {
+                        "null"
+                    }
+                ));
+            }
+            let callee_idx = ((!ctx.strings_allowed
+                && (crate::object::js_value_is_heap_object(root_get(obj_idx))
+                    || crate::object::class_value::class_ref_word(root_get(obj_idx).to_bits())
+                        .is_some()))
+                || resolves_callee_first(root_get(obj_idx)))
+            .then(|| root_push(bridge::get_member(root_get(obj_idx), &name)));
+            let codegen_blocked = !ctx.strings_allowed
+                && ((name == "constructor" && crate::object::value_is_callable(root_get(obj_idx)))
+                    || callee_idx.is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx))));
+            let wasm_codegen_blocked = !ctx.wasm_allowed
+                && matches!(
+                    name.as_str(),
+                    "compile" | "compileStreaming" | "instantiate" | "instantiateStreaming"
+                )
+                && is_wasm_namespace(ctx, root_get(obj_idx));
+            let args = eval_args(ctx, args, env_idx);
+            if codegen_blocked {
+                bridge::throw_eval_error(
+                    "Code generation from strings disallowed for this context",
+                );
+            }
+            if wasm_codegen_blocked
+                && !(name == "instantiate"
+                    && args
+                        .first()
+                        .is_some_and(|value| crate::object::is_registered_wasm_module(*value)))
+            {
+                let result = bridge::wasm_codegen_rejection(&format!("WebAssembly.{name}"));
+                roots_truncate(obj_idx);
+                return result;
+            }
+            let receiver = root_get(obj_idx);
+            let result = callee_idx.map_or_else(
+                || bridge::call_method(receiver, &name, &args),
+                |idx| call_with_args(root_get(idx), receiver, &args),
+            );
+            let result = attach_realm_static_result(ctx, receiver, &name, result);
+            roots_truncate(obj_idx);
+            result
+        }
+        ast::MemberProp::Computed(comp) => {
+            let key = eval_expr(ctx, &comp.expr, env_idx);
+            let key_idx = root_push(key);
+            let callee_idx = ((!ctx.strings_allowed
+                && (crate::object::js_value_is_heap_object(root_get(obj_idx))
+                    || crate::object::class_value::class_ref_word(root_get(obj_idx).to_bits())
+                        .is_some()))
+                || resolves_callee_first(root_get(obj_idx)))
+            .then(|| root_push(bridge::get_index(root_get(obj_idx), root_get(key_idx))));
+            let codegen_blocked = !ctx.strings_allowed
+                && callee_idx.is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx)));
+            let method = bridge::read_string(root_get(key_idx)).unwrap_or_default();
+            let wasm_codegen_blocked = !ctx.wasm_allowed
+                && matches!(
+                    method.as_str(),
+                    "compile" | "compileStreaming" | "instantiate" | "instantiateStreaming"
+                )
+                && is_wasm_namespace(ctx, root_get(obj_idx));
+            let args = eval_args(ctx, args, env_idx);
+            if codegen_blocked {
+                bridge::throw_eval_error(
+                    "Code generation from strings disallowed for this context",
+                );
+            }
+            if wasm_codegen_blocked
+                && !(method == "instantiate"
+                    && args
+                        .first()
+                        .is_some_and(|value| crate::object::is_registered_wasm_module(*value)))
+            {
+                let result = bridge::wasm_codegen_rejection(&format!("WebAssembly.{method}"));
+                roots_truncate(obj_idx);
+                return result;
+            }
+            let receiver = root_get(obj_idx);
+            let result = callee_idx.map_or_else(
+                || bridge::call_method_value(receiver, root_get(key_idx), &args),
+                |idx| call_with_args(root_get(idx), receiver, &args),
+            );
+            let result = attach_realm_static_result(ctx, receiver, &method, result);
+            roots_truncate(obj_idx);
+            result
+        }
+        ast::MemberProp::PrivateName(name) => {
+            let callee_idx = root_push(private_get(obj_idx, name, env_idx));
+            let result = call_value(ctx, callee_idx, obj_idx, || eval_args(ctx, args, env_idx));
+            roots_truncate(obj_idx);
+            result
+        }
+    }
+}
+
 fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
     let callee = match &c.callee {
         ast::Callee::Expr(e) => e,
@@ -927,121 +1079,8 @@ fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
         // dispatch so builtin prototypes work and `this` binds to the
         // receiver — for host closures AND interpreted closures alike.
         ast::Expr::Member(m) => {
-            let obj = eval_expr(ctx, &m.obj, env_idx);
-            let obj_idx = root_push(obj);
-            match &m.prop {
-                ast::MemberProp::Ident(i) => {
-                    let name = i.sym.to_string();
-                    if bridge::is_nullish(root_get(obj_idx)) {
-                        bridge::throw_type_error(&format!(
-                            "Cannot read properties of {} (reading '{name}')",
-                            if bridge::is_undefined(root_get(obj_idx)) {
-                                "undefined"
-                            } else {
-                                "null"
-                            }
-                        ));
-                    }
-                    let callee_idx = ((!ctx.strings_allowed
-                        && (crate::object::js_value_is_heap_object(root_get(obj_idx))
-                            || crate::object::class_value::class_ref_word(
-                                root_get(obj_idx).to_bits(),
-                            )
-                            .is_some()))
-                        || resolves_callee_first(root_get(obj_idx)))
-                    .then(|| root_push(bridge::get_member(root_get(obj_idx), &name)));
-                    let codegen_blocked = !ctx.strings_allowed
-                        && ((name == "constructor"
-                            && crate::object::value_is_callable(root_get(obj_idx)))
-                            || callee_idx
-                                .is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx))));
-                    let wasm_codegen_blocked = !ctx.wasm_allowed
-                        && matches!(
-                            name.as_str(),
-                            "compile" | "compileStreaming" | "instantiate" | "instantiateStreaming"
-                        )
-                        && is_wasm_namespace(ctx, root_get(obj_idx));
-                    let args = eval_args(ctx, &c.args, env_idx);
-                    if codegen_blocked {
-                        bridge::throw_eval_error(
-                            "Code generation from strings disallowed for this context",
-                        );
-                    }
-                    if wasm_codegen_blocked
-                        && !(name == "instantiate"
-                            && args.first().is_some_and(|value| {
-                                crate::object::is_registered_wasm_module(*value)
-                            }))
-                    {
-                        let result = bridge::wasm_codegen_rejection(&format!("WebAssembly.{name}"));
-                        roots_truncate(obj_idx);
-                        return result;
-                    }
-                    let receiver = root_get(obj_idx);
-                    let result = callee_idx.map_or_else(
-                        || bridge::call_method(receiver, &name, &args),
-                        |idx| call_with_args(root_get(idx), receiver, &args),
-                    );
-                    let result = attach_realm_static_result(ctx, receiver, &name, result);
-                    roots_truncate(obj_idx);
-                    result
-                }
-                ast::MemberProp::Computed(comp) => {
-                    let key = eval_expr(ctx, &comp.expr, env_idx);
-                    let key_idx = root_push(key);
-                    let callee_idx = ((!ctx.strings_allowed
-                        && (crate::object::js_value_is_heap_object(root_get(obj_idx))
-                            || crate::object::class_value::class_ref_word(
-                                root_get(obj_idx).to_bits(),
-                            )
-                            .is_some()))
-                        || resolves_callee_first(root_get(obj_idx)))
-                    .then(|| root_push(bridge::get_index(root_get(obj_idx), root_get(key_idx))));
-                    let codegen_blocked = !ctx.strings_allowed
-                        && callee_idx
-                            .is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx)));
-                    let method = bridge::read_string(root_get(key_idx)).unwrap_or_default();
-                    let wasm_codegen_blocked = !ctx.wasm_allowed
-                        && matches!(
-                            method.as_str(),
-                            "compile" | "compileStreaming" | "instantiate" | "instantiateStreaming"
-                        )
-                        && is_wasm_namespace(ctx, root_get(obj_idx));
-                    let args = eval_args(ctx, &c.args, env_idx);
-                    if codegen_blocked {
-                        bridge::throw_eval_error(
-                            "Code generation from strings disallowed for this context",
-                        );
-                    }
-                    if wasm_codegen_blocked
-                        && !(method == "instantiate"
-                            && args.first().is_some_and(|value| {
-                                crate::object::is_registered_wasm_module(*value)
-                            }))
-                    {
-                        let result =
-                            bridge::wasm_codegen_rejection(&format!("WebAssembly.{method}"));
-                        roots_truncate(obj_idx);
-                        return result;
-                    }
-                    let receiver = root_get(obj_idx);
-                    let result = callee_idx.map_or_else(
-                        || bridge::call_method_value(receiver, root_get(key_idx), &args),
-                        |idx| call_with_args(root_get(idx), receiver, &args),
-                    );
-                    let result = attach_realm_static_result(ctx, receiver, &method, result);
-                    roots_truncate(obj_idx);
-                    result
-                }
-                ast::MemberProp::PrivateName(name) => {
-                    let callee_idx = root_push(private_get(obj_idx, name, env_idx));
-                    let result = call_value(ctx, callee_idx, obj_idx, || {
-                        eval_args(ctx, &c.args, env_idx)
-                    });
-                    roots_truncate(obj_idx);
-                    result
-                }
-            }
+            let obj_idx = root_push(eval_expr(ctx, &m.obj, env_idx));
+            call_member(ctx, obj_idx, &m.prop, &c.args, env_idx)
         }
         ast::Expr::SuperProp(prop) => class::super_method_call(ctx, prop, &c.args, env_idx),
         // Plain call: resolve the callee value, dispatch with this=undefined,
@@ -1096,9 +1135,62 @@ fn eval_call_callee(ctx: &Ctx, e: &ast::Expr, env_idx: usize) -> (f64, f64) {
     } else if let ast::Expr::Paren(p) = e {
         // `(f)()` keeps the reference, so a `with` binding stays the receiver.
         eval_call_callee(ctx, &p.expr, env_idx)
+    } else if matches!(e, ast::Expr::Member(_) | ast::Expr::OptChain(_)) {
+        // `(a.b)()` keeps the receiver too.
+        let base = super::roots_len();
+        let parts = eval_chain_part(ctx, e, env_idx);
+        let parts = parts.map(|(value, this)| (root_get(value), root_get(this)));
+        roots_truncate(base);
+        parts.unwrap_or_else(|| (bridge::undefined(), bridge::undefined()))
     } else {
         (eval_expr(ctx, e, env_idx), bridge::undefined())
     }
+}
+
+/// `` tag`text ${value}` ``. The strings array is one object per site and
+/// defining scope of the function.
+fn eval_tagged_template(ctx: &Ctx, tagged: &ast::TaggedTpl, env_idx: usize) -> f64 {
+    let base = super::roots_len();
+    let (tag, this) = eval_call_callee(ctx, &tagged.tag, env_idx);
+    let tag_idx = root_push(tag);
+    let this_idx = root_push(this);
+    let strings_idx = root_push(template_object(ctx, &tagged.tpl));
+    let result = call_value(ctx, tag_idx, this_idx, || {
+        let mut args = vec![strings_idx];
+        for value in &tagged.tpl.exprs {
+            args.push(root_push(eval_expr(ctx, value, env_idx)));
+        }
+        args.into_iter().map(root_get).collect()
+    });
+    roots_truncate(base);
+    result
+}
+
+fn template_object(ctx: &Ctx, tpl: &ast::Tpl) -> f64 {
+    let site = std::ptr::from_ref(tpl) as usize;
+    let function = super::lookup_fn(ctx.owner_fn).expect("executing function owns its AST");
+    if let Some(strings) = function.templates.get(site) {
+        return strings;
+    }
+    let base = super::roots_len();
+    let cooked_idx = root_push(bridge::array_new());
+    let raw_idx = root_push(bridge::array_new());
+    for quasi in &tpl.quasis {
+        let cooked = match &quasi.cooked {
+            Some(_) => bridge::make_string(&cooked_str(quasi)),
+            None => bridge::undefined(),
+        };
+        bridge::array_push_rooted(cooked_idx, cooked);
+        bridge::array_push_rooted(raw_idx, bridge::make_string(&quasi.raw));
+    }
+    crate::object::js_object_freeze(root_get(raw_idx));
+    let raw_key = bridge::make_string("raw");
+    bridge::define_own_data(root_get(cooked_idx), raw_key, root_get(raw_idx), false);
+    crate::object::js_object_freeze(root_get(cooked_idx));
+    let strings = root_get(cooked_idx);
+    function.templates.keep(site, strings);
+    roots_truncate(base);
+    strings
 }
 
 // ── new ────────────────────────────────────────────────────────────────────

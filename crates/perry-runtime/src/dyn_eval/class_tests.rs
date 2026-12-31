@@ -3,27 +3,6 @@
 
 use super::*;
 
-/// The text a body returns, or the error it throws.
-fn run(body: &str) -> String {
-    match catch_throw(|| call(dyn_fn(&[body]), &[])) {
-        Ok(value) => bridge::to_rust_string(value),
-        Err(error) => format!(
-            "{}: {}",
-            as_str(bridge::get_member(error, "name")),
-            error_message(error)
-        ),
-    }
-}
-
-macro_rules! cases_test {
-    ($name:ident, $body:expr, $expected:expr) => {
-        #[test]
-        fn $name() {
-            assert_eq!(run($body), $expected);
-        }
-    };
-}
-
 cases_test!(
     super_binds_this_and_passes_arguments,
     r##"class P { constructor(a, b) { this.sum = a + b; } } class A extends P { constructor(...n) { super(...n, 4); this.own = this.sum + 1; } } const x = new A(1); return [x.sum, x.own, x instanceof A, x instanceof P, x.constructor.name].join();"##,

@@ -560,17 +560,15 @@ pub(crate) fn to_number(v: f64) -> f64 {
     unsafe { crate::value::js_dynamic_mul(v, 1.0_f64) }
 }
 
-pub(crate) fn make_number(n: f64) -> f64 {
-    f64::from_bits(crate::value::JSValue::number(n).bits())
+/// A bigint from its decimal digits.
+pub(crate) fn make_bigint(digits: &str) -> f64 {
+    crate::feature_hooks::js_runtime_install_bigint();
+    let bigint = crate::bigint::js_bigint_from_string(digits.as_ptr(), digits.len() as u32);
+    crate::value::js_nanbox_bigint(bigint as i64)
 }
 
-/// ToInt32 for bitwise ops.
-pub(crate) fn to_int32(v: f64) -> i32 {
-    let n = to_number(v);
-    if !n.is_finite() {
-        return 0;
-    }
-    n as i64 as i32
+pub(crate) fn make_number(n: f64) -> f64 {
+    f64::from_bits(crate::value::JSValue::number(n).bits())
 }
 
 pub(crate) fn make_regex(pattern: &str, flags: &str) -> f64 {
@@ -654,13 +652,6 @@ pub(crate) fn object_new() -> f64 {
     // Publish that fact at birth, as compiled literals already do.
     let obj = crate::object::object_alloc_plain(0);
     crate::value::js_nanbox_pointer(obj as i64)
-}
-
-/// Own enumerable keys of any object-ish value, as a runtime array value.
-pub(crate) fn own_keys(v: f64) -> f64 {
-    let ptr = crate::value::js_nanbox_get_pointer(v);
-    let arr = unsafe { crate::value::js_dynamic_object_keys(ptr) };
-    crate::value::js_nanbox_pointer(arr as i64)
 }
 
 /// `for (… in obj)` key list (proto-chain enumerable string keys, matching

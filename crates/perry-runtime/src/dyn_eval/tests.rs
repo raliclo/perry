@@ -1345,6 +1345,27 @@ fn class_expression_extends_non_constructor_throws() {
     );
 }
 
+/// The text a body returns, or the error it throws.
+fn run(body: &str) -> String {
+    match catch_throw(|| call(dyn_fn(&[body]), &[])) {
+        Ok(value) => bridge::to_rust_string(value),
+        Err(error) => format!(
+            "{}: {}",
+            as_str(bridge::get_member(error, "name")),
+            error_message(error)
+        ),
+    }
+}
+
+macro_rules! cases_test {
+    ($name:ident, $body:expr, $expected:expr) => {
+        #[test]
+        fn $name() {
+            assert_eq!(run($body), $expected);
+        }
+    };
+}
+
 #[path = "block_scope_tests.rs"]
 mod block_scope_tests;
 #[path = "class_tests.rs"]
@@ -1367,6 +1388,8 @@ fn direct_eval_runs_an_inline_source() {
     assert_eq!(run(source), 2.0);
     assert_eq!(run(num(5.0)), 5.0);
 }
+#[path = "iteration_tests.rs"]
+mod iteration_tests;
 
 /// A call builds `arguments` only for a text that can read it, and binds the
 /// plain parameters and the `var`s at the birth of its scope.

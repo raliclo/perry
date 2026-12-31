@@ -950,81 +950,14 @@ pub(crate) fn bind_pattern(ctx: &Ctx, pat: &ast::Pat, value: f64, env_idx: usize
             };
             bind_pattern(ctx, &a.left, value, env_idx, declare);
         }
-        ast::Pat::Object(o) => {
-            if bridge::is_nullish(value) {
-                bridge::throw_type_error("Cannot destructure a nullish value");
-            }
-            let src_idx = root_push(value);
-            for prop in &o.props {
-                match prop {
-                    ast::ObjectPatProp::KeyValue(kv) => {
-                        let sub = read_pat_key(ctx, &kv.key, src_idx, env_idx);
-                        bind_pattern(ctx, &kv.value, sub, env_idx, declare);
-                    }
-                    ast::ObjectPatProp::Assign(a) => {
-                        let name: &str = &a.key.id.sym;
-                        let mut sub = bridge::get_member(root_get(src_idx), name);
-                        if bridge::is_undefined(sub)
-                            && let Some(default) = &a.value
-                        {
-                            sub = eval_named(ctx, default, env_idx, name);
-                        }
-                        let sub_idx = root_push(sub);
-                        if declare {
-                            env::define(root_get(env_idx), name, root_get(sub_idx));
-                        } else {
-                            env::assign(root_get(env_idx), name, root_get(sub_idx), ctx.strict);
-                        }
-                        roots_truncate(sub_idx);
-                    }
-                    ast::ObjectPatProp::Rest(_) => {
-                        throw_unsupported("object rest pattern ({...rest})")
-                    }
-                }
-            }
-            roots_truncate(src_idx);
-        }
-        ast::Pat::Array(a) => {
-            if bridge::is_nullish(value) {
-                bridge::throw_type_error("Cannot destructure a nullish value");
-            }
-            let src_idx = root_push(value);
-            for (i, elem) in a.elems.iter().enumerate() {
-                let Some(p) = elem else { continue };
-                if let ast::Pat::Rest(_) = p {
-                    throw_unsupported("array rest pattern ([...rest])");
-                }
-                let idx_key = bridge::make_number(i as f64);
-                let sub = bridge::get_index(root_get(src_idx), idx_key);
-                bind_pattern(ctx, p, sub, env_idx, declare);
-            }
-            roots_truncate(src_idx);
-        }
+        ast::Pat::Object(o) => super::iterate::bind_object_pattern(ctx, o, value, env_idx, declare),
+        ast::Pat::Array(a) => super::iterate::bind_array_pattern(ctx, a, value, env_idx, declare),
         ast::Pat::Rest(_) => throw_unsupported("rest pattern"),
         ast::Pat::Expr(e) => {
             // Destructuring-assignment member target: `[a.x] = arr`.
             super::expr::assign_to_target_expr(ctx, e, value, env_idx);
         }
         ast::Pat::Invalid(_) => throw_unsupported("invalid pattern"),
-    }
-}
-
-fn read_pat_key(ctx: &Ctx, key: &ast::PropName, src_idx: usize, env_idx: usize) -> f64 {
-    match key {
-        ast::PropName::Ident(i) => bridge::get_member(root_get(src_idx), &i.sym),
-        ast::PropName::Str(s) => bridge::get_member(
-            root_get(src_idx),
-            &String::from_utf8_lossy(s.value.as_bytes()),
-        ),
-        ast::PropName::Num(n) => {
-            let k = bridge::make_number(n.value);
-            bridge::get_index(root_get(src_idx), k)
-        }
-        ast::PropName::Computed(c) => {
-            let k = eval_expr(ctx, &c.expr, env_idx);
-            bridge::get_index(root_get(src_idx), k)
-        }
-        ast::PropName::BigInt(_) => throw_unsupported("bigint property key in pattern"),
     }
 }
 
@@ -1068,9 +1001,8 @@ fn exec_do_while(ctx: &Ctx, w: &ast::DoWhileStmt, env_idx: usize, label: Option<
 }
 
 fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) -> Flow {
-    // One loop scope holds the init bindings (`for (let i0=0; …)`); the
-    // generated code never closes over per-iteration bindings, so a single
-    // scope matches observable behavior.
+    // One loop scope holds the init bindings (`for (let i0=0; …)`). Each
+    // iteration gets its own copy only when a function could tell.
     let loop_env = env::env_new(root_get(env_idx));
     let loop_env_idx = root_push(loop_env);
     match &f.init {
@@ -1080,6 +1012,8 @@ fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) ->
         }
         None => {}
     }
+    let copied = copied_loop_names(f);
+    env::copy_scope(loop_env_idx, &copied);
     let flow = loop {
         if let Some(test) = &f.test {
             let t = eval_expr(ctx, test, loop_env_idx);
@@ -1090,6 +1024,7 @@ fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) ->
         if let Some(flow) = loop_flow(exec_stmt(ctx, &f.body, loop_env_idx), label) {
             break flow;
         }
+        env::copy_scope(loop_env_idx, &copied);
         if let Some(update) = &f.update {
             let _ = eval_expr(ctx, update, loop_env_idx);
         }
@@ -1098,7 +1033,22 @@ fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) ->
     flow
 }
 
-fn bind_for_head(ctx: &Ctx, head: &ast::ForHead, value: f64, env_idx: usize) {
+/// The bindings of a `for (let …)` head that each iteration has a copy of:
+/// none when nothing in the loop can keep one.
+pub(super) fn copied_loop_names(f: &ast::ForStmt) -> Vec<String> {
+    let mut names = Vec::new();
+    if let Some(ast::VarDeclOrExpr::VarDecl(v)) = &f.init
+        && v.kind != ast::VarDeclKind::Var
+        && super::scan::creates_functions(f)
+    {
+        for d in &v.decls {
+            collect_pat_names(&d.name, &mut names);
+        }
+    }
+    names
+}
+
+pub(super) fn bind_for_head(ctx: &Ctx, head: &ast::ForHead, value: f64, env_idx: usize) {
     match head {
         ast::ForHead::VarDecl(v) => {
             let Some(d) = v.decls.first() else {
@@ -1141,47 +1091,15 @@ fn exec_for_of(ctx: &Ctx, f: &ast::ForOfStmt, env_idx: usize, label: Option<&str
         throw_unsupported("for await");
     }
     let iterable = eval_expr(ctx, &f.right, env_idx);
-    let iter_idx = root_push(iterable);
-    // Arrays and strings cover the generated-code corpus; other iterables
-    // (Map/Set/generators) throw the diagnostic below so gaps surface.
-    let value = root_get(iter_idx);
-    if bridge::is_array_value(value) {
-        let mut flow = Flow::Normal;
-        let len = bridge::array_length(root_get(iter_idx));
-        for i in 0..len {
-            let elem = bridge::array_get(root_get(iter_idx), i);
-            let iter_env = env::env_new(root_get(env_idx));
-            let iter_env_idx = root_push(iter_env);
-            bind_for_head(ctx, &f.left, elem, iter_env_idx);
-            let body_flow = exec_stmt(ctx, &f.body, iter_env_idx);
-            roots_truncate(iter_env_idx);
-            if let Some(fl) = loop_flow(body_flow, label) {
-                flow = fl;
-                break;
-            }
-        }
-        roots_truncate(iter_idx);
-        return flow;
-    }
-    if let Some(s) = bridge::read_string(value) {
-        let mut flow = Flow::Normal;
-        for ch in s.chars() {
-            let elem = bridge::make_string(&ch.to_string());
-            let iter_env = env::env_new(root_get(env_idx));
-            let iter_env_idx = root_push(iter_env);
-            bind_for_head(ctx, &f.left, elem, iter_env_idx);
-            let body_flow = exec_stmt(ctx, &f.body, iter_env_idx);
-            roots_truncate(iter_env_idx);
-            if let Some(fl) = loop_flow(body_flow, label) {
-                flow = fl;
-                break;
-            }
-        }
-        roots_truncate(iter_idx);
-        return flow;
-    }
-    roots_truncate(iter_idx);
-    throw_unsupported("for-of over a non-array, non-string iterable")
+    super::iterate::for_each(iterable, |value| {
+        let value_idx = root_push(value);
+        let iter_env_idx = root_push(env::env_new(root_get(env_idx)));
+        bind_for_head(ctx, &f.left, root_get(value_idx), iter_env_idx);
+        let flow = exec_stmt(ctx, &f.body, iter_env_idx);
+        roots_truncate(value_idx);
+        loop_flow(flow, label)
+    })
+    .unwrap_or(Flow::Normal)
 }
 
 fn exec_labeled(ctx: &Ctx, l: &ast::LabeledStmt, env_idx: usize) -> Flow {

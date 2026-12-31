@@ -484,7 +484,8 @@ pub use iterator_step::{
 };
 
 pub(crate) use iterator_method::{
-    array_iteration_unwritten, array_shape_iterator, note_array_iteration_write,
+    array_iterates_by_index, array_iteration_unwritten, array_shape_iterator,
+    note_array_iteration_write,
 };
 pub(crate) use iterator_step::array_record_needs_iterator;
 #[cfg(test)]

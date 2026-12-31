@@ -69,3 +69,55 @@ impl Visit for MentionsSuper {
         call.visit_children_with(self);
     }
 }
+
+/// Whether `node` contains a function or class, or a direct eval that may:
+/// something that can keep a scope alive.
+pub(super) fn creates_functions(node: &impl VisitWith<CreatesFunctions>) -> bool {
+    let mut scan = CreatesFunctions(false);
+    node.visit_with(&mut scan);
+    scan.0
+}
+
+pub(super) struct CreatesFunctions(bool);
+
+impl Visit for CreatesFunctions {
+    fn visit_expr(&mut self, expr: &ast::Expr) {
+        if !self.0 {
+            expr.visit_children_with(self);
+        }
+    }
+
+    fn visit_function(&mut self, _: &ast::Function) {
+        self.0 = true;
+    }
+
+    fn visit_arrow_expr(&mut self, _: &ast::ArrowExpr) {
+        self.0 = true;
+    }
+
+    fn visit_class(&mut self, _: &ast::Class) {
+        self.0 = true;
+    }
+
+    fn visit_call_expr(&mut self, call: &ast::CallExpr) {
+        self.0 |= matches!(&call.callee, ast::Callee::Expr(expr) if is_eval(expr));
+        call.visit_children_with(self);
+    }
+}
+
+/// Whether the function contains a tagged template, at any depth.
+pub(super) fn has_tagged_template(function: &super::InterpFn) -> bool {
+    struct Scan(bool);
+    impl Visit for Scan {
+        fn visit_tagged_tpl(&mut self, _: &ast::TaggedTpl) {
+            self.0 = true;
+        }
+    }
+    let mut scan = Scan(false);
+    function.params.visit_with(&mut scan);
+    match &function.body {
+        super::InterpBody::Block(stmts) => stmts.visit_with(&mut scan),
+        super::InterpBody::Expr(expr) => expr.visit_with(&mut scan),
+    }
+    scan.0
+}
