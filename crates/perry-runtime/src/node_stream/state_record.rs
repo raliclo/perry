@@ -39,8 +39,7 @@ macro_rules! stream_slots {
         const SLOT_COUNT: usize = [$(Slot::$name),*].len();
 
         /// Slot names, for the `enumerable_state` sabotage only.
-        #[cfg(test)]
-        const SLOT_NAMES: &[&str] = &[$(stringify!($name)),*];
+                const SLOT_NAMES: &[&str] = &[$(stringify!($name)),*];
     };
 }
 
@@ -372,15 +371,19 @@ fn state_data_object(stream: f64, readable: bool) -> Option<*mut ObjectHeader> {
 /// The value in `slot`, `None` when absent (`undefined`) or when `stream`
 /// has no record. A direct load behind the record check: no property read,
 /// no call that can collect or reenter.
+#[track_caller]
 #[inline(never)]
 pub(crate) fn read_slot(stream: f64, slot: Slot) -> Option<f64> {
+    note(stream, slot as usize, "r");
     record_word(stream, slot as usize)
 }
 
 /// Snapshot private words under one record check. An ordinary state Get
 /// can reenter JS, so callers take a new snapshot after any such access.
+#[track_caller]
 #[inline]
 pub(super) fn read_slots<const N: usize>(stream: f64, slots: [Slot; N]) -> [f64; N] {
+    note(stream, 1000 + N, "s");
     let Some(record) = record_of(stream) else {
         return [f64::from_bits(TAG_UNDEFINED); N];
     };
@@ -392,6 +395,7 @@ pub(super) fn read_slots<const N: usize>(stream: f64, slots: [Slot; N]) -> [f64;
 }
 
 /// Whether the slots of `stream` keep what is written to them.
+#[track_caller]
 #[inline]
 pub(super) fn has_record(stream: f64) -> bool {
     record_of(stream).is_some()
@@ -408,8 +412,10 @@ fn record_word(stream: f64, index: usize) -> Option<f64> {
 /// The public datum `data`, `None` when it is `undefined`. On the state's
 /// birth shape it is one slot load; any other layout (a key added, deleted
 /// or redefined) takes the ordinary Get node performs.
+#[track_caller]
 #[inline(never)]
 pub(crate) fn read_state_data(stream: f64, data: StateData) -> Option<f64> {
+    note(stream, data.record_index(), "R");
     let Some(state) = state_data_object(stream, data.readable()) else {
         return record_word(stream, data.record_index());
     };
@@ -430,13 +436,17 @@ fn state_data_get(state: *mut ObjectHeader, data: StateData) -> f64 {
 
 /// `_readableState.sync` is what node's prototype has, not what a program set:
 /// nobody added a key to the state object or wrote to its prototype.
+#[track_caller]
 pub(super) fn state_has_no_sync(stream: f64) -> bool {
+    note(stream, 2001, "r");
     state_data_object(stream, true).is_some_and(super::state_view::is_sealed_readable_state)
 }
 
 /// Store the public datum `data`: an ordinary Set on the published state
 /// object, else its record word.
+#[track_caller]
 pub(crate) fn write_state_data(stream: f64, data: StateData, value: f64) {
+    note(stream, data.record_index(), "W");
     if let Some(state) = state_data_object(stream, data.readable()) {
         if super::state_view::write_birth_data(state, data, value) {
             return;
@@ -495,7 +505,9 @@ fn store(record: *mut ArrayHeader, slot: usize, value: f64) {
 /// An object whose `native_state` already belongs to another family (a
 /// non-stream payload, a timer id, …) cannot carry stream state; the store
 /// is dropped there, as a store to a non-object always was.
+#[track_caller]
 pub(crate) fn write_slot(stream: f64, slot: Slot, value: f64) {
+    note(stream, slot as usize, "w");
     write_record(stream, slot as usize, value);
 }
 
@@ -618,6 +630,7 @@ pub(super) fn side_has(flag: Slot, shared: f64, side: f64) -> bool {
 }
 
 /// [`side_has`] for a stream whose record was not read yet.
+#[track_caller]
 #[inline]
 pub(super) fn readable_side_flag(stream: f64, flag: Slot) -> bool {
     let [shared, side] = read_slots(stream, [flag, Slot::ReadableSideFlags]);
@@ -625,6 +638,7 @@ pub(super) fn readable_side_flag(stream: f64, flag: Slot) -> bool {
 }
 
 /// The error the readable side emitted, and the one given to `destroy()`.
+#[track_caller]
 #[inline]
 pub(super) fn readable_side_errors(stream: f64) -> [Option<f64>; 2] {
     let [side, emitted, given] = read_slots(
@@ -708,6 +722,7 @@ pub(super) fn note_destroy_done(stream: f64, err: f64) {
 /// 'close' was emitted, but the readable side has a state that is not
 /// destroyed. node's `read()` hands its chunks out, without 'data' and 'end'.
 /// The 'close' of a request can come before the new data is read.
+#[track_caller]
 #[inline]
 pub(super) fn reads_after_close(stream: f64) -> bool {
     let [emitted, destroyed, side] = read_slots(
@@ -853,8 +868,10 @@ pub(super) fn hold_readable_state(stream: f64, state: f64) {
 /// are in the record of one stream, its owner, so the first use of a stream
 /// that has another state now exchanges the flags with that state's owner.
 /// Allocates nothing. Answers whether an exchange took place.
+#[track_caller]
 #[inline]
 pub(crate) fn follow_replaced_state(stream: f64) -> bool {
+    note(stream, 2002, "r");
     let Some(object) = crate::object::field_get_set::runtime_read_site::object_receiver(stream)
     else {
         return false;
@@ -1236,4 +1253,41 @@ fn http_receivers_without_payloads_keep_distinct_lean_state() {
         js_node_http_request_lean_flags(response).to_bits(),
         TAG_UNDEFINED
     );
+}
+
+/// (file, line, slot, read or write, kind of stream) -> count, printed at exit.
+type Site = (&'static str, u32, usize, &'static str, &'static str);
+static SITES: std::sync::Mutex<Option<std::collections::HashMap<Site, u64>>> = std::sync::Mutex::new(None);
+
+extern "C" fn print_sites() {
+    let Ok(sites) = SITES.lock() else { return };
+    for ((file, line, slot, op, kind), n) in sites.iter().flatten() {
+        let name = match *slot {
+            2001 => "state_has_no_sync".to_string(),
+            2002 => "follow_replaced_state".to_string(),
+            slot if slot > 1000 => format!("snapshot{}", slot - 1000),
+            slot if slot >= SLOT_COUNT => format!("{:?}", STATE_DATA[slot - SLOT_COUNT]),
+            slot => SLOT_NAMES[slot].to_string(),
+        };
+        eprintln!("SITE {n} {kind} {op} {name} {file}:{line}");
+    }
+}
+
+#[track_caller]
+#[inline(never)]
+fn note(stream: f64, slot: usize, op: &'static str) {
+    let at = std::panic::Location::caller();
+    let on = |slot: Slot| record_word(stream, slot as usize).is_some();
+    let kind = match (on(Slot::ReadableFlag), on(Slot::WritableFlag)) {
+        (true, false) => "Readable",
+        (true, true) => "Transform",
+        (false, true) => "Writable",
+        _ => "other",
+    };
+    let mut sites = SITES.lock().unwrap();
+    let sites = sites.get_or_insert_with(|| {
+        unsafe { libc::atexit(print_sites) };
+        Default::default()
+    });
+    *sites.entry((at.file(), at.line(), slot, op, kind)).or_default() += 1;
 }

@@ -1,0 +1,86 @@
+name: reads and writes of stream state per object, counted (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/stream-pipeline-count-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_RELEASE_STRIP: 'none'
+  CARGO_PROFILE_RELEASE_DEBUG: 'line-tables-only'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+  PERRY_KEEP_SYMBOLS: '1'
+jobs:
+  count:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        arm: [base, count]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          BASE: HEAD~1
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 3 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"
+          if [ ${{ matrix.arm }} = base ]; then git checkout -q "$BASE" -- crates; git diff --cached --stat | tail -1; fi
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release, with symbols) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir bin; export PERRY_RUNTIME_DIR=$PWD/target/release
+          for p in doe/*.ts; do n=$(basename $p .ts)
+            target/release/perry compile $p -o bin/$n > c.log 2>&1 || { tail -30 c.log; exit 1; }
+            bin/$n 2 2>/dev/null | diff - <(node $p 2)
+          done; ls -la bin
+      - name: Counts by site
+        if: matrix.arm == 'count'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for p in bin/*; do n=$(basename $p); for u in 2 12; do $p $u 2> results/$n.$u.sites; grep -c SITE results/$n.$u.sites; done; done
+      - name: Instructions by function
+        if: matrix.arm == 'base'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          for p in bin/*; do n=$(basename $p); for u in 2 12; do
+            valgrind --tool=callgrind --dump-line=yes --callgrind-out-file=results/$n.$u.cg $p $u 2>&1 | grep Collected
+          done; done
+          gzip results/*.cg
+          for n in object-pipeline byte-pipeline; do for u in 20 120; do timeout 900 valgrind --tool=callgrind --smc-check=all-non-file --callgrind-out-file=/dev/null node doe/$n.ts $u 2>&1 | grep Collected | sed "s/^/node $n $u /" || true; done; done | tee results/node.txt
+          tar -czf results/bin.tgz bin/object-pipeline
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: count-${{ matrix.on.arch }}-${{ matrix.arm }}
+          path: results/
+          retention-days: '30'

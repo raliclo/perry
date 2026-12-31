@@ -8,11 +8,13 @@
 use super::*;
 
 /// node's `kSync`: the stream's `_read` is running.
+#[track_caller]
 pub(super) fn read_is_sync(stream: f64) -> bool {
     has_truthy_hidden(stream, Slot::ReadableSync)
 }
 
 /// node's `kReading`: a `_read` call has not pushed yet.
+#[track_caller]
 pub(super) fn read_in_flight(stream: f64) -> bool {
     get_hidden_value(stream, hidden_read_invoked_key()).is_some_and(|v| v.to_bits() == TAG_TRUE)
 }
@@ -20,6 +22,7 @@ pub(super) fn read_in_flight(stream: f64) -> bool {
 /// Every `push()` (a chunk, an empty chunk, EOF) ends the `_read` call it
 /// answers: node's `state.reading = false`. True when one was in flight,
 /// which proves the stream has a `_read` hook.
+#[track_caller]
 pub(super) fn note_push(stream: f64) -> bool {
     if read_in_flight(stream) {
         set_hidden_value(
@@ -51,6 +54,7 @@ pub(super) fn mark_read_gave_up(stream: f64) {
     }
 }
 
+#[track_caller]
 pub(super) fn read_failed(stream: f64) -> bool {
     get_hidden_value(stream, hidden_read_invoked_key())
         .is_some_and(|v| v == READ_FAILED || v == READ_GAVE_UP)
@@ -62,6 +66,7 @@ pub(super) fn read_threw(stream: f64) -> bool {
 
 /// A failed `_read` destroys the stream, but node's `flow()` still hands out
 /// what is buffered until 'error' or 'close' is emitted.
+#[track_caller]
 pub(super) fn has_rest(stream: f64) -> bool {
     read_failed(stream)
         && stream_destroyed(stream)
@@ -101,6 +106,7 @@ pub(super) fn hand_out_destroyed(stream: f64) {
     }
 }
 
+#[track_caller]
 pub(super) fn high_water_mark(stream: f64) -> f64 {
     get_hidden_value(stream, hidden_hwm_key()).unwrap_or_else(|| default_hwm(false))
 }
@@ -114,6 +120,7 @@ pub(super) fn raise_high_water_mark(stream: f64, size: f64) {
     }
 }
 
+#[track_caller]
 pub(super) fn buffered(stream: f64) -> f64 {
     get_hidden_value(stream, hidden_buffered_key()).unwrap_or(0.0)
 }
@@ -137,6 +144,7 @@ pub(super) fn read_ahead(stream: f64, taking: f64) -> bool {
 
 /// The units `read()` with no size takes: the head chunk (one in object
 /// mode), or nothing when the buffer is empty.
+#[track_caller]
 pub(super) fn head_units(stream: f64) -> f64 {
     let Some(chunks) = readable_hidden_chunks(stream).filter(|v| is_array_like_value(*v)) else {
         return 0.0;
@@ -149,6 +157,7 @@ pub(super) fn head_units(stream: f64) -> f64 {
 }
 
 /// One chunk's share of the buffered length.
+#[track_caller]
 pub(super) fn chunk_units(stream: f64, chunk: f64) -> f64 {
     if readable_object_mode(stream) {
         1.0
@@ -268,6 +277,7 @@ extern "C" fn flow_tick(c: *const ClosureHeader, _: crate::closure::JsThis) -> f
     f64::from_bits(TAG_UNDEFINED)
 }
 
+#[track_caller]
 pub(super) fn schedule_readable_event(stream: f64) {
     if get_hidden_value(stream, hidden_buffered_key()).unwrap_or(0.0) <= 0.0
         || !readable_chunks_nonempty(stream)
@@ -277,6 +287,7 @@ pub(super) fn schedule_readable_event(stream: f64) {
     queue_readable_event(stream);
 }
 
+#[track_caller]
 pub(super) fn queue_readable_event(stream: f64) {
     if has_truthy_hidden(stream, hidden_readable_scheduled_key()) {
         return;

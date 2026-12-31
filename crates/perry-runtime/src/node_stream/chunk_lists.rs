@@ -3,6 +3,7 @@
 use super::*;
 
 /// Does a pushed chunk go out as 'data' at once?
+#[track_caller]
 fn flows_now(stream: f64) -> bool {
     readable_is_flowing(stream)
         && !read_is_sync(stream)
@@ -47,6 +48,7 @@ pub(super) fn append_readable_output_chunk(stream: f64, chunk: f64) -> f64 {
     total
 }
 
+#[track_caller]
 pub(super) fn push_readable_buffered_chunk(stream: f64, chunk: f64) {
     let existing = readable_hidden_chunks(stream).unwrap_or_else(|| {
         let arr = crate::array::js_array_alloc(0);

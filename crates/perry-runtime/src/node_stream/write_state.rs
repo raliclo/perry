@@ -63,11 +63,13 @@ pub(super) fn take_transform_callback(stream: f64) {
 }
 
 #[inline]
+#[track_caller]
 fn flag(stream: f64, key: Slot) -> bool {
     has_truthy_hidden(stream, key)
 }
 
 #[inline]
+#[track_caller]
 fn set_flag(stream: f64, key: Slot, on: bool) {
     set_internal_value(
         stream,
@@ -77,15 +79,18 @@ fn set_flag(stream: f64, key: Slot, on: bool) {
 }
 
 /// node's `state.writing`: a write is in flight.
+#[track_caller]
 pub(super) fn writable_writing(stream: f64) -> bool {
     flag(stream, WRITABLE_WRITING_KEY)
 }
 
 /// node's `state.sync`: the current `_write` or `_final` has not returned yet.
+#[track_caller]
 pub(super) fn writable_sync(stream: f64) -> bool {
     flag(stream, WRITABLE_SYNC_KEY)
 }
 
+#[track_caller]
 pub(super) fn set_writable_sync(stream: f64, on: bool) {
     set_flag(stream, WRITABLE_SYNC_KEY, on);
 }
@@ -260,6 +265,7 @@ fn write_checked_chunk(stream: f64, chunk: f64, enc: f64, cb: f64) -> f64 {
 }
 
 /// Whether one of the flags is set, for one look at the stream's record.
+#[track_caller]
 fn any_truthy<const N: usize>(stream: f64, flags: [Slot; N]) -> bool {
     read_slots(stream, flags)
         .iter()
@@ -751,6 +757,7 @@ fn finish_if_drained(stream: f64) {
 }
 
 /// The number of buffered write records (4 slots each).
+#[track_caller]
 fn buffered_record_count(stream: f64) -> u32 {
     let Some(buffered) = buffered_writable_writes(stream) else {
         return 0;
@@ -884,6 +891,7 @@ pub(super) fn invoke_transform_write(stream: f64, chunk: f64, enc: f64, len: f64
     throw_missing_stream_method("The _transform() method is not implemented");
 }
 
+#[track_caller]
 fn readable_buffered_length(stream: f64) -> f64 {
     get_hidden_value(stream, hidden_buffered_key()).unwrap_or(0.0)
 }

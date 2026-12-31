@@ -43,21 +43,26 @@ fn is_private_key(key: *const crate::string::StringHeader) -> bool {
 /// shows on the stream, and the private keys of non-stream helper objects
 /// such as async iterators).
 pub(super) trait StateKey: Copy {
+    #[track_caller]
     fn read(self, value: f64) -> Option<f64>;
+    #[track_caller]
     fn write(self, value: f64, field_value: f64);
 }
 
 /// Named writes may still define a key; only named reads require a site.
 pub(super) trait StateKeyWrite: Copy {
+    #[track_caller]
     fn write(self, value: f64, field_value: f64);
 }
 impl<K: StateKey> StateKeyWrite for K {
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         StateKey::write(self, value, field_value);
     }
 }
 #[cfg(not(test))]
 impl StateKeyWrite for *mut crate::string::StringHeader {
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         set_named_hidden_value(value, self, field_value);
     }
@@ -66,10 +71,12 @@ impl StateKeyWrite for *mut crate::string::StringHeader {
 /// A public datum lives on its side's state object (`state_record.rs`).
 impl StateKey for StateData {
     #[inline]
+    #[track_caller]
     fn read(self, value: f64) -> Option<f64> {
         read_state_data(value, self)
     }
     #[inline]
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         write_state_data(value, self, field_value)
     }
@@ -77,6 +84,7 @@ impl StateKey for StateData {
 
 impl StateKey for Slot {
     #[inline]
+    #[track_caller]
     fn read(self, value: f64) -> Option<f64> {
         #[cfg(test)]
         if std::env::var_os("PERRY_TEST_STREAM_MODE_BY_NAME").is_some() {
@@ -93,6 +101,7 @@ impl StateKey for Slot {
         read_slot(value, self)
     }
     #[inline]
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         write_slot(value, self, field_value)
     }
@@ -100,6 +109,7 @@ impl StateKey for Slot {
 
 #[cfg(test)]
 impl StateKey for *mut crate::string::StringHeader {
+    #[track_caller]
     fn read(self, value: f64) -> Option<f64> {
         let obj = object_ptr_from_value(value)?;
         let value = if is_private_key(self) {
@@ -114,12 +124,14 @@ impl StateKey for *mut crate::string::StringHeader {
             Some(value)
         }
     }
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         set_named_hidden_value(value, self, field_value)
     }
 }
 
 impl StateKey for crate::runtime_state_key::NamedStateKey {
+    #[track_caller]
     fn read(self, value: f64) -> Option<f64> {
         // Use the site's existing checked receiver entry, rather than a
         // buffer-registry lookup followed by the general GC type classifier.
@@ -133,6 +145,7 @@ impl StateKey for crate::runtime_state_key::NamedStateKey {
         };
         (result.to_bits() != TAG_UNDEFINED).then_some(result)
     }
+    #[track_caller]
     fn write(self, value: f64, field_value: f64) {
         if let Some(obj) = crate::object::field_get_set::runtime_read_site::object_receiver(value)
             && unsafe { self.write_existing(obj, field_value) }
@@ -144,10 +157,12 @@ impl StateKey for crate::runtime_state_key::NamedStateKey {
 }
 
 #[inline]
+#[track_caller]
 pub(super) fn get_hidden_value(value: f64, key: impl StateKey) -> Option<f64> {
     key.read(value)
 }
 
+#[track_caller]
 pub(crate) fn is_classic_stream_instance_value(value: f64) -> bool {
     read_slot(value, READABLE_FLAG_KEY).is_some() || read_slot(value, WRITABLE_FLAG_KEY).is_some()
 }
@@ -182,6 +197,7 @@ pub(crate) fn is_classic_stream_instance_of(value: f64, constructor_name: &str) 
 
 /// Write a stream's runtime state: a record slot, or a named property.
 #[inline]
+#[track_caller]
 pub(super) fn set_hidden_value(value: f64, key: impl StateKeyWrite, field_value: f64) {
     StateKeyWrite::write(key, value, field_value)
 }
@@ -211,6 +227,7 @@ pub(super) fn install_stream_state_layout(stream: f64) {
 }
 
 /// [`set_hidden_value`] for a record slot.
+#[track_caller]
 pub(super) fn set_internal_value(value: f64, key: Slot, field_value: f64) {
     write_slot(value, key, field_value);
 }
@@ -265,6 +282,7 @@ fn define_internal_field(
     }
 }
 
+#[track_caller]
 pub(super) fn has_truthy_hidden(stream: f64, key: impl StateKey) -> bool {
     get_hidden_value(stream, key)
         .is_some_and(|v| v.to_bits() != TAG_FALSE && crate::value::js_is_truthy(v) != 0)
@@ -272,16 +290,19 @@ pub(super) fn has_truthy_hidden(stream: f64, key: impl StateKey) -> bool {
 
 /// The readable side of `stream` was destroyed, and with it the writable one
 /// unless a program gave `stream` the state of another stream.
+#[track_caller]
 pub(super) fn stream_destroyed(stream: f64) -> bool {
     readable_side_flag(stream, Slot::Destroyed)
 }
 
 /// `destroy()` ran: the writable side takes nothing more, also when the
 /// readable side was given the state of another stream since.
+#[track_caller]
 pub(super) fn writable_destroyed(stream: f64) -> bool {
     has_truthy_hidden(stream, Slot::Destroyed)
 }
 
+#[track_caller]
 pub(super) fn stream_auto_destroy_enabled(stream: f64) -> bool {
     get_hidden_value(stream, hidden_stream_auto_destroy_key())
         .map(|v| v.to_bits() != TAG_FALSE)
@@ -314,18 +335,22 @@ pub(super) fn mark_stream_destroyed(stream: f64) {
     super::native_hooks::release_on_destroy(stream);
 }
 
+#[track_caller]
 pub(super) fn readable_flowing_value(stream: f64) -> f64 {
     get_hidden_value(stream, Slot::ReadableFlowing).unwrap_or(f64::from_bits(TAG_NULL))
 }
 
+#[track_caller]
 pub(super) fn readable_is_flowing(stream: f64) -> bool {
     readable_flowing_value(stream).to_bits() == TAG_TRUE
 }
 
+#[track_caller]
 pub(super) fn readable_is_paused(stream: f64) -> bool {
     readable_flowing_value(stream).to_bits() == TAG_FALSE
 }
 
+#[track_caller]
 pub(super) fn has_writable_side(stream: f64) -> bool {
     get_hidden_value(stream, hidden_writable_flag_key()).is_some()
 }
@@ -336,12 +361,14 @@ pub(super) fn has_writable_side(stream: f64) -> bool {
 /// does on every part so a part's `'data'` lands before the next part
 /// starts) gets its chunks emitted at once. The write lands as an own
 /// property on the state view, which this reads.
+#[track_caller]
 pub(super) fn should_defer_initial_data_emit(stream: f64) -> bool {
     has_truthy_hidden(stream, hidden_readable_resume_scheduled_key())
         && !has_writable_side(stream)
         && !readable_state_sync_cleared(stream)
 }
 
+#[track_caller]
 fn readable_state_sync_cleared(stream: f64) -> bool {
     if super::state_record::state_has_no_sync(stream) {
         return false;
@@ -368,6 +395,7 @@ pub(super) fn set_readable_flowing(stream: f64, value: f64) {
     }
 }
 
+#[track_caller]
 pub(super) fn ensure_hidden_array(stream: f64, key: impl StateKey) -> f64 {
     if let Some(value) = get_hidden_value(stream, key) {
         return value;
@@ -379,6 +407,7 @@ pub(super) fn ensure_hidden_array(stream: f64, key: impl StateKey) -> f64 {
     arr
 }
 
+#[track_caller]
 pub(super) fn buffer_pending_readable_chunk(stream: f64, chunk: f64) {
     let scope = crate::gc::RuntimeHandleScope::new();
     let stream = scope.root_nanbox_f64(stream);
@@ -393,6 +422,7 @@ pub(super) fn buffer_pending_readable_chunk(stream: f64, chunk: f64) {
     );
 }
 
+#[track_caller]
 pub(super) fn pending_readable_chunk_count(stream: f64) -> u32 {
     let pending = get_hidden_value(stream, hidden_readable_pending_key());
     pending_length(pending.unwrap_or(f64::from_bits(TAG_UNDEFINED)))
@@ -780,6 +810,7 @@ pub(super) fn flow_readable_stream(stream: f64) -> f64 {
     s()
 }
 
+#[track_caller]
 pub(super) fn pipe_destinations(stream: f64) -> f64 {
     ensure_hidden_array(stream, hidden_stream_pipes_key())
 }
@@ -1240,14 +1271,17 @@ pub(super) fn is_array_like_value(value: f64) -> bool {
     }
 }
 
+#[track_caller]
 pub(super) fn readable_hidden_chunks(value: f64) -> Option<f64> {
     get_hidden_value(value, hidden_chunks_key())
 }
 
+#[track_caller]
 pub(super) fn readable_object_mode(value: f64) -> bool {
     has_truthy_hidden(value, Slot::ReadableObjectMode)
 }
 
+#[track_caller]
 pub(super) fn readable_chunks_nonempty(stream: f64) -> bool {
     let Some(chunks) = readable_hidden_chunks(stream) else {
         return false;
@@ -1261,6 +1295,7 @@ pub(super) fn readable_chunks_nonempty(stream: f64) -> bool {
 }
 
 /// The error of a stream that has emitted 'error'.
+#[track_caller]
 pub(super) fn readable_hidden_error(value: f64) -> Option<f64> {
     readable_side_errors(value)[0]
 }
@@ -1268,12 +1303,14 @@ pub(super) fn readable_hidden_error(value: f64) -> Option<f64> {
 /// node's `errored`: set by `destroy(err)` itself, before 'error' is emitted.
 /// Code that would stop listening for the event asks
 /// [`readable_hidden_error`] instead, or nobody would hear it.
+#[track_caller]
 pub(super) fn errored_value(stream: f64) -> Option<f64> {
     let [emitted, given] = readable_side_errors(stream);
     given.or(emitted)
 }
 
 /// [`errored_value`] of the writable side.
+#[track_caller]
 pub(super) fn writable_errored_value(stream: f64) -> Option<f64> {
     get_hidden_value(stream, Slot::DestroyError)
         .or_else(|| get_hidden_value(stream, hidden_error_key()))
@@ -1281,12 +1318,14 @@ pub(super) fn writable_errored_value(stream: f64) -> Option<f64> {
 
 /// The stream itself failed: node's `state.errored`, which no `emit('error')`
 /// of the program sets.
+#[track_caller]
 pub(super) fn stream_errored(stream: f64) -> bool {
     get_hidden_value(stream, Slot::DestroyError).is_some_and(|err| err.to_bits() != TAG_UNDEFINED)
 }
 
 /// [`stream_errored`] of the readable side, which can have the state of another
 /// stream.
+#[track_caller]
 pub(super) fn readable_errored(stream: f64) -> bool {
     readable_side_errors(stream)[1].is_some()
 }
@@ -1303,10 +1342,12 @@ fn hands_out_before_error(stream: f64) -> bool {
         && !super::read_more::read_failed(stream)
 }
 
+#[track_caller]
 pub(super) fn hands_out_nothing(stream: f64) -> bool {
     stream_destroyed(stream) && !hands_out_before_error(stream)
 }
 
+#[track_caller]
 pub(super) fn stream_hidden_ended(value: f64) -> bool {
     get_hidden_value(value, hidden_ended_key()).is_some_and(|v| crate::value::js_is_truthy(v) != 0)
 }
@@ -1314,6 +1355,7 @@ pub(super) fn stream_hidden_ended(value: f64) -> bool {
 /// node's `_writableState.ending`: `end()` was called on the writable side.
 /// A Duplex keeps it apart from the readable side's `ended`
 /// ([`stream_hidden_ended`]); the two sides end independently.
+#[track_caller]
 pub(super) fn writable_side_ended(stream: f64) -> bool {
     has_truthy_hidden(stream, Slot::WritableEnded)
 }
@@ -1342,18 +1384,22 @@ pub(super) fn refresh_readable_aborted_flag(stream: f64) {
     }
 }
 
+#[track_caller]
 pub(super) fn writable_hidden_write(value: f64) -> Option<f64> {
     get_hidden_value(value, hidden_write_key())
 }
 
+#[track_caller]
 pub(super) fn writable_hidden_writev(value: f64) -> Option<f64> {
     get_hidden_value(value, hidden_writev_key())
 }
 
+#[track_caller]
 pub(super) fn transform_hidden_callback(value: f64) -> Option<f64> {
     get_hidden_value(value, hidden_transform_callback_key())
 }
 
+#[track_caller]
 pub(super) fn transform_hidden_flush(value: f64) -> Option<f64> {
     get_hidden_value(value, hidden_transform_flush_key())
 }
@@ -1370,6 +1416,7 @@ pub(super) fn writable_hidden_final(value: f64) -> Option<f64> {
     }
 }
 
+#[track_caller]
 pub(super) fn is_transform_stream(stream: f64) -> bool {
     has_truthy_hidden(stream, hidden_transform_flag_key())
         || transform_hidden_callback(stream).is_some()
@@ -1817,10 +1864,12 @@ pub(super) fn probe_read_once(stream: f64) {
 /// an own `_read` assigned after the constructor ran (`this._read = fn` in a
 /// `Readable.call(this)` subclass, as light-my-request's `Request` does),
 /// then `options.read`, then a `_read` on the prototype chain.
+#[track_caller]
 pub(super) fn has_read_hook(stream: f64) -> bool {
     resolve_read_callback(stream).is_some()
 }
 
+#[track_caller]
 fn resolve_read_callback(stream: f64) -> Option<f64> {
     let own = crate::object::js_object_get_own_field_or_undef(stream, b"_read".as_ptr(), 5);
     if is_callable_value(own) {
