@@ -390,6 +390,34 @@ fn find_cjs_factory_closure(init: &[perry_hir::Stmt]) -> Option<&perry_hir::Expr
     None
 }
 
+/// The functions of the module that run once, beside its top level: the chunks
+/// of split top-level code, a function literal that a top-level statement
+/// calls in place, and the factory of a CommonJS module. The factory runs
+/// again only when the program deletes the module from `require.cache`.
+pub(crate) fn run_once_functions(hir: &HirModule) -> HashSet<u32> {
+    let called_in_place = hir.init.iter().filter_map(|stmt| match stmt {
+        perry_hir::Stmt::Let {
+            init: Some(perry_hir::Expr::Call { callee, .. }),
+            ..
+        }
+        | perry_hir::Stmt::Expr(perry_hir::Expr::Call { callee, .. }) => Some(callee.as_ref()),
+        _ => None,
+    });
+    called_in_place
+        .chain(find_cjs_factory_closure(&hir.init))
+        .filter_map(|expr| match expr {
+            perry_hir::Expr::Closure {
+                func_id,
+                is_async: false,
+                is_generator: false,
+                ..
+            } => Some(*func_id),
+            _ => None,
+        })
+        .chain(chunk_map(hir).into_keys())
+        .collect()
+}
+
 /// Mutable twin of [`find_cjs_factory_closure`]. Takes `&mut hir.init`
 /// specifically (not `&mut HirModule`) so callers can hold this borrow while
 /// independently borrowing `hir.functions` to append new chunk functions —
