@@ -44,12 +44,11 @@ jobs:
           sed -i 's/if self.invariant(m) => Some(Node::Masked/if false \&\& self.invariant(m) => Some(Node::Masked/' $d/indexed_owner_window.rs; t an_index_masked_by_an_invariant_local_is_admitted_at_entry
 
   programs:
-    needs: check
     strategy:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: buf, sha: 7d2cf216ca69363bf251c7172720eda51247bb24 }, { arm: cap, sha: 5d6967e74aaa5a1fc20a9c51401bd705a7a35e19 }, { arm: put, sha: 1bef85b57181950bc28551aa65bce69796a4fa10 }, { arm: get, sha: ce0562734ed4c6dcb9995cf94f9c02118fb86536 }, { arm: all, sha: 4c07a8a1b223fadca14b2b9daddd48b230b3ba8c }]
+        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: buf, sha: 7d2cf216ca69363bf251c7172720eda51247bb24 }, { arm: cap, sha: 5d6967e74aaa5a1fc20a9c51401bd705a7a35e19 }, { arm: put, sha: 1bef85b57181950bc28551aa65bce69796a4fa10 }, { arm: get, sha: ce0562734ed4c6dcb9995cf94f9c02118fb86536 }, { arm: all, sha: d966d3fbdd9fe252d92d9e2ad78304a10bcf39fb }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     steps:
@@ -132,11 +131,10 @@ jobs:
           retention-days: '14'
 
   gc:
-    needs: check
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: 4c07a8a1b223fadca14b2b9daddd48b230b3ba8c }]
+        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: d966d3fbdd9fe252d92d9e2ad78304a10bcf39fb }]
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
@@ -188,11 +186,10 @@ jobs:
           retention-days: '14'
 
   unit:
-    needs: check
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: 4c07a8a1b223fadca14b2b9daddd48b230b3ba8c }]
+        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: d966d3fbdd9fe252d92d9e2ad78304a10bcf39fb }]
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -229,7 +226,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: 4c07a8a1b223fadca14b2b9daddd48b230b3ba8c }]
+        of: [{ arm: base, sha: 269d1077ead893a4d7ac45eb22b9119e39faeeac }, { arm: all, sha: d966d3fbdd9fe252d92d9e2ad78304a10bcf39fb }]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
