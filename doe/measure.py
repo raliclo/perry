@@ -37,7 +37,7 @@ LOADS = {
     "wire-100-rows":  (1, P, "pgwire", "100", "", 5000, (50, 400), (1000, 300)),
     "wire-1000-rows": (2, P, "pgwire", "1000", "", 600, (10, 80), (150, 50)),
 }
-ARMS = ["node", "a", "b"]
+ARMS = os.environ.get("ARMS", "node a b").split()
 loads = [l for l in LOADS if (not a.only or l in a.only.split(",")) and (not a.shard or LOADS[l][0] == a.shard)]
 rng, began = random.Random(f"{a.seed} {a.phase}"), time.time()
 TICK = os.sysconf("SC_CLK_TCK")
@@ -184,7 +184,7 @@ def timing():
     for r in range(a.rounds):
         for l in rng.sample(loads, len(loads)):
             if late(f"round {r} of {l}"): continue
-            for arm in rng.sample(ARMS, 3):
+            for arm in rng.sample(ARMS, len(ARMS)):
                 def f():
                     s = steal(); p, row = one(arm, l, size(l)); stop(p); return {**row, "round": r, "steal_s": steal() - s}
                 record({"load": l, "arm": arm, "round": r}, f)
@@ -196,7 +196,7 @@ def memories():
         for l in rng.sample(loads, len(loads)):
             if late(f"round {r} of {l}"): continue
             held = []
-            for port, arm in enumerate(rng.sample(ARMS, 3), 4700):
+            for port, arm in enumerate(rng.sample(ARMS, len(ARMS)), 4700):
                 def f():
                     n = size(l)
                     if LOADS[l][1] == S: p = launch(arm, l, port=port); time.sleep(2); idle = memory(p)[0]; drive(l, n + n // 3, port)
