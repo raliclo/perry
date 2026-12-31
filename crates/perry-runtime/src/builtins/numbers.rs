@@ -20,6 +20,9 @@ pub extern "C" fn js_parse_int(str_ptr: *const StringHeader, radix: f64) -> f64 
         let len = (*str_ptr).byte_len as usize;
         let data = (str_ptr as *const u8).add(std::mem::size_of::<StringHeader>());
         let bytes = std::slice::from_raw_parts(data, len);
+        if let Some(number) = parse_int_decimal(bytes, radix) {
+            return number;
+        }
         parse_int_bytes(bytes, || js_number_coerce(radix))
     }
 }
@@ -35,9 +38,41 @@ pub extern "C" fn js_parse_int_value(value: f64, radix: f64) -> f64 {
     if jsval.is_short_string() {
         let mut buf = [0u8; crate::value::SHORT_STRING_MAX_LEN];
         let n = jsval.short_string_to_buf(&mut buf);
+        if let Some(number) = parse_int_decimal(&buf[..n], radix) {
+            return number;
+        }
         return parse_int_bytes(&buf[..n], || js_number_coerce(radix));
     }
     js_parse_int(js_string_coerce(value), radix)
+}
+
+/// `parseInt` of a text that begins with a decimal digit when the radix is the
+/// Number 10 or `undefined`: no blank or sign to skip, and at most 15 digits,
+/// so the integer is exact. `None` leaves the text to [`parse_int_bytes`]:
+/// another first character, more digits, or a `0x` prefix without a radix.
+#[inline(always)]
+fn parse_int_decimal(bytes: &[u8], radix: f64) -> Option<f64> {
+    let undefined = radix.to_bits() == crate::value::TAG_UNDEFINED;
+    if !undefined && radix != 10.0 {
+        return None;
+    }
+    let mut value = 0u64;
+    let mut digits = 0;
+    for &byte in bytes {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            break;
+        }
+        if digits == 15 {
+            return None;
+        }
+        value = value * 10 + u64::from(digit);
+        digits += 1;
+    }
+    if digits == 0 || (undefined && digits == 1 && matches!(bytes.get(1), Some(b'x' | b'X'))) {
+        return None;
+    }
+    Some(value as f64)
 }
 
 /// The parse of `parseInt` over a string's WTF-8 bytes (ECMA-262 19.2.5
@@ -1085,5 +1120,60 @@ mod parse_int_value_tests {
                 "number {value}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod parse_int_tests {
+    use super::*;
+
+    /// Whatever the short path answers is what the full parse answers.
+    #[test]
+    fn a_short_decimal_text_parses_as_the_full_parse_does() {
+        let undefined = f64::from_bits(crate::value::TAG_UNDEFINED);
+        let null = f64::from_bits(crate::value::TAG_NULL);
+        let texts = [
+            "0",
+            "00012",
+            "7",
+            "2026",
+            "08",
+            "12px",
+            "1.9",
+            "1e3",
+            "0x1f",
+            "0X1f",
+            "0b1",
+            "5x",
+            "123456789012345",
+            "1234567890123456",
+            "123456789012345.6",
+            "9007199254740993",
+            "",
+            " 1",
+            "-1",
+            "-0",
+            "+3",
+            "a",
+            "1_000",
+            "1\u{e9}",
+            "\u{661}",
+            "9 ",
+        ];
+        let mut answered = 0;
+        for text in texts {
+            for radix in [10.0, undefined, 0.0, 16.0, 8.0, null, f64::NAN, 1.0] {
+                if let Some(short) = parse_int_decimal(text.as_bytes(), radix) {
+                    let full = parse_int_bytes(text.as_bytes(), || js_number_coerce(radix));
+                    assert_eq!(short.to_bits(), full.to_bits(), "{text:?} {radix}");
+                    answered += 1;
+                }
+            }
+        }
+        assert_eq!(parse_int_decimal(b"2026", 10.0), Some(2026.0));
+        assert_eq!(parse_int_decimal(b"0x1f", 10.0), Some(0.0));
+        assert_eq!(parse_int_decimal(b"0x1f", undefined), None);
+        assert_eq!(parse_int_decimal(b"1234567890123456", 10.0), None);
+        assert!(answered > 20);
     }
 }
