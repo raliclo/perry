@@ -16,7 +16,7 @@ use crate::object::runtime_layouts::{
 
 /// Whether the layouts also answer what the general functions look up by name
 /// for each object (`write`, `_write`, `_read`, `onwrite`, the listeners).
-pub(super) const GLUE: bool = true;
+pub(super) const GLUE: bool = false;
 
 const UNDEFINED: f64 = f64::from_bits(TAG_UNDEFINED);
 static NO_DATA_LISTENER: Unheard = Unheard::new();
@@ -67,9 +67,12 @@ pub(super) fn write_object(dest: &RuntimeHandle<'_>, chunk: &RuntimeHandle<'_>) 
         return None;
     }
     let look = Look::at(dest.get_nanbox_f64())?;
+    // First, for the streams of bytes.
+    if !look.on(Slot::WritableObjectMode) {
+        return None;
+    }
     let state = look.data(false)?;
-    if !look.on(Slot::WritableObjectMode)
-        || !look.given(Slot::WritableFlag)
+    if !look.given(Slot::WritableFlag)
         || any(
             look,
             [
@@ -242,6 +245,9 @@ pub(super) fn onwrite(stream: f64, err: f64) -> bool {
     let Some(look) = Look::at(stream) else {
         return false;
     };
+    if !look.on(Slot::WritableObjectMode) {
+        return false;
+    }
     let one = look
         .data(false)
         .and_then(|state| state.number(StateData::WritableWriteLen))
@@ -340,7 +346,10 @@ pub(super) fn push_object(stream: f64, chunk: f64) -> Option<f64> {
     let limit = state.number(StateData::ReadableHwm)?;
     let waiting = count(look.bits(Slot::ReadablePending))?;
     let held = count(state.bits(StateData::ReadableChunks))?;
-    if look.on(Slot::ReadableResumeScheduled) {
+    // `should_defer_initial_data_emit` asks more only of a stream that has no
+    // writable side. A Transform behind a source that flows in one tick has its
+    // own resume waiting all that time.
+    if look.on(Slot::ReadableResumeScheduled) && !look.given(Slot::WritableFlag) {
         return None;
     }
     let flowing = look.bits(Slot::ReadableFlowing) == TAG_TRUE;
@@ -457,9 +466,11 @@ pub(super) fn flow_object(
     has_hook: impl FnOnce(f64) -> bool,
 ) -> Turn {
     let ready = |look: Look| {
+        if !delivers(look) {
+            return None;
+        }
         let state = look.data(true)?;
-        (delivers(look)
-            && look.bits(Slot::ReadableFlowing) == TAG_TRUE
+        (look.bits(Slot::ReadableFlowing) == TAG_TRUE
             && count(look.bits(Slot::ReadablePending))? > 0
             && count(state.bits(StateData::ReadableChunks))? > 0)
             .then_some(state)
