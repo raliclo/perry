@@ -1,0 +1,18 @@
+name: arguments by value and private members, a designed experiment (temporary)
+# Temporary, fork-only: every arm is a commit. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/argspriv-check-1230']
+permissions: { contents: read, actions: read }
+env: { CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: '0' }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: Every arm compiles
+        run: bad=0; for s in a885cc43c24cc25c8b5a8d14d7b6ca330b794087 ab8636567b8875281043b38589d59513d23fd11e; do git checkout -q --force --detach $s && RUSTFLAGS= cargo check --locked --tests -p perry-codegen -p perry-runtime -p perry-wpfacts || bad=1; done; exit $bad
