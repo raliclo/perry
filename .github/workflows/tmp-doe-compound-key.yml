@@ -11,8 +11,8 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
-  BASE: 77b2e80df3dc7a86150178246aa22d08d08e8367
-  NEW: d81b1476e054fbcb17ccf14f8fbd677d4c91820c
+  BASE: c2b572ba5c024ba7896c544b0c404de9fe33e1b2
+  NEW: 7826a150dce256625335a1bed13f665e905f7be6
 jobs:
   build:
     strategy:
@@ -21,8 +21,6 @@ jobs:
         include:
           - { on: { arch: x64, os: ubuntu-24.04 }, side: base }
           - { on: { arch: x64, os: ubuntu-24.04 }, side: new }
-          - { on: { arch: arm64, os: ubuntu-24.04-arm }, side: base }
-          - { on: { arch: arm64, os: ubuntu-24.04-arm }, side: new }
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 240
     steps:
@@ -63,7 +61,7 @@ jobs:
           grep -E '^test .*FAILED|^test result|^error' results/units-base.log | sort | uniq -c | tail -60
           git checkout -q "$NEW"
           python3 scripts/ci/runtime_test_batches.py > results/runtime.log 2>&1; echo "runtime exit $?" | tee results/runtime.exit
-          grep -E 'FAILED|^error|panicked' results/runtime.log | sort | uniq -c | tail -40
+          grep -E 'FAILED|^error|panicked' results/runtime.log | sort | uniq -c | tail -40 || true
       - name: Tests of the compiler
         shell: bash
         run: |
@@ -101,39 +99,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: lint, path: results/, retention-days: 14 }
-
-  measure:
-    needs: build
-    if: '!cancelled()'
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        block: [1, 2, 3]
-    runs-on: ${{ matrix.on.os }}
-    timeout-minutes: 300
-    env: { PERRY_NO_AUTO_OPTIMIZE: '1', PERRY_NO_CACHE: '1' }
-    steps:
-      - uses: actions/checkout@v4
-        with: { persist-credentials: false, fetch-depth: 1 }
-      - name: HW_INFO
-        run: mkdir -p results && bash doe/ck/hw-info.sh results/hw-info.json
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
-        with: { node-version-file: .node-version }
-      - uses: actions/download-artifact@v4
-        with: { pattern: 'kit-${{ matrix.on.arch }}-*', path: kits }
-      - name: Measure
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
-          for d in kits/*; do s=${d##*-}; mkdir p-$s; zstd -dc $d/perry.tar.zst | tar -C p-$s -xf -; done
-          gcc -O2 -o doe/ck/launch doe/ck/launch.c; python3 doe/ck/gen.py ck-src
-          python3 doe/ck/run.py ck-src results/result.json ${{ matrix.block }} 12 base=p-base base2=p-base new=p-new
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with: { name: 'block-${{ matrix.on.arch }}-${{ matrix.block }}', path: results/, retention-days: 14 }
 
   cases:
     needs: build
