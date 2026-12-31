@@ -60,7 +60,7 @@ const MAJOR_PACING_BACKOFF_SHIFT_MAX: u32 = 2;
 /// | `cycles` | 0 |
 /// | `shapes` | 713 – 920 |
 /// | `retain`, `retain_wide`, `deeplist` | 999 – 1000 |
-pub(super) const MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE: u64 = 900;
+pub(in crate::gc) const MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE: u64 = 900;
 
 /// Extra growth allowed before escalating while the heap is RETAINING, on top
 /// of `PERRY_GC_MAJOR_PACING_GROWTH` (so 8× with the default 2).

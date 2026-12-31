@@ -71,6 +71,7 @@ mod hook_window;
 mod host_safepoints;
 mod idle_compact;
 mod idle_full;
+mod idle_minor_pacing;
 mod idle_reclaim;
 mod image_cells;
 pub(in crate::gc) mod image_seeds;

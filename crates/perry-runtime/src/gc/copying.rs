@@ -2391,6 +2391,17 @@ pub(super) fn run_copied_minor_attempt<const DIAGNOSTICS: bool>(
     // still traces once its untraced budget is spent — so the ratio the next
     // decision reads is never stale.
     //
+    // A minor that runs soon after another one (the idle reclaim opens on such
+    // a minor) finds little but the survivors of the previous minor. That they
+    // are alive says nothing about what the program allocates, so a high ratio
+    // from such a cycle is not recorded: it would promote the next nursery
+    // unread, garbage included. A low one is evidence whatever the window.
+    let survivors_only = super::minor_saw_survivors_only(
+        eden_allocated_bytes,
+        entry_eden_budget,
+        from_space_bytes,
+        collector.live_from_bytes,
+    );
     // #7888: an untraced cycle measured nothing. Recording its own assumption
     // as a measurement would make the predictor a mirror — permanently 1000‰,
     // permanently armed, and unable to notice the workload changing. It charges
@@ -2398,7 +2409,7 @@ pub(super) fn run_copied_minor_attempt<const DIAGNOSTICS: bool>(
     // one that measures.
     if untraced {
         super::note_untraced_promotion(promotion_stats.bytes, promotion_stats.objects);
-    } else if from_space_bytes != 0 {
+    } else if from_space_bytes != 0 && !survivors_only {
         super::note_young_survival(from_space_bytes, collector.live_from_bytes);
     }
     if !untraced {
@@ -2538,7 +2549,7 @@ pub(super) fn run_copied_minor_attempt<const DIAGNOSTICS: bool>(
     // An untraced cycle measured nothing: its `young_survival_permille` is the
     // previous cycle's reading. Fed as a measurement it would ratchet the
     // live-after-full baseline over the bytes it just promoted blind.
-    if !untraced {
+    if !untraced && !survivors_only {
         note_copying_minor_young_survival(collector.stats.young_survival_permille);
     }
     maybe_schedule_old_reclaim_after_copied_minor();
@@ -2572,7 +2583,9 @@ pub(super) fn run_copied_minor_attempt<const DIAGNOSTICS: bool>(
         entry_nursery_cap,
         from_space_bytes != 0 && eden_allocated_bytes >= entry_eden_budget,
     );
-    if from_space_bytes != 0 {
+    // An untraced cycle counts every promoted byte as live, so its influx is an
+    // assumption too: the nursery is not resized on it.
+    if from_space_bytes != 0 && !untraced {
         retune_after_scavenge(
             collector.stats.eden_live_bytes,
             collector.stats.eden_copied_bytes,

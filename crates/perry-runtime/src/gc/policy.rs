@@ -81,9 +81,10 @@ pub(in crate::gc) use leaf_window::leaf_service_precedes_copying_cap;
 pub(in crate::gc) use leaf_window::leaf_window_due;
 
 mod major_pacing;
+pub(in crate::gc) use major_pacing::MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE;
 use major_pacing::{
     MAJOR_PACING_PRODUCTIVE_YIELD_PCT, MAJOR_PACING_RETAINING_GROWTH_MULTIPLIER,
-    MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE, pacing_old_in_use_bytes, update_major_pacing_backoff,
+    pacing_old_in_use_bytes, update_major_pacing_backoff,
 };
 pub(in crate::gc) use major_pacing::{
     arena_growth_full_escalation_due, major_pacing_live_growth_multiplier,

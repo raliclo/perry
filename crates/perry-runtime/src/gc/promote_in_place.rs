@@ -628,6 +628,23 @@ pub(super) fn note_young_survival(young_bytes: usize, live_bytes: usize) {
     }
 }
 
+/// Did a traced minor that found nearly everything alive see (almost) only the
+/// survivors of the minor before it? Then its ratio describes that cohort, not
+/// what the program allocates. "Almost": the program had allocated less than a
+/// quarter of the Eden window. The bar is the lowest one a survival reading
+/// arms anything at (`MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE`).
+pub(super) fn minor_saw_survivors_only(
+    eden_allocated_bytes: usize,
+    eden_budget_bytes: usize,
+    young_bytes: usize,
+    live_bytes: usize,
+) -> bool {
+    eden_allocated_bytes < eden_budget_bytes / 4
+        && (live_bytes as u64).saturating_mul(1000)
+            >= (young_bytes as u64)
+                .saturating_mul(super::policy::MAJOR_PACING_RETAINING_SURVIVAL_PERMILLE)
+}
+
 /// Charge the dead bytes an in-place promotion just moved into old-gen against
 /// the running budget.
 pub(super) fn note_in_place_promotion(
