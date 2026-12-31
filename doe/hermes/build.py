@@ -19,5 +19,5 @@ for f in sorted(glob.glob(f'{src}/*.*s')):
         for arm, extra in (('perry', []), ('nofacts', ['--facts', 'off'])): x = f'{bindir}/{arm}.{name}'; one(arm, name, [f'{kit}/perry', 'compile', *extra, f, '-o', x], x, times)
     else:
         if not ts: x = f'{bindir}/hermes.{name}.hbc'; one('hermes', name, [f'{kit}/bin/hermesc', '-O', '-emit-binary', '-out', x, f], x, times)
-        x = f'{bindir}/shermes.{name}'; one('shermes', name, [f'{kit}/bin/shermes', '-O', '-static-link', *(['-typed', '-parse-ts'] if ts else []), '-o', x, f], x, times)
+        x = f'{bindir}/shermes.{name}'; one('shermes', name, [f'{kit}/bin/shermes', '-O', *(['-typed', '-parse-ts'] if ts else []), '-o', x, f], x, times)
 json.dump(res, open(out, 'w')); print(len(res), 'compiled,', bad, 'failed')

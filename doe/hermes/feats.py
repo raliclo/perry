@@ -40,8 +40,8 @@ with tempfile.TemporaryDirectory() as d:
     open(f'{d}/dep.mjs', 'w').write('export const v = 7;\n')
     for k, body in F.items():
         f = f'{d}/{k}.{"mjs" if k == "modules" else "cjs"}'; open(f, 'w').write('const P = globalThis.print || console.log;\n' if k != 'modules' else ''); open(f, 'a').write(body + ('\nfunction P(x) { (globalThis.print || console.log)(x); }' if k == 'modules' else '') + '\n')
-        env = {**os.environ, 'PERRY_RUNTIME_DIR': kit}; x = f'{d}/{k}.x'
-        c = {'perry': [f'{kit}/perry', 'compile', f, '-o', x], 'hermes': [f'{kit}/bin/hermesc', '-O', '-emit-binary', '-out', x, f], 'shermes': [f'{kit}/bin/shermes', '-O', '-static-link', '-o', x, f]}.get(eng)
+        env = {**os.environ, 'PERRY_RUNTIME_DIR': kit}; x = f'{d}/{k}.' + ('hbc' if eng == 'hermes' else 'x')
+        c = {'perry': [f'{kit}/perry', 'compile', f, '-o', x], 'hermes': [f'{kit}/bin/hermesc', '-O', '-emit-binary', '-out', x, f], 'shermes': [f'{kit}/bin/shermes', '-O', '-o', x, f]}.get(eng)
         if c:
             p = subprocess.run(c, capture_output=True, text=True, env=env)
             if p.returncode: res[k] = 'compile: ' + next((l for l in (p.stderr + p.stdout).splitlines() if 'error' in l.lower()), (p.stderr + p.stdout)[-200:])[-200:].replace(d, ''); print(eng, k, res[k], flush=True); continue
