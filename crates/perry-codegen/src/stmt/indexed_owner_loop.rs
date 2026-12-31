@@ -753,6 +753,14 @@ fn owner_fact<'a>(
         .filter(|p| p.kind == kind)
 }
 
+/// The facts prove that local `id` holds a Number. As in [`owner_fact`], a
+/// captured binding is tested instead.
+fn number_fact(ctx: &FnCtx<'_>, id: u32) -> bool {
+    !ctx.wpfacts_off
+        && ctx.wpfacts.number_inputs.contains(&id)
+        && !ctx.closure_captures.contains_key(&id)
+}
+
 fn owner_proof<'a>(
     ctx: &'a FnCtx<'_>,
     id: u32,
