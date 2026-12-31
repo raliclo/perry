@@ -83,7 +83,7 @@ use runtime_key::{
 };
 
 mod symbol_ic;
-pub(crate) use symbol_ic::lower_symbol_property_get_ic;
+pub(crate) use symbol_ic::{emit_keyed_probe, lower_symbol_property_get_ic};
 
 /// #7494: deliberately `static_type_of`, not `receiver_class_name`.
 ///
