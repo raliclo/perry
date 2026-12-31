@@ -1078,6 +1078,14 @@ unsafe fn read_hit_rest(
     // republish (and so free) the desc that holds it.
     let (holder, loc, load, entry_act) = ((*e).holder, (*e).loc, (*e).load, (*e).act);
     let h = obj_of(holder);
+    if entry_act != act::ACCESSOR && load & SPILL_LOAD != 0 && load != NO_LOAD {
+        // The entry names the spill slot: the holder's record is not needed.
+        let slot = (load & !SPILL_LOAD) as usize;
+        return match crate::object::spill::spill_get_present(h as usize, slot) {
+            Some(bits) => f64::from_bits(bits),
+            None => read_at(dir, cur, node, holder, key_bits, hash),
+        };
+    }
     let r = record_of(dir, LayoutWord((*h).parent_class_id));
     if entry_act == act::ACCESSOR {
         return pair_bits(h, r, loc, load).map_or_else(hole, |bits| pair_answer(bits));
