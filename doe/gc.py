@@ -10,7 +10,7 @@ def run(cmd, env, t):
     except subprocess.TimeoutExpired: return 'timeout', '', ''
 os.makedirs('gcbin', exist_ok=True); res = {}; bad = 0
 for name in CASES:
-    path, exe, r = f'doe/{name}.ts', os.path.abspath(f'gcbin/{name}'), res.setdefault(name, {'bad': [], 'runs': []})
+    path, exe, r = f'doe/gc/{name}.ts', os.path.abspath(f'gcbin/{name}'), res.setdefault(name, {'bad': [], 'runs': []})
     build = {**clean, 'PERRY_RUNTIME_DIR': kit, 'PERRY_GC_INSTRUMENTS': '1', 'PERRY_GC_MOVING_LOOP_POLLS': '1', 'PERRY_NO_AUTO_OPTIMIZE': '1', 'PERRY_NO_CACHE': '1'}
     c = run([f'{kit}/perry', 'compile', path, '-o', exe], build, 900)
     if c[0] != 0: r['bad'].append(f'compile {c[0]} {(c[1] + c[2])[-600:]}')

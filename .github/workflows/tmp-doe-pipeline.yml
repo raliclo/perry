@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        of: [{ arm: base, sha: de221ffe89612e215d5479a2ab3d88bded829e6b }, { arm: snap, sha: 00f0ed26e2acd9ebf340fda97f147f431763ccd9 }, { arm: glue, sha: d3c3201a9497b0f9538050ea4d7950753211ad47 }]
+        of: [{ arm: base, sha: de221ffe89612e215d5479a2ab3d88bded829e6b }, { arm: snap, sha: 66740bbaeb6f07919f92b3c5d0fba031222fcef4 }, { arm: glue, sha: a2bd09c6beebb7729971fa01dc78f25bba0eda04 }]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 340
     env:
@@ -108,7 +108,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq; sudo apt-get install -y -qq valgrind time > /dev/null
-          for a in arms/*/bin.tgz; do tar -xzf $a; done; for f in bin/base.*; do cp $f bin/base2.${f#bin/base.}; done; ls bin | wc -l
+          mkdir raw; for a in arms/*/bin.tgz; do tar -xzf $a -C raw; done; mkdir bin; for f in $(ls raw/bin | shuf --random-source=<(yes ${{ matrix.block }})); do cp raw/bin/$f bin/$f; case $f in base.*) cp raw/bin/$f bin/base2.${f#base.};; esac; done; ls bin | wc -l
           python3 doe/run.py bin results/result.json ${{ matrix.block }}
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [{ arm: base, sha: de221ffe89612e215d5479a2ab3d88bded829e6b }, { arm: glue, sha: d3c3201a9497b0f9538050ea4d7950753211ad47 }]
+        of: [{ arm: base, sha: de221ffe89612e215d5479a2ab3d88bded829e6b }, { arm: glue, sha: a2bd09c6beebb7729971fa01dc78f25bba0eda04 }]
     runs-on: ubuntu-24.04
     timeout-minutes: 330
     steps:
