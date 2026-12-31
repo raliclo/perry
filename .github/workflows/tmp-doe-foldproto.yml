@@ -1,0 +1,165 @@
+name: known reads of absent and inherited keys (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/foldproto-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  programs:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Programs under each switch, with compile time and size
+        run: mkdir -p results && python3 doe/build.py $PWD/target/release bin results/build.json
+      - name: Wrong-answer hunt
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail; python3 doe/hunt.py $PWD/target/release results/hunt.json 2>&1 | tee results/hunt.txt
+      - name: Pack
+        if: ${{ !cancelled() }}
+        run: tar -czf bin.tgz bin
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: bin-${{ matrix.on.arch }}
+          path: bin.tgz
+          retention-days: '14'
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: build-${{ matrix.on.arch }}
+          path: results/
+          retention-days: '14'
+
+  measure:
+    needs: programs
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+        block: [1, 2, 3]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: bin-${{ matrix.on.arch }}
+          path: .
+      - name: Answers and speed
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          npm ci --ignore-scripts --no-audit --no-fund
+          tar -xzf bin.tgz; python3 doe/run.py bin results/result.json ${{ matrix.block }}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: block-${{ matrix.on.arch }}-${{ matrix.block }}
+          path: results/
+          retention-days: '14'
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        known: ['', 'absent,inherited']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      DOE_KNOWN_READS: ${{ matrix.known }}
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build
+        run: |
+          cargo build-perry --locked --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Cases of the language
+        shell: bash
+        run: |
+          set +e; mkdir -p results; unset PERRY_NO_AUTO_OPTIMIZE
+          export PERRY_BIN="$PWD/target/perry-dev/perry" PERRY_RUNTIME_DIR="$PWD/target/perry-dev"
+          for s in language/object language/class; do python3 scripts/parity.py run --suite all --filter $s --mode fast --jobs 4 --report "$PWD/results/${s#*/}.json" > results/${s#*/}.log 2>&1; tail -3 results/${s#*/}.log; done
+          [ -s results/object.json ]
+      - name: Unit tests of the facts and of the code generator
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set +e
+          RUST_TEST_THREADS=4 cargo test --locked --profile perry-dev -p perry-wpfacts -p perry-codegen --lib --no-fail-fast > results/unit.log 2>&1
+          grep -E '^test result|^error' -A8 results/unit.log | head -60; grep -E '^test .* \.\.\. (ok|FAILED|ignored)' results/unit.log | sort > results/unit.txt
+          [ -s results/unit.txt ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: tests-${{ matrix.known == '' && 'off' || 'on' }}
+          path: results/
+          retention-days: '14'
