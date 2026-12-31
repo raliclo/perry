@@ -8,8 +8,7 @@
 //! error so a user running `--backend llvm` on richer TypeScript gets a
 //! one-line explanation instead of a silent broken binary.
 
-use crate::expr::record_value::AccessRecord;
-use crate::expr::record_value::ValueRecord;
+use crate::expr::record_value::{AccessRecord, ValueRecord};
 use anyhow::Result;
 use perry_hir::types::Type as HirType;
 use perry_hir::{BinaryOp, CompareOp, Expr, UnaryOp};
@@ -173,6 +172,7 @@ mod object_literal;
 mod object_spread;
 mod pod_layout_constants;
 mod pod_record;
+pub(crate) mod private_facts;
 mod property_get_names;
 mod proven_view_access;
 mod proven_view_guarded;
@@ -1666,6 +1666,10 @@ pub(crate) struct FnCtx<'a> {
     /// innermost fast loop. Its scalar fingerprints are revalidated at each
     /// iteration entry before these live array handles may be consumed.
     pub versioned_indexed_loop_facts: Vec<VersionedIndexedLoopFact>,
+
+    /// The copy of an outer loop that is being lowered rarely runs
+    /// (`stmt::int_lane_loop::in_rare_copy`).
+    pub in_rare_loop_copy: bool,
 
     /// Scoped direct Array/Array-subclass iteration facts. The preheader
     /// descriptor contains scalar layout data only; `live_receiver_handle`
@@ -3580,9 +3584,8 @@ mod closure;
 mod sort_numeric_codegen_tests;
 pub(crate) use closure::{plain_async_step_release_ids, push_capture_word};
 mod compare;
-pub(crate) use compare::ordinary_object_allocation;
 pub(crate) mod region_guard;
-pub(crate) use compare::lower_string_literal_strict_eq;
+pub(crate) use compare::{lower_string_literal_strict_eq, ordinary_object_allocation};
 #[cfg(test)]
 mod compare_tests;
 mod conditional;
