@@ -255,7 +255,22 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
 }
 
 /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
-pub const AGENT_PTR_SLOTS: usize = 6 + INTRINSIC_FAMILIES;
+pub const AGENT_PTR_SLOTS: usize = 7 + INTRINSIC_FAMILIES;
+/// EXPERIMENT (#10495, `layout_probe/read_table.rs`): this agent's read epoch,
+/// a number and not an address. A value is given out once in the process;
+/// [`READ_EPOCH_NONE`] until the first answer is kept.
+pub const AGENT_PTR_READ_EPOCH: usize = 6 + INTRINSIC_FAMILIES;
+/// The epoch of an agent that keeps no answer. An empty row holds 0.
+pub const READ_EPOCH_NONE: usize = 1;
+/// The build: 0 no table, 1 the table, 2 the table with `PERRY_DOE_TABLE=1` in
+/// the environment, and counters with `PERRY_DOE_COUNT=FILE`.
+pub const READ_TABLE: u8 = match option_env!("PERRY_DOE_ARM") {
+    Some(text) => {
+        assert!(text.len() == 1 && text.as_bytes()[0] - b'0' < 3);
+        text.as_bytes()[0] - b'0'
+    }
+    None => 0,
+};
 /// The slot after them: this agent's table of the object spreads it made
 /// (`object::spread::Spreads`), null before the first.
 pub const AGENT_PTR_SPREADS: usize = 5 + INTRINSIC_FAMILIES;

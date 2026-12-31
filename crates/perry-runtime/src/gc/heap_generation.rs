@@ -77,6 +77,7 @@ pub(crate) fn heap_generation() -> u64 {
 fn advance() {
     // `try_with`: a scope can close while thread-locals are being destroyed.
     let _ = HEAP_GENERATION.try_with(|g| g.set(g.get().wrapping_add(1)));
+    crate::agent_ptrs::void_kept_reads();
     // #10698: the allocation-point trigger's watermark holds the young
     // generation's sealed bytes fixed, which is only true until the heap
     // changes -- the same key `arena::from_space`'s sealed-bytes cache uses.

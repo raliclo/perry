@@ -421,6 +421,10 @@ fn spill_set_slow(obj_ptr: usize, field_index: usize, vbits: u64) {
             let meta = crate::meta_read!(crate::meta_obj_from_storage!(obj as *mut _, field_index));
             let old = (*meta).spill as *const crate::array::ArrayHeader;
             if !old.is_null() {
+                if (*meta).flags & crate::object::OBJECT_META_FLAG_IS_PROTOTYPE != 0 {
+                    // A kept read may name a place in the old buffer.
+                    crate::agent_ptrs::void_kept_reads();
+                }
                 let old_len = (*old).length as usize;
                 let elements = crate::array::array_elements_ptr(old) as *const u64;
                 for i in 0..old_len {

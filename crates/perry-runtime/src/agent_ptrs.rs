@@ -71,6 +71,9 @@ pub static PERRY_AGENT_PTRS: AgentPtrs = AgentPtrs({
             Cell::new(std::ptr::addr_of!(PERRY_PRISTINE_PROTO) as *const u8);
         family += 1;
     }
+    slots[crate::codegen_abi::AGENT_PTR_READ_EPOCH] = Cell::new(std::ptr::without_provenance(
+        crate::codegen_abi::READ_EPOCH_NONE,
+    ));
     slots
 });
 
@@ -209,6 +212,41 @@ core::arch::global_asm!(
     ".text",
     agent_ptrs = sym PERRY_AGENT_PTRS,
 );
+
+/// EXPERIMENT (#10495): the next read epoch of the process.
+static NEXT_READ_EPOCH: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(crate::codegen_abi::READ_EPOCH_NONE + 1);
+
+/// Every answer this agent keeps in its table is void from now on. Nothing
+/// to do for an agent that has kept none since the last call.
+#[inline]
+pub(crate) fn void_kept_reads() {
+    use crate::codegen_abi::{AGENT_PTR_READ_EPOCH, READ_EPOCH_NONE, READ_TABLE};
+    if READ_TABLE != 0 && read(AGENT_PTR_READ_EPOCH).addr() != READ_EPOCH_NONE {
+        crate::object::layout_probe::read_table::count(
+            crate::object::layout_probe::read_table::VOIDS,
+        );
+        publish(
+            AGENT_PTR_READ_EPOCH,
+            std::ptr::without_provenance(READ_EPOCH_NONE),
+        );
+    }
+}
+
+/// The epoch to keep an answer under: this agent's, or a fresh one.
+#[inline]
+pub(crate) fn read_epoch_for_keeping() -> usize {
+    let now = read(crate::codegen_abi::AGENT_PTR_READ_EPOCH).addr();
+    if now != crate::codegen_abi::READ_EPOCH_NONE {
+        return now;
+    }
+    let fresh = NEXT_READ_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    publish(
+        crate::codegen_abi::AGENT_PTR_READ_EPOCH,
+        std::ptr::without_provenance(fresh),
+    );
+    fresh
+}
 
 /// Publish (or clear, with null) one of this agent's pointers.
 #[inline]

@@ -1,0 +1,12 @@
+[
+  { "name": "app-router-playground", "repo": "raliclo/next-app-router-playground", "ref": "perry-latest", "stars": 3003, "upstream": "vercel/next-app-router-playground", "paths": ["/", "/layouts", "/layouts/electronics", "/context", "/cached-functions", "/navigation-stages/default", "/api/og"] },
+  { "name": "nextchat", "repo": "ChatGPTNextWeb/NextChat", "ref": "1d3dc331512929a4b1d3e82354e72acce33b5c7a", "stars": 88981, "latest": true, "pre": "npm run mask", "paths": ["/", "/api/config"] },
+  { "name": "ai-draw-io", "repo": "DayuanJiang/next-ai-draw-io", "ref": "de622acf32337e7310ad6c5503300d78efd125f1", "stars": 37667, "latest": true, "pre": "npm run prebuild", "paths": ["/"] },
+  { "name": "saas-starter", "repo": "nextjs/saas-starter", "ref": "6e33e58b1e553a41fe22e6b941a7229a002de361", "stars": 16299, "latest": true, "services": true, "pre": "npx drizzle-kit migrate", "paths": ["/", "/sign-in", "/sign-up", "/pricing", "/dashboard", "/api/user", "/api/team"] },
+  { "name": "starter-blog", "repo": "timlrx/tailwind-nextjs-starter-blog", "ref": "b45bef66b40c63b6f57c15ee8cd090682238df4c", "stars": 10545, "latest": true, "paths": ["/", "/blog", "/tags", "/projects", "/about"] },
+  { "name": "next-enterprise", "repo": "Blazity/next-enterprise", "ref": "f68351f5e3e223e746bd431b154b1253486552a5", "stars": 7469, "latest": true, "paths": ["/", "/api/health"] },
+  { "name": "material-kit", "repo": "devias-io/material-kit-react", "ref": "6423e1a2f092c50d7e1e22f3e43344df02af41de", "stars": 5570, "latest": true, "paths": ["/", "/auth/sign-in", "/dashboard"] },
+  { "name": "shadcn-admin", "repo": "arhamkhnz/next-shadcn-admin-dashboard", "ref": "6dc244687a762ddc5ce4ae44e898128925e7a008", "stars": 3421, "latest": true, "paths": ["/", "/dashboard/default"] },
+  { "name": "tailadmin", "repo": "TailAdmin/free-nextjs-admin-dashboard", "ref": "8075866c23d1841508ea0eb57cc861781a2fe28d", "stars": 2611, "latest": true, "paths": ["/", "/signin", "/calendar", "/profile", "/form-elements"] },
+  { "name": "startup", "repo": "NextJSTemplates/startup-nextjs", "ref": "ac34139d30c6b5c8d3cb94e9cd599765d57d52ca", "stars": 1691, "latest": true, "paths": ["/", "/about", "/blog", "/contact", "/signin"] }
+]

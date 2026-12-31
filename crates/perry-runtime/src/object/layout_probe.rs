@@ -44,6 +44,8 @@
 //! `TAG_HOLE`, and the site takes its complete slow operation.
 #[path = "layout_probe_indexed.rs"]
 mod indexed;
+#[path = "layout_probe/read_table.rs"]
+pub(crate) mod read_table;
 #[path = "layout_probe_site_memo.rs"]
 pub(crate) mod site_memo;
 #[path = "layout_probe_store.rs"]
@@ -1455,6 +1457,7 @@ unsafe fn owned_miss<const LAZY_HASH: bool>(
     hash: u64,
 ) -> f64 {
     let hash = site_key_hash::<LAZY_HASH>(key_bits, hash);
+    read_table::count(read_table::OWNED_MISS);
     inherited_get(dir, obj, r, key_bits, hash)
 }
 
@@ -1476,6 +1479,7 @@ unsafe fn probe_get_at<const SITE: bool, const LAZY_HASH: bool>(
     if (*obj).class_id == crate::object::deferred_namespace::DEFERRED_NAMESPACE_CLASS_ID {
         return hole();
     }
+    read_table::count(read_table::READS);
     let word = (*obj).parent_class_id;
     let r = record_of(dir, LayoutWord(word));
     if r.is_null() {

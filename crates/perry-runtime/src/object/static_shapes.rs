@@ -563,6 +563,7 @@ pub extern "C" fn js_shape_run_static_seed() {
 /// The body of [`js_shape_run_static_seed`]: a program without objects reads
 /// no shape record.
 pub(crate) fn run_static_seed() {
+    super::layout_probe::read_table::start();
     if !crate::state::state().shapes.claim_static_seed() {
         return;
     }

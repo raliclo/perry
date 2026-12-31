@@ -160,6 +160,9 @@ pub(crate) struct ChainNode {
     /// establishment), or null. Fixed for the node's life; the pristine rule
     /// decides at each (re)build whether the desc is a copy of it.
     pub(crate) born_image: *const ChainImage,
+    /// EXPERIMENT (#10495): the changes that ended kept reads, up to
+    /// `read_table::CHANGES`.
+    pub(crate) changes: u32,
 }
 
 /// One own key of a node, listed by the object-model glue.
@@ -431,6 +434,7 @@ pub(crate) unsafe fn new_node(obj: u64, exotic: bool) -> *mut ChainNode {
         wait_prev: ptr::null_mut(),
         image: ptr::null(),
         born_image: ptr::null(),
+        changes: 0,
     }))
 }
 

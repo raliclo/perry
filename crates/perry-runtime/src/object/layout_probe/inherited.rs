@@ -1,3 +1,4 @@
+use super::read_table;
 use super::*;
 
 /// May the probe continue from `obj` (record `r`) to its prototype? Only an
@@ -511,13 +512,22 @@ pub(super) unsafe fn own_miss(
     r: *mut ShapeRecord,
 ) -> f64 {
     let probe = (*r).probe;
+    read_table::count(read_table::OWN_MISS);
     if (*obj).parent_class_id & crate::object::overflow::SHADOW_BIT != 0 {
+        read_table::count(read_table::OVERFLOW);
         return overflow_then_inherited(dir, obj, r, probe, key_bits, hash);
     }
     // A list with a key no compare can match (`PROBE_ATOMS` clear) proves
     // nothing by a miss.
     if probe & PROBE_ATOMS == 0 {
+        read_table::count(read_table::NO_PROOF);
         return hole();
+    }
+    // A null prototype answers at once, without the table.
+    if (*r).proto_id == super::super::PROTO_ID_NULL {
+        read_table::count(read_table::NULL);
+    } else if read_table::on() {
+        return read_table::get(dir, obj, r, key_bits, hash);
     }
     ordinary_chain(dir, obj, r, key_bits, hash)
 }
