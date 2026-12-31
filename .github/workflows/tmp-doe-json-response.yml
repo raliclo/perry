@@ -1,0 +1,44 @@
+name: JSON answers, merged head (temporary)
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/json-response-c-1231']
+permissions: { contents: read }
+env: { CARGO_TERM_COLOR: never, CARGO_INCREMENTAL: '0', CARGO_BUILD_JOBS: '4' }
+jobs:
+  cases:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
+      - name: The merged commit
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json && cp doe/known-http.txt "$RUNNER_TEMP/" && git fetch -q --no-tags --depth 1 origin bb183dafd49a77beee039f5d18d42adf6f2da0f0 && git checkout -q --force --detach bb183dafd49a77beee039f5d18d42adf6f2da0f0 && git log --oneline -1
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src --component rustfmt --component clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: Compiles
+        run: RUSTFLAGS= cargo check --locked -p perry-runtime -p perry-ext-http -p perry-stdlib
+      - name: Build Perry (release)
+        run: cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh target/release
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Own cases and the http folder
+        shell: bash
+        run: |
+          set +e; O=$PWD/results; export PERRY_BIN="$PWD/target/release/perry"
+          timeout 15000 python3 scripts/parity.py run language/json node-suite/fetch node-suite/http --mode fast --report "$O/report-1.json" > "$O/parity.log" 2>&1; echo "parity exit $?"
+          python3 - "$O" "$RUNNER_TEMP/known-http.txt" <<'PY'
+          import json, sys
+          r = {x['id']: x['status'] for x in json.load(open(sys.argv[1] + '/report-1.json'))['results']}
+          own = ['language/json/json-output-width', 'node-suite/fetch/response-json-text', 'node-suite/http/server/set-header-then-end']
+          bad = {i for i, s in r.items() if s not in ('pass', 'skipped')}
+          open(sys.argv[1] + '/fail.txt', 'w').write(''.join(i + '\n' for i in sorted(bad)))
+          print(sum(s == 'pass' for s in r.values()), 'pass', len(bad), 'do not'); print({i: r.get(i) for i in own})
+          new = sorted(i for i in bad - set(open(sys.argv[2]).read().split()) if i.startswith('node-suite/http/'))
+          print('http cases that fail here and not on main 43830afc363:', new)
+          sys.exit(any(r.get(i) != 'pass' for i in own) or bool(new))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: cases, path: results/, retention-days: 14 }
