@@ -61,8 +61,9 @@ pub(crate) fn eval_expr(ctx: &Ctx, expr: &ast::Expr, env_idx: usize) -> f64 {
             last
         }
         OptChain(o) => eval_opt_chain(ctx, o, env_idx),
-        Await(_) => throw_unsupported("await (async interpreted code)"),
-        Yield(_) => throw_unsupported("yield (generator interpreted code)"),
+        // `steps` takes these out of every function that can have them.
+        Await(_) => throw_unsupported("await outside an async function"),
+        Yield(_) => throw_unsupported("yield outside a generator"),
         Class(c) => {
             let name = c.ident.as_ref().map(|name| &*name.sym);
             class::eval_class(ctx, &c.class, name, "", env_idx)
@@ -542,7 +543,7 @@ fn eval_chain_link(ctx: &Ctx, chain: &ast::OptChainExpr, env_idx: usize) -> Opti
                 if optional && bridge::is_nullish(root_get(obj_idx)) {
                     return None;
                 }
-                let result = call_member(ctx, obj_idx, prop, &call.args, env_idx);
+                let result = call_member(ctx, obj_idx, prop, &call.args, env_idx, None);
                 return Some((root_push(result), root_push(bridge::undefined())));
             }
             let (callee_idx, this_idx) = eval_chain_part(ctx, &call.callee, env_idx)?;
@@ -841,6 +842,10 @@ pub(super) fn throw_codegen_blocked() -> ! {
 }
 
 fn call_with_args(callee: f64, this: f64, args: &[f64]) -> f64 {
+    // The runtime's call answers a call of nothing with `undefined`.
+    if bridge::is_nullish(callee) {
+        bridge::throw_type_error("value is not a function");
+    }
     bridge::call_function(callee, this, args)
 }
 
@@ -852,6 +857,42 @@ fn resolves_callee_first(base: f64) -> bool {
     crate::object::value_is_callable(base)
         // SAFETY: a live operand.
         || unsafe { crate::object::builtin_proto::interp_protected_holder(base) } != 0
+}
+
+/// Whether every member of `base` is read and called as a value.
+fn calls_member_as_value(ctx: &Ctx, base: f64) -> bool {
+    (!ctx.strings_allowed
+        && (crate::object::js_value_is_heap_object(base)
+            || crate::object::class_value::class_ref_word(base.to_bits()).is_some()))
+        || resolves_callee_first(base)
+}
+
+/// Whether a member that was read before the arguments ran is called as that
+/// value. A built-in one of a primitive or of a native object is called by its
+/// name: it is no value of its own on every such receiver.
+fn calls_as_value(callee: f64, receiver: f64) -> bool {
+    bridge::is_ordinary_object(receiver)
+        || (crate::object::value_is_callable(callee)
+            && (crate::proxy_hooks::proxy_is_proxy(receiver) != 0
+                || !crate::builtin_write_guard::is_builtin_function(callee)))
+}
+
+/// Call the member `name` that was read as `callee`.
+fn call_read_member(callee: f64, receiver: f64, name: &str, args: &[f64]) -> f64 {
+    if bridge::is_ordinary_object(receiver) && !crate::object::value_is_callable(callee) {
+        bridge::throw_type_error(&format!("{name} is not a function"));
+    }
+    call_with_args(callee, receiver, args)
+}
+
+/// Whether evaluating the arguments can change what a member read before them
+/// gives, or be seen to happen before it.
+fn args_run_code(args: &[ast::ExprOrSpread]) -> bool {
+    use ast::Expr::{Arrow, Fn, Ident, Lit, This};
+    args.iter().any(|arg| {
+        arg.spread.is_some()
+            || !matches!(&*arg.expr, Arrow(_) | Fn(_) | Ident(_) | Lit(_) | This(_))
+    })
 }
 
 fn is_string_codegen_callee(ctx: &Ctx, callee: f64) -> bool {
@@ -926,12 +967,14 @@ fn attach_realm_static_result(ctx: &Ctx, receiver: f64, method: &str, result: f6
 }
 
 /// Call the method `prop` of the value at `obj_idx`; its roots end here.
-fn call_member(
+/// `read` is the member when it was read already: it is read once.
+pub(super) fn call_member(
     ctx: &Ctx,
     obj_idx: usize,
     prop: &ast::MemberProp,
     args: &[ast::ExprOrSpread],
     env_idx: usize,
+    read: Option<usize>,
 ) -> f64 {
     match prop {
         ast::MemberProp::Ident(i) => {
@@ -946,12 +989,11 @@ fn call_member(
                     }
                 ));
             }
-            let callee_idx = ((!ctx.strings_allowed
-                && (crate::object::js_value_is_heap_object(root_get(obj_idx))
-                    || crate::object::class_value::class_ref_word(root_get(obj_idx).to_bits())
-                        .is_some()))
-                || resolves_callee_first(root_get(obj_idx)))
-            .then(|| root_push(bridge::get_member(root_get(obj_idx), &name)));
+            let by_value = calls_member_as_value(ctx, root_get(obj_idx));
+            let callee_idx = read.or_else(|| {
+                (by_value || args_run_code(args))
+                    .then(|| root_push(bridge::get_member(root_get(obj_idx), &name)))
+            });
             let codegen_blocked = !ctx.strings_allowed
                 && ((name == "constructor" && crate::object::value_is_callable(root_get(obj_idx)))
                     || callee_idx.is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx))));
@@ -978,10 +1020,13 @@ fn call_member(
                 return result;
             }
             let receiver = root_get(obj_idx);
-            let result = callee_idx.map_or_else(
-                || bridge::call_method(receiver, &name, &args),
-                |idx| call_with_args(root_get(idx), receiver, &args),
-            );
+            let callee = callee_idx
+                .map(root_get)
+                .filter(|callee| by_value || calls_as_value(*callee, receiver));
+            let result = match callee {
+                Some(callee) => call_read_member(callee, receiver, &name, &args),
+                None => bridge::call_method(receiver, &name, &args),
+            };
             let result = attach_realm_static_result(ctx, receiver, &name, result);
             roots_truncate(obj_idx);
             result
@@ -989,12 +1034,16 @@ fn call_member(
         ast::MemberProp::Computed(comp) => {
             let key = eval_expr(ctx, &comp.expr, env_idx);
             let key_idx = root_push(key);
-            let callee_idx = ((!ctx.strings_allowed
-                && (crate::object::js_value_is_heap_object(root_get(obj_idx))
-                    || crate::object::class_value::class_ref_word(root_get(obj_idx).to_bits())
-                        .is_some()))
-                || resolves_callee_first(root_get(obj_idx)))
-            .then(|| root_push(bridge::get_index(root_get(obj_idx), root_get(key_idx))));
+            let by_value = calls_member_as_value(ctx, root_get(obj_idx));
+            let reads = read.is_none() && (by_value || args_run_code(args));
+            if reads && !bridge::is_nullish(root_get(obj_idx)) {
+                // SAFETY: a live operand. It is converted once.
+                let key = unsafe { crate::object::js_to_property_key(root_get(key_idx)) };
+                super::root_set(key_idx, key);
+            }
+            let callee_idx = read.or_else(|| {
+                reads.then(|| root_push(bridge::get_index(root_get(obj_idx), root_get(key_idx))))
+            });
             let codegen_blocked = !ctx.strings_allowed
                 && callee_idx.is_some_and(|idx| is_string_codegen_callee(ctx, root_get(idx)));
             let method = bridge::read_string(root_get(key_idx)).unwrap_or_default();
@@ -1021,16 +1070,19 @@ fn call_member(
                 return result;
             }
             let receiver = root_get(obj_idx);
-            let result = callee_idx.map_or_else(
-                || bridge::call_method_value(receiver, root_get(key_idx), &args),
-                |idx| call_with_args(root_get(idx), receiver, &args),
-            );
+            let callee = callee_idx
+                .map(root_get)
+                .filter(|callee| by_value || calls_as_value(*callee, receiver));
+            let result = match callee {
+                Some(callee) => call_read_member(callee, receiver, &method, &args),
+                None => bridge::call_method_value(receiver, root_get(key_idx), &args),
+            };
             let result = attach_realm_static_result(ctx, receiver, &method, result);
             roots_truncate(obj_idx);
             result
         }
         ast::MemberProp::PrivateName(name) => {
-            let callee_idx = root_push(private_get(obj_idx, name, env_idx));
+            let callee_idx = read.unwrap_or_else(|| root_push(private_get(obj_idx, name, env_idx)));
             let result = call_value(ctx, callee_idx, obj_idx, || eval_args(ctx, args, env_idx));
             roots_truncate(obj_idx);
             result
@@ -1080,7 +1132,7 @@ fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
         // receiver — for host closures AND interpreted closures alike.
         ast::Expr::Member(m) => {
             let obj_idx = root_push(eval_expr(ctx, &m.obj, env_idx));
-            call_member(ctx, obj_idx, &m.prop, &c.args, env_idx)
+            call_member(ctx, obj_idx, &m.prop, &c.args, env_idx, None)
         }
         ast::Expr::SuperProp(prop) => class::super_method_call(ctx, prop, &c.args, env_idx),
         // Plain call: resolve the callee value, dispatch with this=undefined,

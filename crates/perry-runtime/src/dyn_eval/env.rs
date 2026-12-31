@@ -287,6 +287,11 @@ fn own_value(env: f64, name: &str) -> Option<f64> {
     scope.slot(name).map(|slot| scope.read(slot))
 }
 
+/// The value this very scope holds under `key`, which is no identifier.
+pub(crate) fn own_internal(env: f64, key: &str) -> Option<f64> {
+    own_value(env, key)
+}
+
 pub(crate) fn assign_internal(env: f64, key: &str, value: f64) {
     if let Some(env) = find_owner(env, key) {
         env_write(env, key, value);
@@ -409,7 +414,10 @@ pub(crate) fn lookup_with_this(env: f64, name: &str) -> Option<(f64, f64)> {
             throw_if_uninitialized(value, name);
             return Some((value, super::bridge::undefined()));
         }
-        if let Some(bindings) = scope.object_bindings() {
+        let bindings = scope
+            .object_bindings()
+            .filter(|_| !name.starts_with(super::steps::INTERNAL_PREFIX));
+        if let Some(bindings) = bindings {
             let cur_idx = root_push(cur);
             if object_env_has_binding(cur, bindings, name) {
                 let value =

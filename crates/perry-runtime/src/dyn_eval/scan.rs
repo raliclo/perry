@@ -40,6 +40,7 @@ pub(super) fn reads_new_target(params: &[ast::Pat], body: &super::InterpBody) ->
     match body {
         super::InterpBody::Block(stmts) => stmts.visit_with(&mut scan),
         super::InterpBody::Expr(expr) => expr.visit_with(&mut scan),
+        super::InterpBody::Steps(_) => unreachable!("asked of the text"),
     }
     scan.0
 }
@@ -118,6 +119,7 @@ pub(super) fn has_tagged_template(function: &super::InterpFn) -> bool {
     match &function.body {
         super::InterpBody::Block(stmts) => stmts.visit_with(&mut scan),
         super::InterpBody::Expr(expr) => expr.visit_with(&mut scan),
+        super::InterpBody::Steps(_) => unreachable!("asked of the text"),
     }
     scan.0
 }

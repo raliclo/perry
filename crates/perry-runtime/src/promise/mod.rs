@@ -80,6 +80,8 @@ pub(crate) mod then_probe;
 // The full pre-split public surface. Anything new that needs to be
 // FFI-visible MUST be added here so the linker still sees it.
 
+#[cfg(feature = "dyn-eval")]
+pub(crate) use async_step::resolve_with_adoption;
 pub use async_step::{
     js_array_from_async, js_async_first_call, js_async_step_chain, js_async_step_done,
     js_get_current_step_closure, js_promise_resolved, js_promise_resolved_catching,

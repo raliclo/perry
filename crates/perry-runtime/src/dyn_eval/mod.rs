@@ -51,6 +51,7 @@ use perry_parser::swc_ecma_ast as ast;
 
 mod bridge;
 mod class;
+mod coroutine;
 mod env;
 mod expr;
 pub(crate) mod function_cell;
@@ -58,6 +59,7 @@ mod function_owner;
 mod interp;
 mod iterate;
 mod scan;
+mod steps;
 mod templates;
 pub(crate) use class::construct_class;
 #[cfg(test)]
@@ -118,6 +120,8 @@ impl Default for Prologue {
 pub(crate) enum InterpBody {
     Block(Vec<ast::Stmt>),
     Expr(Box<ast::Expr>),
+    /// Either of these of an async function or a generator.
+    Steps(Box<steps::Program>),
 }
 
 impl Default for InterpBody {
@@ -726,7 +730,7 @@ fn register_script(statements: Vec<ast::Stmt>) -> (f64, function_owner::Function
 fn script_statements(script: &InterpFn) -> &[ast::Stmt] {
     match &script.body {
         InterpBody::Block(statements) => statements,
-        InterpBody::Expr(_) => unreachable!("scripts register a block body"),
+        _ => unreachable!("scripts register a block body"),
     }
 }
 
@@ -812,11 +816,9 @@ fn prepare_function_args(args: &[String]) -> f64 {
     }
 }
 
-/// Parse an assembled `(function anonymous(…){…})` source, reject
-/// out-of-subset constructs eagerly, run the hoist prepass, and register the
-/// resulting `InterpFn`. Returns its collecting cell. Throws SyntaxError on a
-/// parse failure and TypeError on an unsupported construct — the same
-/// diagnostics as before the parse cache existed; only a cache MISS runs this.
+/// Parse an assembled `(function anonymous(…){…})` source, run the hoist
+/// prepass, and register the resulting `InterpFn`. Returns its collecting
+/// cell. Throws a SyntaxError on a parse failure.
 fn prepare_source(source: &str) -> f64 {
     // `.cjs` pins script (sloppy, non-module) parsing: generated bodies rely
     // on sloppy semantics (find-my-way assigns the undeclared `value`), and
@@ -836,11 +838,6 @@ fn prepare_source(source: &str) -> f64 {
             "runtime `new Function` source did not parse to a single function",
         ),
     };
-    // Eager subset scan: reject statically-known-unsupported constructs at
-    // construction time (like a SyntaxError would surface in Node), so
-    // feature-probing callers take their fallback immediately instead of
-    // failing on first invocation.
-    interp::scan_function_supported(&func);
     let interp_fn = interp::build_interp_fn(
         perry_parser::into_function_parameter_patterns(func.this_param, func.params).collect(),
         InterpBody::Block(func.body.map(|b| b.stmts).unwrap_or_default()),

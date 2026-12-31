@@ -5,7 +5,9 @@
 //! var/let/const (incl. destructuring + defaults), expression statements,
 //! if/else, for / for-of / for-in, while, do-while, switch, break/continue
 //! (with labels), labeled statements, return, throw, try/catch/finally,
-//! blocks, function declarations (hoisted per scope), empty statements.
+//! blocks, function declarations (hoisted per scope), empty statements. The
+//! body of an async function or a generator is a program of steps instead
+//! (`steps`, `coroutine.rs`).
 //! Unsupported statements throw the #6559 diagnostic TypeError naming the
 //! construct (see `bridge::throw_unsupported`).
 
@@ -16,6 +18,7 @@ use swc_ecma_visit::{Visit, VisitWith};
 
 use super::bridge::{self, throw_unsupported};
 use super::expr::{eval_expr, eval_named};
+use super::steps::Suspends;
 use super::{
     InterpBody, InterpFn, Prologue, call_depth_enter, call_depth_leave, env, root_get, root_push,
     root_set, roots_len, roots_truncate,
@@ -122,6 +125,7 @@ fn prepare_prologue(params: &[ast::Pat], body: &InterpBody, vars: &[String]) -> 
     match body {
         InterpBody::Block(stmts) => stmts.visit_with(&mut mentions),
         InterpBody::Expr(expr) => expr.visit_with(&mut mentions),
+        InterpBody::Steps(_) => unreachable!("asked of the text"),
     }
     let plain: Option<Vec<String>> = params
         .iter()
@@ -152,6 +156,25 @@ fn prepare_prologue(params: &[ast::Pat], body: &InterpBody, vars: &[String]) -> 
     }
 }
 
+/// [`build_interp_fn`] of any function: the body of an async function or a
+/// generator becomes steps.
+fn build_suspending_fn(
+    suspends: Option<Suspends>,
+    params: Vec<ast::Pat>,
+    body: InterpBody,
+    inherited_strict: bool,
+) -> InterpFn {
+    let mut function = build_interp_fn(params, body, inherited_strict);
+    if let Some(kind) = suspends {
+        let body = std::mem::take(&mut function.body);
+        function.body = match super::steps::build(kind, body) {
+            Ok(program) => InterpBody::Steps(Box::new(program)),
+            Err(what) => throw_unsupported(what),
+        };
+    }
+    function
+}
+
 /// `length` of a function with these parameters.
 pub(super) fn expected_length(params: &[ast::Pat]) -> u32 {
     params
@@ -176,19 +199,6 @@ pub(crate) fn has_use_strict_directive(stmts: &[ast::Stmt]) -> bool {
         .any(|stmt| {
             matches!(stmt, ast::Stmt::Expr(expr) if matches!(expr.expr.as_ref(), ast::Expr::Lit(ast::Lit::Str(value)) if value.value.to_string_lossy() == "use strict"))
         })
-}
-
-/// Eager construction-time rejection of constructs that can never run.
-/// Deep rejection stays lazy (interpretation-time) so this scan does not need
-/// a full AST visitor; the wrapper-level checks here are the ones
-/// feature-probing callers depend on failing fast.
-pub(crate) fn scan_function_supported(func: &ast::Function) {
-    if func.is_generator {
-        throw_unsupported("generator function");
-    }
-    if func.is_async {
-        throw_unsupported("async function (no async codegen target needs it yet)");
-    }
 }
 
 /// `var` hoisting prepass: collect `var` names declared anywhere in the
@@ -319,10 +329,26 @@ pub(crate) fn alloc_interp_closure(
     let this_idx = root_push(lexical_this.unwrap_or(f64::from_bits(NO_LEXICAL_THIS)));
     let global_idx = root_push(global);
     let intrinsics_idx = root_push(intrinsics);
-    let info = if prepared.kind == FnKind::ClassConstructor {
-        crate::fn_info!(unwind_in_tests super::class::class_ctor_thunk, 1; with_rest(0))
-    } else {
-        crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0))
+    let suspends = match &prepared.body {
+        InterpBody::Steps(program) => Some(program.kind),
+        _ => None,
+    };
+    let info = match suspends {
+        None if prepared.kind == FnKind::ClassConstructor => {
+            crate::fn_info!(unwind_in_tests super::class::class_ctor_thunk, 1; with_rest(0))
+        }
+        None => crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0)),
+        Some(Suspends::Async) => {
+            crate::fn_info!(async_thunk, 1; with_rest(0), with_flags(crate::closure::FN_ASYNC))
+        }
+        Some(Suspends::Generator) => {
+            crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0),
+                with_flags(crate::closure::FN_GENERATOR))
+        }
+        Some(Suspends::AsyncGenerator) => {
+            crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0),
+                with_flags(crate::closure::FN_ASYNC | crate::closure::FN_ASYNC_GENERATOR))
+        }
     };
     let closure = crate::closure::js_closure_alloc(info, 7);
     if closure.is_null() {
@@ -375,6 +401,19 @@ extern "C" fn interp_thunk(
     raw_args: f64,
 ) -> f64 {
     interp_thunk_impl(this, closure, raw_args)
+}
+
+/// The entry of an async function: what its parameters throw rejects. The body
+/// throws nothing, `coroutine::start` settles the promise.
+extern "C" fn async_thunk(
+    closure: *const crate::closure::ClosureHeader,
+    this: crate::closure::JsThis,
+    raw_args: f64,
+) -> f64 {
+    match crate::exception::catch_thrown(|| interp_thunk_impl(this, closure, raw_args)) {
+        Ok(promise) => promise,
+        Err(error) => super::coroutine::rejected(error.value()),
+    }
 }
 
 fn interp_thunk_impl(
@@ -559,6 +598,12 @@ fn invoke_closure_entered(
             hoist_fn_decls(&ctx, stmts, env_idx, true);
             let _ = exec_stmts(&ctx, stmts, env_idx);
         }
+        InterpBody::Steps(program) => {
+            root_set(
+                ret_idx,
+                super::coroutine::start_activation(&ctx, program.kind, callee_idx),
+            );
+        }
     }
 
     if let Some(class) = &fun.class {
@@ -584,9 +629,7 @@ pub(super) fn make_function(
     kind: FnKind,
     env_idx: usize,
 ) -> f64 {
-    if function.is_generator || function.is_async {
-        throw_unsupported("generator/async function");
-    }
+    let suspends = Suspends::of(function.is_async, function.is_generator);
     let fn_id = fn_id_for_node(ctx, function as *const ast::Function as usize, || {
         let params = perry_parser::function_parameter_patterns(function)
             .map(std::borrow::Cow::into_owned)
@@ -595,7 +638,7 @@ pub(super) fn make_function(
         let body = body.map(|body| body.stmts.clone()).unwrap_or_default();
         InterpFn {
             kind,
-            ..build_interp_fn(params, InterpBody::Block(body), ctx.strict)
+            ..build_suspending_fn(suspends, params, InterpBody::Block(body), ctx.strict)
         }
     });
     alloc_interp_closure(fn_id, root_get(env_idx), None, EvalRealm::of(ctx))
@@ -619,9 +662,7 @@ pub(super) fn make_named_function(
 }
 
 pub(super) fn make_arrow(ctx: &Ctx, arrow: &ast::ArrowExpr, env_idx: usize) -> f64 {
-    if arrow.is_generator || arrow.is_async {
-        throw_unsupported("generator/async arrow function");
-    }
+    let suspends = Suspends::of(arrow.is_async, arrow.is_generator);
     let fn_id = fn_id_for_node(ctx, arrow as *const ast::ArrowExpr as usize, || {
         let body = match arrow.body.as_ref() {
             ast::ArrowFunctionBody::FunctionBody(body) => InterpBody::Block(body.stmts.clone()),
@@ -629,7 +670,7 @@ pub(super) fn make_arrow(ctx: &Ctx, arrow: &ast::ArrowExpr, env_idx: usize) -> f
         };
         InterpFn {
             kind: FnKind::Arrow,
-            ..build_interp_fn(arrow.params.clone(), body, ctx.strict)
+            ..build_suspending_fn(suspends, arrow.params.clone(), body, ctx.strict)
         }
     });
     let this = root_get(ctx.this_idx);
@@ -647,7 +688,7 @@ pub(super) fn set_function_name(function: f64, name: &str) {
 /// Hoist `function f(...) {}` declarations of a statement list into the
 /// current scope (evaluated before any statement runs — ajv's serializers
 /// call later-declared helpers).
-fn hoist_fn_decls(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize, declare: bool) {
+pub(super) fn hoist_fn_decls(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize, declare: bool) {
     for stmt in stmts {
         if let ast::Stmt::Decl(ast::Decl::Fn(f)) = stmt {
             let name = f.ident.sym.to_string();
@@ -755,7 +796,7 @@ pub(crate) fn exec_direct_eval_stmts(
 /// sloppy-mode Annex B functions. A binding-free block can execute in its
 /// parent's already-rooted environment. Decide directly from the borrowed AST;
 /// nothing is prepared or retained between executions.
-fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
+pub(super) fn block_needs_environment(may_eval: bool, block: &ast::BlockStmt) -> bool {
     if block.stmts.iter().any(|stmt| {
         matches!(stmt, ast::Stmt::Decl(decl)
             if !matches!(decl, ast::Decl::Var(var) if var.kind == ast::VarDeclKind::Var))
@@ -763,7 +804,7 @@ fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
         return true;
     }
 
-    if !ctx.may_eval {
+    if !may_eval {
         return false;
     }
 
@@ -804,7 +845,7 @@ fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
 }
 
 fn exec_block_scope(ctx: &Ctx, block: &ast::BlockStmt, env_idx: usize) -> Flow {
-    if !block_needs_environment(ctx, block) {
+    if !block_needs_environment(ctx.may_eval, block) {
         return exec_stmts(ctx, &block.stmts, env_idx);
     }
     let child = env::env_new(root_get(env_idx));
@@ -869,15 +910,21 @@ pub(crate) fn exec_stmt(ctx: &Ctx, stmt: &ast::Stmt, env_idx: usize) -> Flow {
 
 fn exec_with(ctx: &Ctx, w: &ast::WithStmt, env_idx: usize) -> Flow {
     let object = eval_expr(ctx, &w.obj, env_idx);
+    let with_idx = root_push(with_scope(object, env_idx));
+    let flow = exec_stmt(ctx, &w.body, with_idx);
+    roots_truncate(with_idx);
+    flow
+}
+
+/// The scope of a `with` body.
+pub(super) fn with_scope(object: f64, env_idx: usize) -> f64 {
     if bridge::is_nullish(object) {
         bridge::throw_type_error("Cannot convert undefined or null to object");
     }
     let object_idx = root_push(crate::object::alloc::js_object_coerce(object));
-    let with_env = env::env_new_with(root_get(env_idx), root_get(object_idx));
-    let with_idx = root_push(with_env);
-    let flow = exec_stmt(ctx, &w.body, with_idx);
+    let scope = env::env_new_with(root_get(env_idx), root_get(object_idx));
     roots_truncate(object_idx);
-    flow
+    scope
 }
 
 fn exec_decl(ctx: &Ctx, decl: &ast::Decl, env_idx: usize) -> Flow {
@@ -1087,9 +1134,6 @@ fn exec_for_in(ctx: &Ctx, f: &ast::ForInStmt, env_idx: usize, label: Option<&str
 }
 
 fn exec_for_of(ctx: &Ctx, f: &ast::ForOfStmt, env_idx: usize, label: Option<&str>) -> Flow {
-    if f.is_await {
-        throw_unsupported("for await");
-    }
     let iterable = eval_expr(ctx, &f.right, env_idx);
     super::iterate::for_each(iterable, |value| {
         let value_idx = root_push(value);

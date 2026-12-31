@@ -196,6 +196,8 @@ pub(crate) use generator::{
 };
 pub(crate) use generator::{intrinsic_sync_step_kind, resume_intrinsic_sync_step};
 pub use generator::{js_generator_attach_closure_prototype, js_generator_attach_prototype};
+#[cfg(feature = "dyn-eval")]
+pub(crate) use generator_state::STEP_YIELD;
 pub(crate) use generator_state::js_generator_set_slot;
 pub(crate) use generator_state::{
     STEP_DONE, STEP_INNER_RESULT, fixed_generator_state, install_class_symbol_method,

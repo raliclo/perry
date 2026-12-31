@@ -142,6 +142,10 @@ pub(crate) use state::{
 };
 
 // ── prototype_objects.rs ────────────────────────────────────────────────────
+#[cfg(any(test, feature = "dyn-eval"))]
+pub(crate) use prototype_objects::SYNTHETIC_CLASS_ID_END;
+#[cfg(test)]
+pub(crate) use prototype_objects::test_alloc_synthetic_class_id;
 pub use prototype_objects::{
     NEXT_SYNTHETIC_CLASS_ID, js_set_function_prototype, js_set_prototype_property,
 };
@@ -152,8 +156,6 @@ pub(crate) use prototype_objects::{
     resolve_proto_chain_field_with_receiver, resolve_proto_chain_symbol,
     synthetic_class_prototype_object,
 };
-#[cfg(test)]
-pub(crate) use prototype_objects::{SYNTHETIC_CLASS_ID_END, test_alloc_synthetic_class_id};
 
 // ── class_meta.rs ───────────────────────────────────────────────────────────
 #[cfg(test)]

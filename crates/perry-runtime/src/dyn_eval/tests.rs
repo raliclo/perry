@@ -430,19 +430,6 @@ fn unsupported_construct_diagnostic_names_the_construct() {
 }
 
 #[test]
-fn generator_body_rejected_at_construction() {
-    let result = catch_throw(|| dyn_fn(&["return function* g() { yield 1; }"]));
-    // Lazy or eager, it must throw with the construct named. (Nested fn
-    // expressions are checked at evaluation.)
-    let exc = match result {
-        Err(e) => e,
-        Ok(f) => catch_throw(|| call(f, &[])).expect_err("generator must be rejected"),
-    };
-    let msg = error_message(exc);
-    assert!(msg.contains("generator"), "got: {msg}");
-}
-
-#[test]
 fn a_named_member_is_the_computed_one() {
     for (value, names) in [
         (
@@ -1349,19 +1336,49 @@ fn class_expression_extends_non_constructor_throws() {
 fn run(body: &str) -> String {
     match catch_throw(|| call(dyn_fn(&[body]), &[])) {
         Ok(value) => bridge::to_rust_string(value),
-        Err(error) => format!(
-            "{}: {}",
-            as_str(bridge::get_member(error, "name")),
-            error_message(error)
-        ),
+        Err(error) => error_text(error),
+    }
+}
+
+fn error_text(error: f64) -> String {
+    format!(
+        "{}: {}",
+        as_str(bridge::get_member(error, "name")),
+        error_message(error)
+    )
+}
+
+/// [`run`] of a body that can return a promise: what it settles with.
+fn run_settled(body: &str) -> String {
+    use crate::promise::{Promise, PromiseState};
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let value = match catch_throw(|| call(dyn_fn(&[body]), &[])) {
+        Ok(value) => scope.root_nanbox_f64(value),
+        Err(error) => return error_text(error),
+    };
+    if crate::promise::js_value_is_promise(value.get_nanbox_f64()) == 0 {
+        return bridge::to_rust_string(value.get_nanbox_f64());
+    }
+    let promise = || crate::value::js_nanbox_get_pointer(value.get_nanbox_f64()) as *const Promise;
+    crate::promise::js_promise_run_microtasks();
+    // SAFETY: a rooted promise.
+    unsafe {
+        match (*promise()).state {
+            PromiseState::Fulfilled => bridge::to_rust_string((*promise()).value),
+            PromiseState::Rejected => error_text((*promise()).reason),
+            PromiseState::Pending => "pending".to_string(),
+        }
     }
 }
 
 macro_rules! cases_test {
     ($name:ident, $body:expr, $expected:expr) => {
+        cases_test!(run, $name, $body, $expected);
+    };
+    ($run:ident, $name:ident, $body:expr, $expected:expr) => {
         #[test]
         fn $name() {
-            assert_eq!(run($body), $expected);
+            assert_eq!($run($body), $expected);
         }
     };
 }
@@ -1388,6 +1405,8 @@ fn direct_eval_runs_an_inline_source() {
     assert_eq!(run(source), 2.0);
     assert_eq!(run(num(5.0)), 5.0);
 }
+#[path = "coroutine_tests.rs"]
+mod coroutine_tests;
 #[path = "iteration_tests.rs"]
 mod iteration_tests;
 

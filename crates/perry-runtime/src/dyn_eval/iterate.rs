@@ -22,11 +22,36 @@ pub(super) struct Iteration {
 
 impl Iteration {
     pub(super) fn of(iterable: f64) -> Self {
+        Self::open(iterable, false)
+    }
+
+    pub(super) fn open(iterable: f64, is_async: bool) -> Self {
+        if is_async {
+            let iter_idx = root_push(crate::array::js_get_async_iterator(iterable));
+            let next = bridge::get_member(root_get(iter_idx), "next");
+            return Self::resume(root_get(iter_idx), next);
+        }
         let iter_idx = root_push(crate::symbol::js_get_iterator(iterable));
         // SAFETY: a live iterator.
         let next = unsafe { crate::array::js_iterator_next_method(root_get(iter_idx)) };
         let next_idx = root_push(next);
         Self { iter_idx, next_idx }
+    }
+
+    /// The iteration these values belong to.
+    pub(super) fn resume(iter: f64, next: f64) -> Self {
+        Self {
+            iter_idx: root_push(iter),
+            next_idx: root_push(next),
+        }
+    }
+
+    pub(super) fn iterator(&self) -> f64 {
+        root_get(self.iter_idx)
+    }
+
+    pub(super) fn next_method(&self) -> f64 {
+        root_get(self.next_idx)
     }
 
     pub(super) fn step(&self) -> Option<f64> {

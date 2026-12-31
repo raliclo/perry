@@ -893,7 +893,7 @@ pub extern "C" fn js_async_step_done(value: f64, step_closure: ClosurePtr) -> *m
         // Mirror `js_promise_resolved`'s adoption probes here, but settle
         // the existing `trap_next` instead of allocating a fresh promise
         // so the runner's self-chain fast path still fires.
-        // #7497: `resolve_trap_next_with_adoption` settles the promise, which
+        // #7497: `resolve_with_adoption` settles the promise, which
         // can enqueue jobs and allocate — and the RETURN VALUE of this function
         // is that same promise. Returning the pre-call copy hands the async
         // state machine a from-space `GC_TYPE_PROMISE`;
@@ -905,7 +905,7 @@ pub extern "C" fn js_async_step_done(value: f64, step_closure: ClosurePtr) -> *m
         // Pass the RE-READ address, not `trap.trap_next`: leaving the pre-root
         // copy nameable is exactly the shape this whole PR is about, and the
         // rooting above is not a licence to keep using the old binding.
-        resolve_trap_next_with_adoption(unboxed_promise(&target_h), value_h.get_nanbox_f64());
+        resolve_with_adoption(unboxed_promise(&target_h), value_h.get_nanbox_f64());
         unboxed_promise(&target_h)
     } else {
         bump(&MT_STEP_DONE_REUSE_MISS);
@@ -943,7 +943,7 @@ pub extern "C" fn js_async_step_done(value: f64, step_closure: ClosurePtr) -> *m
 /// inner promise into the outer result promise (Issue #4828). Mirrors the
 /// adoption arms of `js_promise_resolved`, but resolves an existing
 /// `target` rather than constructing a new one.
-fn resolve_trap_next_with_adoption(target: *mut Promise, value: f64) {
+pub(crate) fn resolve_with_adoption(target: *mut Promise, value: f64) {
     // Primitives can never be a promise/thenable — settle directly.
     if is_definitely_primitive(value) {
         js_promise_resolve(target, value);
