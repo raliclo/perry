@@ -1,0 +1,58 @@
+diff --git a/crates/perry-runtime/src/object/layout_probe/inherited.rs b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+index 67dd4ca3ce6..65d9cad4689 100644
+--- a/crates/perry-runtime/src/object/layout_probe/inherited.rs
++++ b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+@@ -143,7 +143,7 @@ pub(super) unsafe fn link_of(
+ }
+ 
+ /// [`link_of`]; with `CALLS` false the two arms that call out (a record-held
+-/// link, a class identity's word) answer `None` instead, and the caller
++/// link, the word of a class that is not a compiled one) answer `None`, and the caller
+ /// finishes them with [`link_called`] out of line, so its own path keeps
+ /// to a leaf's registers.
+ #[inline(always)]
+@@ -189,7 +189,9 @@ unsafe fn link_of_in<const CALLS: bool>(
+             || (super::super::PROTO_ID_CLASS..super::super::PROTO_ID_MIXED).contains(&pid)
+         {
+             if !CALLS {
+-                return None;
++                let words = *(dir.add(FLAT_BASE_OFFSET + 24) as *const *const u8);
++                return super::super::shapes_prototype::compiled_class_word_in(words, pid)
++                    .map(link_of_bits);
+             }
+             return Some(link_called(dir, cur, pid));
+         }
+diff --git a/crates/perry-runtime/src/object/shapes_prototype.rs b/crates/perry-runtime/src/object/shapes_prototype.rs
+index 6177dd5efde..47823458de6 100644
+--- a/crates/perry-runtime/src/object/shapes_prototype.rs
++++ b/crates/perry-runtime/src/object/shapes_prototype.rs
+@@ -364,6 +364,29 @@ pub(crate) unsafe fn identity_word_slot_in(word_dir: *const u8, proto_id: u64) -
+         .map(|page| &page.words[index & PAGE_MASK] as *const u64 as *mut u64)
+ }
+ 
++/// The word of `proto_id` when it is a compiled class's identity: the one
++/// band of [`identity_word_slot_in`] whose index is the class id itself, so a
++/// read leaf that inlines it keeps to caller-saved registers.
++///
++/// # Safety
++/// `word_dir` is null or as in [`identity_word_slot_in`].
++#[inline(always)]
++pub(crate) unsafe fn compiled_class_word_in(word_dir: *const u8, proto_id: u64) -> Option<u64> {
++    let index = proto_id.wrapping_sub(PROTO_ID_CLASS);
++    if index.wrapping_sub(1) >= u64::from(crate::object::class_value::FIRST_RUNTIME_CLASS_ID) - 1
++        || word_dir.is_null()
++    {
++        return None;
++    }
++    let dir = &*(word_dir as *const WordDir).add(2);
++    let page = index as usize >> PAGE_SHIFT;
++    if page >= dir.len.get() {
++        return None;
++    }
++    let page = (*dir.pages.get().add(page)).as_ref()?;
++    Some(page.words[index as usize & PAGE_MASK])
++}
++
+ /// The address of identity `proto_id`'s word in this agent, if it was ever
+ /// written. Two loads; no `state()` fetch.
+ #[inline]

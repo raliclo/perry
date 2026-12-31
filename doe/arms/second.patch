@@ -1,0 +1,50 @@
+diff --git a/crates/perry-runtime/src/object/chain_desc.rs b/crates/perry-runtime/src/object/chain_desc.rs
+index 38f73c9e930..0e7bfeb2544 100644
+--- a/crates/perry-runtime/src/object/chain_desc.rs
++++ b/crates/perry-runtime/src/object/chain_desc.rs
+@@ -247,6 +247,21 @@ impl ChainDesc {
+         None
+     }
+ 
++    /// The second bucket's answer, when the first ([`Self::lookup_first`])
++    /// holds another key that is no text. None = `lookup_rest` decides.
++    #[inline(always)]
++    pub(crate) unsafe fn lookup_second(
++        d: *const ChainDesc,
++        key_bits: u64,
++        hash: u64,
++    ) -> Option<Found> {
++        let e = Self::entries(d).add(hash as usize & (*d).mask as usize);
++        if (*e).act == act::TEXT {
++            return None;
++        }
++        Self::lookup_first(d, key_bits, hash.wrapping_add(1))
++    }
++
+     /// The probe past the first bucket, whose key is neither `key_bits` nor
+     /// empty: its TEXT test, then the next buckets in order, as in `lookup`.
+     #[cold]
+diff --git a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+index 689b3dbef85..e197ba362a3 100644
+--- a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
++++ b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+@@ -901,13 +901,17 @@ pub(super) unsafe fn read(
+     key_bits: u64,
+     hash: u64,
+ ) -> f64 {
+-    match ChainDesc::lookup_first(d, key_bits, hash) {
++    let found = match ChainDesc::lookup_first(d, key_bits, hash) {
++        None => ChainDesc::lookup_second(d, key_bits, hash),
++        found => found,
++    };
++    match found {
+         Some(f) => answer(dir, cur, next, d, f, key_bits, hash),
+         None => read_rest(dir, cur, next, d, key_bits, hash),
+     }
+ }
+ 
+-/// [`read`] past the desc's first bucket: the rest of the probe, then the
++/// [`read`] past the desc's first two buckets: the rest of the probe, then the
+ /// same answer. Out of line, so the leaf saves no registers for the probe.
+ #[cold]
+ #[inline(never)]

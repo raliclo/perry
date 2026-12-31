@@ -1,0 +1,138 @@
+diff --git a/crates/perry-runtime/src/object/chain_desc.rs b/crates/perry-runtime/src/object/chain_desc.rs
+index 38f73c9e930..0e7bfeb2544 100644
+--- a/crates/perry-runtime/src/object/chain_desc.rs
++++ b/crates/perry-runtime/src/object/chain_desc.rs
+@@ -247,6 +247,21 @@ impl ChainDesc {
+         None
+     }
+ 
++    /// The second bucket's answer, when the first ([`Self::lookup_first`])
++    /// holds another key that is no text. None = `lookup_rest` decides.
++    #[inline(always)]
++    pub(crate) unsafe fn lookup_second(
++        d: *const ChainDesc,
++        key_bits: u64,
++        hash: u64,
++    ) -> Option<Found> {
++        let e = Self::entries(d).add(hash as usize & (*d).mask as usize);
++        if (*e).act == act::TEXT {
++            return None;
++        }
++        Self::lookup_first(d, key_bits, hash.wrapping_add(1))
++    }
++
+     /// The probe past the first bucket, whose key is neither `key_bits` nor
+     /// empty: its TEXT test, then the next buckets in order, as in `lookup`.
+     #[cold]
+diff --git a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+index 689b3dbef85..29ac4af5d62 100644
+--- a/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
++++ b/crates/perry-runtime/src/object/layout_probe/chain_glue.rs
+@@ -543,6 +543,14 @@ unsafe fn own_keys_why(n: *mut ChainNode, out: &mut Vec<OwnKey>) -> u8 {
+                         } else {
+                             NO_LOAD
+                         }
++                    } else if act == act::DATA_INLINE
++                        && load == NO_LOAD
++                        && positional_layout(&*r)
++                        && !(*r).object_kind().is_function_layout()
++                    {
++                        // An unindexed list names no load for a spilled key.
++                        let keys = (*r).keys as usize as *const crate::array::ArrayHeader;
++                        spill_slot(&*r, keys, pos).map_or(NO_LOAD, |slot| SPILL_LOAD | slot)
+                     } else {
+                         load
+                     };
+@@ -901,13 +909,17 @@ pub(super) unsafe fn read(
+     key_bits: u64,
+     hash: u64,
+ ) -> f64 {
+-    match ChainDesc::lookup_first(d, key_bits, hash) {
++    let found = match ChainDesc::lookup_first(d, key_bits, hash) {
++        None => ChainDesc::lookup_second(d, key_bits, hash),
++        found => found,
++    };
++    match found {
+         Some(f) => answer(dir, cur, next, d, f, key_bits, hash),
+         None => read_rest(dir, cur, next, d, key_bits, hash),
+     }
+ }
+ 
+-/// [`read`] past the desc's first bucket: the rest of the probe, then the
++/// [`read`] past the desc's first two buckets: the rest of the probe, then the
+ /// same answer. Out of line, so the leaf saves no registers for the probe.
+ #[cold]
+ #[inline(never)]
+@@ -1078,6 +1090,14 @@ unsafe fn read_hit_rest(
+     // republish (and so free) the desc that holds it.
+     let (holder, loc, load, entry_act) = ((*e).holder, (*e).loc, (*e).load, (*e).act);
+     let h = obj_of(holder);
++    if entry_act != act::ACCESSOR && load & SPILL_LOAD != 0 && load != NO_LOAD {
++        // The entry names the spill slot: the holder's record is not needed.
++        let slot = (load & !SPILL_LOAD) as usize;
++        return match crate::object::spill::spill_get_present(h as usize, slot) {
++            Some(bits) => f64::from_bits(bits),
++            None => read_at(dir, cur, node, holder, key_bits, hash),
++        };
++    }
+     let r = record_of(dir, LayoutWord((*h).parent_class_id));
+     if entry_act == act::ACCESSOR {
+         return pair_bits(h, r, loc, load).map_or_else(hole, |bits| pair_answer(bits));
+diff --git a/crates/perry-runtime/src/object/layout_probe/inherited.rs b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+index 67dd4ca3ce6..65d9cad4689 100644
+--- a/crates/perry-runtime/src/object/layout_probe/inherited.rs
++++ b/crates/perry-runtime/src/object/layout_probe/inherited.rs
+@@ -143,7 +143,7 @@ pub(super) unsafe fn link_of(
+ }
+ 
+ /// [`link_of`]; with `CALLS` false the two arms that call out (a record-held
+-/// link, a class identity's word) answer `None` instead, and the caller
++/// link, the word of a class that is not a compiled one) answer `None`, and the caller
+ /// finishes them with [`link_called`] out of line, so its own path keeps
+ /// to a leaf's registers.
+ #[inline(always)]
+@@ -189,7 +189,9 @@ unsafe fn link_of_in<const CALLS: bool>(
+             || (super::super::PROTO_ID_CLASS..super::super::PROTO_ID_MIXED).contains(&pid)
+         {
+             if !CALLS {
+-                return None;
++                let words = *(dir.add(FLAT_BASE_OFFSET + 24) as *const *const u8);
++                return super::super::shapes_prototype::compiled_class_word_in(words, pid)
++                    .map(link_of_bits);
+             }
+             return Some(link_called(dir, cur, pid));
+         }
+diff --git a/crates/perry-runtime/src/object/shapes_prototype.rs b/crates/perry-runtime/src/object/shapes_prototype.rs
+index 6177dd5efde..47823458de6 100644
+--- a/crates/perry-runtime/src/object/shapes_prototype.rs
++++ b/crates/perry-runtime/src/object/shapes_prototype.rs
+@@ -364,6 +364,29 @@ pub(crate) unsafe fn identity_word_slot_in(word_dir: *const u8, proto_id: u64) -
+         .map(|page| &page.words[index & PAGE_MASK] as *const u64 as *mut u64)
+ }
+ 
++/// The word of `proto_id` when it is a compiled class's identity: the one
++/// band of [`identity_word_slot_in`] whose index is the class id itself, so a
++/// read leaf that inlines it keeps to caller-saved registers.
++///
++/// # Safety
++/// `word_dir` is null or as in [`identity_word_slot_in`].
++#[inline(always)]
++pub(crate) unsafe fn compiled_class_word_in(word_dir: *const u8, proto_id: u64) -> Option<u64> {
++    let index = proto_id.wrapping_sub(PROTO_ID_CLASS);
++    if index.wrapping_sub(1) >= u64::from(crate::object::class_value::FIRST_RUNTIME_CLASS_ID) - 1
++        || word_dir.is_null()
++    {
++        return None;
++    }
++    let dir = &*(word_dir as *const WordDir).add(2);
++    let page = index as usize >> PAGE_SHIFT;
++    if page >= dir.len.get() {
++        return None;
++    }
++    let page = (*dir.pages.get().add(page)).as_ref()?;
++    Some(page.words[index as usize & PAGE_MASK])
++}
++
+ /// The address of identity `proto_id`'s word in this agent, if it was ever
+ /// written. Two loads; no `state()` fetch.
+ #[inline]
