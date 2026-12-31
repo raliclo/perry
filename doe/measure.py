@@ -25,7 +25,7 @@ S, P = "server", "program"
 LOADS = {
     "http-fixed":     (1, S, "server", "fixed", "/", 80000, (300, 2000), (3000, 1500)),
     "http-json":      (1, S, "server", "json", "/api/echo?q=#", 50000, (300, 2000), (3000, 1500)),
-    "http-web":       (2, S, "server", "web", "/api/echo?q=#", 20000, (300, 1500), (3000, 1500)),
+    "http-web":       (2, S, "server", "web", "/api/echo?q=#", 40000, (300, 1500), (3000, 1500)),
     "next-api":       (1, S, "next", "", "/api/echo?q=#", 6000, (30, 300), (600, 300)),
     "next-db":        (2, S, "next", "", "/api/db?q=#", 5000, (30, 300), (600, 300)),
     "next-page":      (3, S, "next", "", "/item/#", 2000, (30, 100), (400, 150)),
@@ -68,11 +68,11 @@ def command(arm, load):
     return (["node", f"{prog}.cjs"] if js else [f"{home}/{prog}"]) + ([mode] if kind == P else []), home
 
 
-def launch(arm, load, args=(), tool=(), port=4700, cpu=SERVER, node_flags=(), **more):
+def launch(arm, load, args=(), tool=(), port=4700, cpu=SERVER, node_flags=(), out=None, **more):
     cmd, cwd = command(arm, load)
     if cmd[0] == "node": cmd = [shutil.which("node"), *node_flags, *cmd[1:]]
     env = {**os.environ, "NODE_ENV": "production", "HOSTNAME": "127.0.0.1", "PORT": str(port), "MODE": LOADS[load][3], "TZ": "UTC", "WIRE": cwd + "/wire", **more}
-    p = subprocess.Popen(["taskset", "-c", cpu, *tool, *cmd, *map(str, args)], cwd=cwd, env=env, stdout=subprocess.PIPE if LOADS[load][1] == P else subprocess.DEVNULL, stderr=open(f"/tmp/err-{port}", "w"), text=True)
+    p = subprocess.Popen(["taskset", "-c", cpu, *tool, *cmd, *map(str, args)], cwd=cwd, env=env, stdout=out or subprocess.PIPE if LOADS[load][1] == P else subprocess.DEVNULL, stderr=open(f"/tmp/err-{port}", "w"), text=True)
     if LOADS[load][1] == S: ready(p, port, LOADS[load][4].replace("#", "0"), 900 if tool else 60)
     return p
 
@@ -133,7 +133,7 @@ def until(p, word):
 
 def one(arm, load, n, port=4700, around=None, **more):
     """One measured run of n operations. around(p) starts a tool at the start of the measured part and returns the function that ends it."""
-    warm = max(1, n // 3)
+    warm = n        # as long as the measured part, so that little of Node's compiling is left in it
     if LOADS[load][1] == S:
         p = launch(arm, load, port=port, **more); drive(load, warm, port)
         end = around(p) if around else None; u, s = cpu(p); got = drive(load, n, port); u2, s2 = cpu(p)
@@ -158,8 +158,11 @@ def record(what, f):
 def check():
     def answers(arm, load):
         if LOADS[load][1] == P:
-            p = launch(arm, load, (1, 1), CHECK="1"); text = p.communicate(timeout=300)[0]
+            # Into a file: a program that exits loses what a pipe has not taken yet.
+            with open("/tmp/answers", "w") as f: p = launch(arm, load, (1, 1), out=f, CHECK="1"); p.wait(timeout=300)
+            text = open("/tmp/answers").read()
             if p.returncode: raise Failed(f"exit {p.returncode}: {open('/tmp/err-4700').read()[-800:]}")
+            if len(text.splitlines()) != 5: raise Failed(f"{len(text.splitlines())} answers instead of 5")
             return text.splitlines()
         p, out = launch(arm, load), []
         for i in range(97):

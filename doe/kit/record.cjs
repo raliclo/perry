@@ -6,6 +6,7 @@ const { queries } = require('./queries.cjs')
 async function main() {
   const client = new pg.Client()
   await client.connect()
+  await client.query("SET TIME ZONE 'UTC'")
   for (const kind of ['100', '1000']) {
     const parts = []
     const keep = (chunk) => parts.push(Buffer.from(chunk))

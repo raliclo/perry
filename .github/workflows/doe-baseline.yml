@@ -11,7 +11,7 @@ env:
   # The one line to edit: a branch or a commit of this fork to measure against main. 'main' measures main twice (A/A): the noise.
   SECOND_REF: 'main'
   # Empty, or the id of an earlier run whose programs are measured again without a build.
-  REUSE_RUN: ''
+  REUSE_RUN: '52977155180'
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
@@ -61,6 +61,7 @@ jobs:
   # The scripts with Node in all three arms, while Perry is being built: an error in them shows early.
   selftest:
     needs: plan
+    if: needs.plan.outputs.build != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services: &pg
@@ -111,8 +112,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash doe/apps.sh apps "$PWD/target/release"
-          mkdir up; tar -cf - apps | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
+          bash doe/apps.sh apps/${{ matrix.of.arm }} "$PWD/target/release"
+          mkdir up; tar -cf - apps/${{ matrix.of.arm }} | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
       - uses: ./.github/actions/perry/actions/upload-artifact
         with: { name: 'apps-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
 
@@ -132,6 +133,7 @@ jobs:
       - *hw
       - *node
       - name: The programs
+        id: ready
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,24 +143,27 @@ jobs:
         run: |
           set -euo pipefail
           bash doe/setup.sh; mkdir apps
-          get() { gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n apps-$1 -D down-$1; zstd -dc down-$1/apps.tar.zst | tar -xf - -C down-$1; mv down-$1/apps apps/$1; rm -r down-$1; }
+          get() { gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n apps-$1 -D down-$1; zstd -dc down-$1/apps.tar.zst | tar -xf - -C down-$1; if [ -d down-$1/apps/$1 ]; then mv down-$1/apps/$1 apps/$1; else mv down-$1/apps apps/$1; fi; rm -r down-$1; }
+          # Run 52977155180 compiled its Next server in apps/next.
+          ln -s a/next apps/next
           get a; if [ "$A" = "$B" ]; then cp -R apps/a apps/b; else get b; fi
+          for arm in a b; do cp doe/kit/wire/*.bin apps/$arm/wire/; done
           docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
-          mkdir wire; node apps/a/record.cjs wire; cmp wire/100.bin doe/kit/wire/100.bin; cmp wire/1000.bin doe/kit/wire/1000.bin
           printf '{"a":"%s","b":"%s","node":"26.12.1"}\n' "$A" "$B" > results/arms.json
+          mkdir wire; node apps/a/record.cjs wire; cmp wire/100.bin doe/kit/wire/100.bin; cmp wire/1000.bin doe/kit/wire/1000.bin
       - name: Answers
         run: python3 doe/measure.py check apps results/check.json --shard ${{ matrix.block }}
       - name: Time
-        if: '!cancelled()'
-        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 5 --minutes 26
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 28
       - name: Memory
-        if: '!cancelled()'
-        run: python3 doe/measure.py memory apps results/memory.json --seed ${{ matrix.block }} --shard ${{ matrix.block }} --rounds 3 --minutes 12
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: python3 doe/measure.py memory apps results/memory.json --seed ${{ matrix.block }} --shard ${{ matrix.block }} --rounds 3 --minutes 14
       - name: Profile
-        if: '!cancelled()'
+        if: '!cancelled() && steps.ready.outcome == ''success'''
         run: python3 doe/measure.py profile apps results/profile.json --shard ${{ matrix.block }} --minutes 8
       - name: Instructions
-        if: '!cancelled()'
+        if: '!cancelled() && steps.ready.outcome == ''success'''
         run: python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 12
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()

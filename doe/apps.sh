@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# apps.sh OUT [PERRY_DIR]: every program of the baseline in OUT. The Node side always; compiled with PERRY_DIR/perry when it is given.
+# apps.sh OUT [PERRY_DIR]: every program of the baseline in OUT, the folder it will run in: the compiled server keeps its path. The Node side always; compiled with PERRY_DIR/perry when it is given.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd); mkdir -p "$1"; out=$(cd "$1" && pwd); perry=${2:+$2/perry}
 cp -R "$here"/kit/. "$out"; cd "$out"; npm ci --ignore-scripts --no-audit --no-fund
