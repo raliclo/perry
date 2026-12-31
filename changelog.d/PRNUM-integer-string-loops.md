@@ -1,0 +1,1 @@
+A loop that computes bounded integers from `charCodeAt` and `length` of a string, such as `h = (h * 33 + s.charCodeAt(i)) & 0xffffff`, runs on 64-bit integers, for ASCII and other strings, when its values and strings pass one test in front of it.
