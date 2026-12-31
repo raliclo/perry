@@ -25,6 +25,10 @@ pub(crate) const LEAD_MAX: usize = 4;
 /// An ASCII set: bit `b` of the 128 is unit `b`.
 pub(crate) type AsciiSet = [u64; 2];
 
+/// Set in the published length when a match can begin only at the subject's
+/// start (`^` without `m`): the run is then read there and nowhere else.
+pub(crate) const LEAD_AT_START: u8 = 0x80;
+
 const DIGITS: AsciiSet = [0x03ff_0000_0000_0000, 0];
 
 #[inline(always)]
@@ -177,7 +181,14 @@ fn top_level_alternation(source: &[u8]) -> bool {
     false
 }
 
-/// The run for `source` compiled with canonical `flags`, and its length.
+/// The run for `source` compiled with canonical `flags`, and its length, with
+/// [`LEAD_AT_START`] when only the subject's start can hold it.
+///
+/// Behind `^`, terms that may be absent (`X?`, `X*`) join the set of the first
+/// required one: `^-?\d+` begins with `-` or a digit. The run then ends, for
+/// the second unit depends on which term took the first. Elsewhere such a term
+/// ends the derivation: the wider set would be searched for in the whole
+/// subject and seldom exclude it.
 pub(crate) fn derive(source: &[u8], flags: &str) -> ([AsciiSet; LEAD_MAX], u8) {
     let mut sets = [[0u64; 2]; LEAD_MAX];
     let sets_v = flags.contains('v');
@@ -188,6 +199,8 @@ pub(crate) fn derive(source: &[u8], flags: &str) -> ([AsciiSet; LEAD_MAX], u8) {
     }
     // `^` consumes nothing; the run starts after it, with or without `m`.
     let mut at = usize::from(source.first() == Some(&b'^'));
+    let at_start = at == 1 && !flags.contains('m');
+    let mut optional = [0u64; 2];
     let mut len = 0;
     while len < LEAD_MAX {
         let Some((set, next)) = term(source, at, sets_v) else {
@@ -202,8 +215,20 @@ pub(crate) fn derive(source: &[u8], flags: &str) -> ([AsciiSet; LEAD_MAX], u8) {
             set
         };
         match source.get(next) {
+            Some(b'?' | b'*') if at_start && len == 0 => {
+                optional[0] |= set[0];
+                optional[1] |= set[1];
+                // A lazy quantifier admits the same units.
+                at = next + 1 + usize::from(source.get(next + 1) == Some(&b'?'));
+            }
             // The term may occur zero times, or a count follows: not required.
             Some(b'?' | b'*' | b'{') => break,
+            // Required, behind terms that may be absent.
+            _ if optional != [0, 0] => {
+                sets[0] = [set[0] | optional[0], set[1] | optional[1]];
+                len = 1;
+                break;
+            }
             // At least once; what follows may be this term again.
             Some(b'+') => {
                 sets[len] = set;
@@ -217,15 +242,28 @@ pub(crate) fn derive(source: &[u8], flags: &str) -> ([AsciiSet; LEAD_MAX], u8) {
             }
         }
     }
+    if at_start && len != 0 {
+        return (sets, len as u8 | LEAD_AT_START);
+    }
     (sets, len as u8)
 }
+
+/// The longest subject of unknown encoding [`excludes`] reads for a run that
+/// only the start can hold.
+const UNPROVEN_MAX: usize = 64;
 
 /// Whether no position of `bytes` starts the run, so the pattern cannot match
 /// this subject from any start. `valid` says the bytes are known valid WTF-8;
 /// otherwise only an all-ASCII subject is decided.
 #[inline]
 pub(crate) fn excludes(sets: &[AsciiSet; LEAD_MAX], len: u8, bytes: &[u8], valid: bool) -> bool {
-    let k = len as usize;
+    let k = (len & !LEAD_AT_START) as usize;
+    if len & LEAD_AT_START != 0 {
+        let begins = bytes.len() >= k && (0..k).all(|j| has(&sets[j], bytes[j]));
+        // A long subject whose encoding is not known yet is left to the
+        // search, which records it once: this would read it on every call.
+        return !begins && (valid || (bytes.len() <= UNPROVEN_MAX && bytes.is_ascii()));
+    }
     if k == 0 || (!valid && !bytes.is_ascii()) {
         return false;
     }
@@ -336,7 +374,8 @@ mod tests {
 
     fn run(source: &str, flags: &str) -> Vec<String> {
         let (sets, len) = derive(source.as_bytes(), flags);
-        sets[..len as usize]
+        assert!(len & LEAD_AT_START == 0 || (source.starts_with('^') && !flags.contains('m')));
+        sets[..(len & !LEAD_AT_START) as usize]
             .iter()
             .map(|set| {
                 (0u8..128)
@@ -383,6 +422,54 @@ mod tests {
         assert_eq!(run(r"\+", "v"), ["+"]);
         assert_eq!(run("[a-c-]x", ""), ["-abc", "x"]);
         assert_eq!(run(r"[\]\-]", ""), ["-]"]);
+    }
+
+    #[test]
+    fn optional_terms_behind_the_start_join_the_first_required_one() {
+        assert_eq!(run("^-?infinity$", ""), ["-i"]);
+        assert_eq!(run(r"^[+-]?\d+$", ""), ["+-0123456789"]);
+        assert_eq!(run("^a*?b??c+", ""), ["abc"]);
+        assert_eq!(run("^-?k", "i"), ["-Kk"]);
+        assert!(run("^-?k", "iu").is_empty());
+        for none in [
+            "^-?",
+            "^a*$",
+            "^-?(a)",
+            "^-?a{0,1}b",
+            "^-?.",
+            "^a?|b",
+            "^-?a?",
+        ] {
+            assert!(run(none, "").is_empty(), "{none}");
+        }
+        assert!(run("^-?a", "m").is_empty());
+        assert!(run("-?a", "").is_empty());
+        assert_eq!(derive(b"^ab", "").1, 2 | LEAD_AT_START);
+        assert_eq!(derive(b"^ab", "m").1, 2);
+        assert_eq!(derive(b"^", "").1, 0);
+    }
+
+    #[test]
+    fn a_run_at_the_start_is_read_there_only() {
+        let (sets, len) = derive(b"^-?infinity$", "");
+        assert!(!excludes(&sets, len, b"-infinity", false));
+        assert!(!excludes(&sets, len, b"infinity", false));
+        assert!(excludes(&sets, len, b"2026-01-01 infinity", false));
+        assert!(excludes(&sets, len, b"", false));
+        assert!(!excludes(&sets, len, b"-2026", false));
+        // Non-ASCII bytes decide only when the encoding is known valid.
+        assert!(!excludes(&sets, len, "x\u{e9}".as_bytes(), false));
+        assert!(excludes(&sets, len, "x\u{e9}".as_bytes(), true));
+        assert!(excludes(&sets, len, "\u{e9}i".as_bytes(), true));
+        // Long text of unknown encoding is the search's.
+        assert!(!excludes(&sets, len, &[b'x'; 65], false));
+        assert!(excludes(&sets, len, &[b'x'; 65], true));
+        let (sets, len) = derive(b"^ab", "");
+        assert!(excludes(&sets, len, b"xab", false));
+        assert!(excludes(&sets, len, b"a", false));
+        assert!(!excludes(&sets, len, b"abc", false));
+        let (sets, len) = derive(b"^ab", "m");
+        assert!(!excludes(&sets, len, b"xab", false));
     }
 
     #[test]

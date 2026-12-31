@@ -931,6 +931,17 @@ pub(crate) fn search_builtin<'mem>(
         // changed (`compile` publishes new data).
         Start::Coerced(_, re, input) => (re, super::regexp_data_ptr(re), input),
     };
+    // Constant work for a run only the subject's start can hold. A run that
+    // may stand anywhere is not looked for: the search reads the same text.
+    if unsafe {
+        (*data).lead_len & super::perex_lead::LEAD_AT_START != 0
+            && super::perex_lead::excludes_header(&*data, input)
+    } {
+        if stateful {
+            store_last_index(re, 0)?;
+        }
+        return Ok(None);
+    }
     search_from(
         RawOperands {
             re,
