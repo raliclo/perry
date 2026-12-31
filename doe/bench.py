@@ -17,7 +17,7 @@ def run(cmd, env=None, timeout=900):
     return r, {'wall': w, 'cpu': e.ru_utime + e.ru_stime - b.ru_utime - b.ru_stime, 'instr': int(m.group(1)) if m else None}
 progs = {p: glob.glob(f'doe/src/{p}.*')[0] for p in ('one', 'issue', 'zod', 'three')}
 progs['loops'] = 'doe/loops.ts'
-sample = [f for i, f in enumerate(sorted(glob.glob('tests/parity/language/**/*.ts', recursive=True) + glob.glob('tests/parity/typescript/**/*.ts', recursive=True))) if i % 47 == 0]
+sample = [f for i, f in enumerate(sorted(glob.glob('tests/parity/language/**/*.ts', recursive=True) + glob.glob('tests/parity/typescript/**/*.ts', recursive=True))) if i % 120 == 0]
 res = {'compile': [], 'answers': {}, 'size': {}, 'stats': {}, 'runs': [], 'sample_files': len(sample)}
 def compile_(arm, name, src, facts=False):
     exe = f'bin/{arm}-{name}'
@@ -31,11 +31,11 @@ bad = set()
 for rnd in range(rounds):
     names = list(progs) + ['sample']
     for name in names:
-        if name == 'three' and rnd >= 4: continue
+        if name == 'three' and rnd >= 3: continue
         arms = list(ARMS); rng.shuffle(arms)
         for arm in arms:
             if name == 'sample':
-                if rnd >= 4: continue
+                if rnd >= 3: continue
                 tot = {'wall': 0, 'cpu': 0, 'instr': 0}
                 for i, f in enumerate(sample):
                     if f in bad: continue

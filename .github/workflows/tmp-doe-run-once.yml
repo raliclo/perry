@@ -12,34 +12,21 @@ env:
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }, { arch: mac, os: macos-15 }]
-    runs-on: ${{ matrix.on.os }}
+  mac:
+    runs-on: macos-15
     timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
         with: { persist-credentials: false, fetch-depth: 1 }
       - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
       - uses: ./.github/actions/setup-llvm23
-      - name: Check
-        run: cargo check --locked -p perry-codegen --lib --tests
-      - name: Build Perry (release) and the archives
-        run: cargo build-perry --locked --release && scripts/gc_call_effects/sidecars.sh target/release
+      - run: cargo build-perry --locked --release
       - name: Pack
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
-          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst; ls -la kit
+        run: mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt; tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
       - uses: actions/upload-artifact@v4
-        with: { name: 'kit-${{ matrix.on.arch }}', path: kit/, retention-days: 14 }
+        with: { name: kit-mac, path: kit/, retention-days: 14 }
 
   measure:
-    needs: build
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,13 +44,14 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with: { node-version-file: .node-version }
       - uses: actions/download-artifact@v4
-        with: { name: 'kit-${{ matrix.on.arch }}', path: kit }
+        with: { name: 'kit-${{ matrix.on.arch }}', path: kit, run-id: '52908847537', github-token: '${{ github.token }}' }
       - name: Measure
         shell: bash
         run: |
           set -euo pipefail
           mkdir p; zstd -dc kit/perry.tar.zst | tar -C p -xf -; export PERRY_RUNTIME_DIR=$PWD/p
           bash doe/sources.sh
+          if [ ${{ matrix.block }} = 1 ]; then sudo apt-get install -y -q valgrind > /dev/null; bash doe/count.sh p/perry | tee results/count.txt; fi
           python3 doe/bench.py p/perry results/result.json ${{ matrix.block }} 8
           python3 doe/sum.py results/result.json | tee results/sum.txt
       - uses: actions/upload-artifact@v4
@@ -71,8 +59,6 @@ jobs:
         with: { name: 'block-${{ matrix.on.arch }}-${{ matrix.block }}', path: results/, retention-days: 14 }
 
   cases:
-    needs: build
-    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +73,7 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with: { node-version-file: .node-version }
       - uses: actions/download-artifact@v4
-        with: { name: kit-x64, path: kit }
+        with: { name: kit-x64, path: kit, run-id: '52908847537', github-token: '${{ github.token }}' }
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Cases
         shell: bash
