@@ -1,0 +1,58 @@
+name: known reads, the final commit (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/foldproto5-1231']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  hunt:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on.os }}
+    timeout-minutes: 300
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" 227953d99608d55cc4fb23e2a579d169b1856342 ad8de2130ddf83586f5d5c9742ef8d700bdeca79 && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: The known-reads commit alone
+        run: git checkout -q ad8de2130ddf83586f5d5c9742ef8d700bdeca79 -- crates tests && git diff --cached --stat | tail -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Wrong-answer hunt
+        shell: bash
+        run: |
+          set -o pipefail; mkdir -p results; python3 doe/hunt.py $PWD/target/release results/hunt.json 2>&1 | tee results/hunt.txt
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: hunt-${{ matrix.on.arch }}
+          path: results/
+          retention-days: '14'
+
