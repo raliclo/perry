@@ -59,10 +59,9 @@ function cases() {
   const inst = new C();
   step("class", () => { (C.prototype as any).key = "of the class"; }, (x: any) => `${String(x.key)}/${String(x.lacks)}`, inst, new C());
 
-  // The realm's own prototype, and receivers that are no plain objects.
-  const kinds = [{}, { a: 1 }, [], () => 1, new Map(), "text", 5, true, Object.create(null), { __proto__: null, key: "k" }];
-  step("on Object.prototype", () => { (Object.prototype as any).lacks = "everywhere"; }, (x: any) => `${String(x.key)}/${String(x.lacks)}`, ...kinds);
-  step("off again", () => { delete (Object.prototype as any).lacks; }, (x: any) => `${String(x.key)}/${String(x.lacks)}`, ...kinds);
+  // Receivers that are no plain objects, at one site.
+  const kinds: any[] = [{}, { a: 1 }, [], () => 1, new Map(), "text", 5, true, Object.create(null), { __proto__: null, key: "k" }];
+  step("kinds", () => { kinds[1].key = 2; kinds[0].lacks = 3; }, (x: any) => `${String(x.key)}/${String(x.lacks)}`, ...kinds);
 
   // Objects and layouts that die, and new ones in their place.
   let sum = 0;

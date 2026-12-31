@@ -98,7 +98,7 @@ jobs:
           for a in arms/*/bin.tgz; do tar -xzf $a; done
           bad=0; for t in edge:inherited-reads-follow-prototype-changes site:read-site-follows-changes; do
             node tests/parity/language/object/${t#*:}.ts > node.txt
-            for b in bin/*.${t%%:*}; do for i in 1 2 3; do $b > got.txt && cmp node.txt got.txt && echo "same $b" || { echo "::error::other $b"; diff node.txt got.txt | head -20; bad=1; }; done; done
+            for b in bin/*.${t%%:*}; do for i in 1 2 3; do $b > got.txt && cmp node.txt got.txt && echo "same $b" || { echo "::error::other $b"; diff node.txt got.txt | head -20 || true; bad=1; }; done; done
           done > results/answers.txt; cat results/answers.txt
           rm bin/*.edge bin/*.site
           for f in on off; do for p in bench split sites; do cp bin/base-$f.$p bin/base2-$f.$p; done; done; ls bin | wc -l
