@@ -33,57 +33,38 @@ jobs:
       - uses: ./.github/actions/perry/actions/setup-node
         with:
           node-version-file: .node-version
-      - name: Build, with the instrumented archives
+      - name: Build with the entry branch replaced by an abort
         run: |
+          f=crates/perry-runtime/src/object/layout_probe/chain_glue.rs; cp $f keep.rs
+          perl -0pi -e 's/spill_slot\(&\*r, keys, pos\)\.map_or\(NO_LOAD, \|slot\| SPILL_LOAD \| slot\)/spill_slot(&*r, keys, pos).map_or(NO_LOAD, |_| { eprintln!("ENTRY_BRANCH_REACHED"); std::process::abort() })/' $f
+          if cmp -s $f keep.rs; then echo '::error::nothing replaced'; exit 1; fi; diff keep.rs $f || true
           cargo build-perry --locked --profile perry-dev
           scripts/gc_call_effects/sidecars.sh target/perry-dev
-          PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh "" perry-dev
-      - name: As Node, also under forced collections, facts on and off
-        run: mkdir -p results && python3 doe/gc.py target/perry-dev results/gc.json
-      - name: The unit test needs the slot of the entry, and what each half of the change saves
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: What the read half saves alone
         if: ${{ !cancelled() }}
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
-          f=crates/perry-runtime/src/object/layout_probe/chain_glue.rs; cp $f keep.rs
           export PERRY_RUNTIME_DIR=$PWD/target/perry-dev PERRY_NO_AUTO_OPTIMIZE=1 PERRY_NO_CACHE=1
-          t() { cargo test --locked --profile perry-dev -p perry-runtime --lib -- spilled_data_of_a_short_list > one.log 2>&1; }
-          count() {
-            for x in "bench proto_data3" "split inh_late"; do
-              set -- $1 $x; target/perry-dev/perry compile doe/$2.ts -o p > c.log 2>&1
-              for n in 20000 120000; do valgrind --tool=callgrind --callgrind-out-file=/dev/null ./p $3 $n 2>&1 | grep Collected | sed "s/.*Collected/$1 $3 $n/"; done
-            done
-          }
-          count with
-          t || { tail -40 one.log; exit 1; }; grep 'has_its_slot ... ok' one.log
-          perl -0pi -e 's/\} else if act == act::DATA_INLINE\n(\s+)&& load == NO_LOAD/} else if false\n$1&& load == NO_LOAD/' $f
-          if cmp -s $f keep.rs; then echo '::error::nothing replaced'; exit 1; fi; diff keep.rs $f || true
-          cargo build-perry --locked --profile perry-dev; scripts/gc_call_effects/sidecars.sh target/perry-dev
-          count without-entry-slot
-          if t; then echo '::error::passes without the change'; exit 1; fi; grep 'has_its_slot ... FAILED' one.log; grep -A4 panicked one.log
-  lint:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
+          for x in "bench proto_data3" "split inh_late"; do
+            set -- $x; target/perry-dev/perry compile doe/$1.ts -o p > c.log 2>&1
+            for n in 20000 120000; do valgrind --tool=callgrind --callgrind-out-file=/dev/null ./p $2 $n 2>&1 | grep -E 'Collected|ENTRY_BRANCH' | sed "s/.*Collected/COUNT read-half $2 $n/"; done
+          done
+      - name: Is the entry branch ever reached
+        if: ${{ !cancelled() }}
         shell: bash
-        env:
-          CHECKOUT_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --filter=blob:none origin "$GITHUB_SHA" && break; sleep 20; done
-          git checkout -q --detach 50b019ae120ac79fae417074800d87844a8fb8c2; git log --oneline -1
-      - name: Rust
-        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt --component clippy
-      - uses: ./.github/actions/setup-llvm23
-      - uses: ./.github/actions/perry/actions/setup-node
+          set +e; export PERRY_BIN="$PWD/target/perry-dev/perry" PERRY_RUNTIME_DIR="$PWD/target/perry-dev"; mkdir -p results
+          for s in language/object language/class language/function; do python3 scripts/parity.py run --suite all --filter $s --mode fast --jobs 4 --report "$PWD/results/${s#*/}.json" > results/${s#*/}.log 2>&1; tail -3 results/${s#*/}.log; echo "$s: ENTRY_BRANCH lines $(grep -c ENTRY_BRANCH results/${s#*/}.log)"; done
+          python3 -c "
+          import json
+          for s in ('object','class','function'): print('CASES',s,{x['id']:x['status'] for x in json.load(open(f'results/{s}.json'))['results'] if x['status']!='pass'})"
+          RUST_TEST_THREADS=4 cargo test --locked --profile perry-dev -p perry-runtime --lib -- --test-threads 1 layout_probe chain > results/unit.log 2>&1; tail -5 results/unit.log; grep -c ENTRY_BRANCH results/unit.log
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
         with:
-          node-version-file: .node-version
-      - name: Gates
-        shell: bash
-        run: |
-          set +e; python3 -m pip install -q PyYAML==6.0.2
-          BASE_SHA="$(git rev-parse HEAD~1)" SKIP_COMPILE_GATES=1 timeout 4000 scripts/run_lint_gates.sh > "$RUNNER_TEMP/lint.log" 2>&1; tail -5 "$RUNNER_TEMP/lint.log"; grep -a FAIL "$RUNNER_TEMP/lint.log" | head -30; [ -s "$RUNNER_TEMP/lint.log" ]
+          name: reach
+          path: results/
+          retention-days: '14'
