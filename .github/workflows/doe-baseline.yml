@@ -11,7 +11,7 @@ env:
   # The one line to edit: a branch or a commit of this fork to measure against main. 'main' measures main twice (A/A): the noise.
   SECOND_REF: 'main'
   # Empty, or the id of an earlier run whose programs are measured again without a build.
-  REUSE_RUN: '52977155180'
+  REUSE_RUN: ''
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
@@ -155,7 +155,7 @@ jobs:
         run: python3 doe/measure.py check apps results/check.json --shard ${{ matrix.block }}
       - name: Time
         if: '!cancelled() && steps.ready.outcome == ''success'''
-        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 28
+        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 5 --minutes 36
       - name: Memory
         if: '!cancelled() && steps.ready.outcome == ''success'''
         run: python3 doe/measure.py memory apps results/memory.json --seed ${{ matrix.block }} --shard ${{ matrix.block }} --rounds 3 --minutes 14
