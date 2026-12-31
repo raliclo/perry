@@ -103,6 +103,7 @@ fn a_jwk_is_read_through_getters_that_collect() {
         let parts = rsa_private_jwk_parts(&key).unwrap();
         let uint = [rsa_n(&key), rsa_e(&key), parts.d, parts.p, parts.q];
         let [n, e, d, p, q] = uint.each_ref().map(b64u_uint);
+        let [dp, dq, qi] = [parts.dp, parts.dq, parts.qi].each_ref().map(b64u_uint);
         let members = [
             ("kty", "RSA"),
             ("n", &n),
@@ -110,6 +111,9 @@ fn a_jwk_is_read_through_getters_that_collect() {
             ("d", &d),
             ("p", &p),
             ("q", &q),
+            ("dp", &dp),
+            ("dq", &dq),
+            ("qi", &qi),
         ];
         let pem = crypto_key_input_to_private_pem(jwk_input(&members), KeyArg::PRIVATE);
         assert_eq!(
@@ -117,6 +121,24 @@ fn a_jwk_is_read_through_getters_that_collect() {
             rsa_n(&key)
         );
     });
+}
+
+#[test]
+fn only_the_primes_of_a_modulus_fit_it() {
+    let number = |value: u32| RsaBigUint::from(value);
+    // The product has as many bits as both factors, or one less.
+    for (p, q) in [(13, 11), (11, 13), (17, 19), (143, 1)] {
+        assert!(primes_make_modulus(&number(p), &number(q), &number(p * q)));
+        assert!(!primes_make_modulus(
+            &number(p),
+            &number(q),
+            &number(p * q + 2)
+        ));
+    }
+    assert!(!primes_make_modulus(&number(0), &number(0), &number(143)));
+    // Too long to multiply.
+    let long = RsaBigUint::from(1u8) << 200_000_000usize;
+    assert!(!primes_make_modulus(&long, &long, &number(143)));
 }
 
 /// `sign` reads `dsaEncoding` from the options after it has read the key.

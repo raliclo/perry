@@ -1106,20 +1106,47 @@ impl JwkMember<'_> {
     }
 }
 
-unsafe fn jwk_rsa_private_to_pem(jwk: &Jwk) -> Option<String> {
-    use rsa::pkcs8::EncodePrivateKey;
-    let [n, e, d, p, q] = jwk.read([b"n", b"e", b"d", b"p", b"q"]);
-    let primes = [&p.uint()?, &q.uint()?];
-    let key = rsa_private_key_from_components(&n.uint()?, &e.uint()?, &d.uint()?, &primes)?;
-    key.to_pkcs8_pem(pkcs8::LineEnding::LF)
-        .ok()
-        .map(|pem| pem.to_string())
+/// Whether `p * q` is `n`. The sizes are compared first: a JWK can hold numbers
+/// of any length, and the product of long ones takes seconds.
+fn primes_make_modulus(p: &RsaBigUint, q: &RsaBigUint, n: &RsaBigUint) -> bool {
+    let bits = p.bits() + q.bits();
+    (bits == n.bits() || bits == n.bits() + 1) && p * q == *n
 }
 
-unsafe fn jwk_rsa_public_to_pem(jwk: &Jwk) -> Option<String> {
-    let [n, e] = jwk.read([b"n", b"e"]);
-    let key = rsa_public_key(n.uint()?, e.uint()?)?;
-    rsa_public_key_to_pem(&key)
+/// The key of an RSA JWK, or the message of node's error. With a `d`, also for a
+/// public key, the other private members must be strings and `p * q` must be `n`.
+/// `dp`, `dq` and `qi` are computed again, not compared.
+unsafe fn jwk_rsa_pem(jwk: &Jwk, private: bool) -> Result<String, &'static str> {
+    use rsa::pkcs8::EncodePrivateKey;
+    const INVALID: &str = "Invalid JWK RSA key";
+    let [n, e, d] = jwk.read([b"n", b"e", b"d"]);
+    let others = d
+        .secret()
+        .map(|_| jwk.read([b"p", b"q", b"dp", b"dq", b"qi"]));
+    let (n, e) = (n.uint().ok_or(INVALID)?, e.uint().ok_or(INVALID)?);
+    if n.bits() > RSA_MAX_PUBLIC_MODULUS_BITS as u64 {
+        return Err(INVALID);
+    }
+    let Some([p, q, dp, dq, qi]) = others else {
+        if private {
+            return Err(NO_PRIVATE_MATERIAL);
+        }
+        let key = rsa_public_key(n, e).ok_or(INVALID)?;
+        return rsa_public_key_to_pem(&key).ok_or(INVALID);
+    };
+    let (d, p, q) = (d.uint(), p.uint(), q.uint());
+    let (d, p, q) = (d.ok_or(INVALID)?, p.ok_or(INVALID)?, q.ok_or(INVALID)?);
+    let strings = [dp, dq, qi].iter().all(|member| member.text().is_some());
+    if !strings || !primes_make_modulus(&p, &q, &n) {
+        return Err(INVALID);
+    }
+    if !private {
+        let key = rsa_public_key(n, e).ok_or(INVALID)?;
+        return rsa_public_key_to_pem(&key).ok_or(INVALID);
+    }
+    let key = rsa_private_key_from_components(&n, &e, &d, &[&p, &q]).ok_or(INVALID)?;
+    let pem = key.to_pkcs8_pem(pkcs8::LineEnding::LF);
+    pem.map(|pem| pem.to_string()).map_err(|_| INVALID)
 }
 
 const NO_PRIVATE_MATERIAL: &str = "JWK does not contain private key material";
@@ -1314,16 +1341,13 @@ unsafe fn jwk_pem(jwk: f64, private: bool) -> Option<Zeroizing<String>> {
     if is("EC") {
         return Some(jwk_ec_pem(&jwk, private));
     }
-    let (pem, message) = match (is("RSA"), private) {
-        (true, true) => (jwk_rsa_private_to_pem(&jwk), "Invalid JWK RSA key"),
-        (true, false) => (jwk_rsa_public_to_pem(&jwk), "Invalid JWK RSA key"),
-        _ => {
-            let kty = kty.text()?;
-            throw_invalid_jwk(&format!("{} is not a supported JWK key type", *kty))
-        }
-    };
+    if !is("RSA") {
+        let kty = kty.text()?;
+        throw_invalid_jwk(&format!("{} is not a supported JWK key type", *kty))
+    }
+    let pem = jwk_rsa_pem(&jwk, private);
     Some(Zeroizing::new(
-        pem.unwrap_or_else(|| throw_invalid_jwk(message)),
+        pem.unwrap_or_else(|message| throw_invalid_jwk(message)),
     ))
 }
 
