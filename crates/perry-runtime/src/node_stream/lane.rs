@@ -16,7 +16,7 @@ use crate::object::runtime_layouts::{
 
 /// Whether the layouts also answer what the general functions look up by name
 /// for each object (`write`, `_write`, `_read`, `onwrite`, the listeners).
-pub(super) const GLUE: bool = false;
+pub(super) const GLUE: bool = true;
 
 const UNDEFINED: f64 = f64::from_bits(TAG_UNDEFINED);
 static NO_DATA_LISTENER: Unheard = Unheard::new();
