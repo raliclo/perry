@@ -271,6 +271,10 @@ pub const READ_CACHE_ABSENT: u32 = 2;
 pub const READ_CACHE_OWN: u32 = 4;
 /// One table for each agent, by layout and key, in place of or below the sites.
 pub const READ_CACHE_TABLE: u32 = 8;
+/// A site keeps the answers of four layouts, the later three out of line.
+pub const READ_CACHE_WAYS: u32 = 16;
+/// The site only calls: every check is in the runtime's leaf.
+pub const READ_CACHE_LEAF: u32 = 32;
 /// Do compiled sites keep an answer?
 pub const READ_CACHE_SITE: bool = READ_CACHE & 7 != 0;
 const fn arm_number(text: &[u8]) -> u32 {

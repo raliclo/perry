@@ -4,7 +4,8 @@
 
 use crate::expr::FnCtx;
 use crate::runtime_abi::{
-    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_OWN, READ_EPOCH_NONE, READ_SITE_MISSES,
+    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_LEAF, READ_CACHE_OWN, READ_CACHE_WAYS,
+    READ_EPOCH_NONE, READ_SITE_MISSES,
 };
 use crate::types::{DOUBLE, I8, I32, I64, PTR};
 
@@ -17,9 +18,20 @@ pub(super) fn emit_kept_read(
 ) -> String {
     let id = ctx.next_site();
     let site = format!("@{}", ctx.site_global("perry_read_site_", id));
+    // Three more ways of 28 bytes after the first four words.
+    let words = if READ_CACHE & READ_CACHE_WAYS != 0 {
+        15
+    } else {
+        4
+    };
     ctx.typed_parse_rodata.push(format!(
-        "{site} = private global [4 x i64] zeroinitializer, align 8"
+        "{site} = private global [{words} x i64] zeroinitializer, align 8"
     ));
+    if READ_CACHE & READ_CACHE_LEAF != 0 {
+        let mut with_site = args.to_vec();
+        with_site.push((PTR, site.as_str()));
+        return ctx.block().call(DOUBLE, "perry_probe_get_keep", &with_site);
+    }
     let [ask, word_same, load, keep, plain, done] = [
         "pget.site_ask",
         "pget.site_epoch",

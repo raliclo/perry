@@ -19,7 +19,7 @@ jobs:
       fail-fast: false
       matrix:
         on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-        arm: [base, inh, abs, both, own, table, all, both_spill]
+        arm: [base, own, table, poly, leaf, leaft]
     runs-on: ${{ matrix.on.os }}
     timeout-minutes: 300
     steps:
@@ -130,12 +130,12 @@ jobs:
       - name: Rust
         run: rustup toolchain install nightly-2026-11-15 --profile minimal
       - uses: ./.github/actions/setup-llvm23
-      - name: Four builds, then compile time and size on one machine
+      - name: Five builds, then compile time and size on one machine
         shell: bash
         run: |
           set -euo pipefail
           python3 doe/many.py doe/many.ts
-          for ARM in both own table base; do
+          for ARM in own poly leaf leaft base; do
             bash doe/arm.sh $ARM; set -a; . "$GITHUB_ENV"; set +a
             cargo build-perry --locked --release
             scripts/gc_call_effects/sidecars.sh target/release
@@ -153,7 +153,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        arm: [base, both, all]
+        arm: [base, poly, leaft]
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:

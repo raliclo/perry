@@ -1,7 +1,6 @@
 //! A site's kept answer: it is used while true and void after each change.
 //! With arm 0 no answer is kept, and only the values are checked.
 use super::*;
-use crate::codegen_abi::READ_CACHE_TABLE;
 
 fn on_a_fresh_thread(body: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
@@ -32,25 +31,18 @@ unsafe fn create(proto: usize) -> usize {
 }
 
 fn empty() -> ReadSite {
-    ReadSite {
-        misses: 0,
-        word: 0,
-        epoch: 0,
-        at: 0,
-        receiver: 0,
-    }
+    // SAFETY: a site is plain words, zero at start.
+    unsafe { std::mem::zeroed() }
 }
 
 /// What the compiled check does, as a value and whether the site answered.
 unsafe fn read(site: &mut ReadSite, obj: usize, key: &str) -> (f64, bool) {
     let o = obj as *const ObjectHeader;
-    if site.misses < READ_SITE_MISSES
-        && site.word == (*o).parent_class_id
-        && site.epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
-    {
-        let value = *((site.at + (obj & site.receiver)) as *const f64);
-        if value.to_bits() != TAG_HOLE {
-            return (value, true);
+    if site.misses < READ_SITE_MISSES {
+        let epoch = crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr();
+        let value = site.first.answer(o, (*o).parent_class_id, epoch);
+        if value != TAG_HOLE {
+            return (f64::from_bits(value), true);
         }
     }
     let (bits, hash) = atom(key);
@@ -96,6 +88,41 @@ fn an_answer_is_kept_until_its_prototype_changes() {
         // An own key takes another layout.
         set(o, "far", 7.0);
         assert_eq!(read(&mut inherited, o, "far").0, 7.0);
+    });
+}
+
+/// Four layouts at one site, then a change of their prototype.
+#[test]
+fn a_site_answers_for_several_layouts() {
+    on_a_fresh_thread(|| unsafe {
+        let _no_move = crate::gc::GcSuppressScope::new();
+        let _ = crate::object::js_get_global_this();
+        let p = crate::object::js_object_alloc(0, 4) as usize;
+        set(p, "up", 1.0);
+        let objects: Vec<usize> = (0..6)
+            .map(|i| {
+                let o = create(p);
+                set(o, &format!("own{i}"), 0.0);
+                o
+            })
+            .collect();
+        let mut site = empty();
+        for round in 0..4 {
+            for &o in &objects[..4] {
+                assert_eq!(read(&mut site, o, "up").0, 1.0, "round {round}");
+            }
+        }
+        if READ_CACHE & READ_CACHE_WAYS != 0 {
+            assert_eq!(site.misses, 0);
+            assert!(site.more.iter().all(|w| w.epoch != 0));
+        }
+        set(p, "other", 0.0);
+        set(p, "up", 2.0);
+        for _ in 0..8 {
+            for &o in &objects {
+                assert_eq!(read(&mut site, o, "up").0, 2.0);
+            }
+        }
     });
 }
 

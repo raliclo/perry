@@ -1,8 +1,8 @@
 diff --git a/crates/perry-abi/src/lib.rs b/crates/perry-abi/src/lib.rs
-index 3e50653dcd7..9f72a6c6830 100644
+index 3e50653dcd7..8b0e320becf 100644
 --- a/crates/perry-abi/src/lib.rs
 +++ b/crates/perry-abi/src/lib.rs
-@@ -252,7 +252,36 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
+@@ -252,7 +252,40 @@ pub const fn well_known_symbol_atom_hash(number: u32) -> u64 {
  }
  
  /// `agent_ptrs::PERRY_AGENT_PTRS`: the number of per-agent pointer slots.
@@ -26,6 +26,10 @@ index 3e50653dcd7..9f72a6c6830 100644
 +pub const READ_CACHE_OWN: u32 = 4;
 +/// One table for each agent, by layout and key, in place of or below the sites.
 +pub const READ_CACHE_TABLE: u32 = 8;
++/// A site keeps the answers of four layouts, the later three out of line.
++pub const READ_CACHE_WAYS: u32 = 16;
++/// The site only calls: every check is in the runtime's leaf.
++pub const READ_CACHE_LEAF: u32 = 32;
 +/// Do compiled sites keep an answer?
 +pub const READ_CACHE_SITE: bool = READ_CACHE & 7 != 0;
 +const fn arm_number(text: &[u8]) -> u32 {
@@ -79,17 +83,18 @@ index 3e1f68c8fd1..6ab8910d1b9 100644
              DOUBLE,
 diff --git a/crates/perry-codegen/src/expr/property_get/read_site.rs b/crates/perry-codegen/src/expr/property_get/read_site.rs
 new file mode 100644
-index 00000000000..cdf90524f5f
+index 00000000000..c7946e669e2
 --- /dev/null
 +++ b/crates/perry-codegen/src/expr/property_get/read_site.rs
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,113 @@
 +//! EXPERIMENT (#10495): the inline check of a site that keeps where its last
 +//! answer was found. The rules are in perry-runtime
 +//! `object/layout_probe/read_site.rs`; the words are its `ReadSite`.
 +
 +use crate::expr::FnCtx;
 +use crate::runtime_abi::{
-+    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_OWN, READ_EPOCH_NONE, READ_SITE_MISSES,
++    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_LEAF, READ_CACHE_OWN, READ_CACHE_WAYS,
++    READ_EPOCH_NONE, READ_SITE_MISSES,
 +};
 +use crate::types::{DOUBLE, I8, I32, I64, PTR};
 +
@@ -102,9 +107,20 @@ index 00000000000..cdf90524f5f
 +) -> String {
 +    let id = ctx.next_site();
 +    let site = format!("@{}", ctx.site_global("perry_read_site_", id));
++    // Three more ways of 28 bytes after the first four words.
++    let words = if READ_CACHE & READ_CACHE_WAYS != 0 {
++        15
++    } else {
++        4
++    };
 +    ctx.typed_parse_rodata.push(format!(
-+        "{site} = private global [4 x i64] zeroinitializer, align 8"
++        "{site} = private global [{words} x i64] zeroinitializer, align 8"
 +    ));
++    if READ_CACHE & READ_CACHE_LEAF != 0 {
++        let mut with_site = args.to_vec();
++        with_site.push((PTR, site.as_str()));
++        return ctx.block().call(DOUBLE, "perry_probe_get_keep", &with_site);
++    }
 +    let [ask, word_same, load, keep, plain, done] = [
 +        "pget.site_ask",
 +        "pget.site_epoch",
@@ -367,10 +383,10 @@ index 67dd4ca3ce6..4102bfc721d 100644
  
 diff --git a/crates/perry-runtime/src/object/layout_probe/read_site.rs b/crates/perry-runtime/src/object/layout_probe/read_site.rs
 new file mode 100644
-index 00000000000..a6527ba11a3
+index 00000000000..a7ad146f90c
 --- /dev/null
 +++ b/crates/perry-runtime/src/object/layout_probe/read_site.rs
-@@ -0,0 +1,283 @@
+@@ -0,0 +1,365 @@
 +//! EXPERIMENT (#10495, `perry_abi::READ_CACHE`): a named read site keeps
 +//! where its last answer was found, for a key the receiver inherits or the
 +//! whole chain lacks.
@@ -408,24 +424,44 @@ index 00000000000..a6527ba11a3
 +//!    time. A delete leaves a hole or a new layout, and a hole asks the probe.
 +use super::*;
 +use crate::codegen_abi::{
-+    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_ABSENT, READ_CACHE_INHERITED, READ_CACHE_OWN,
-+    READ_EPOCH_NONE, READ_SITE_MISSES,
++    AGENT_PTR_READ_EPOCH, READ_CACHE, READ_CACHE_ABSENT, READ_CACHE_INHERITED, READ_CACHE_LEAF,
++    READ_CACHE_OWN, READ_CACHE_TABLE, READ_CACHE_WAYS, READ_EPOCH_NONE, READ_SITE_MISSES,
 +};
 +use crate::object::chain_desc::{ChainDesc, Found, act};
 +use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 +
-+/// One compiled site's words, zero at start (`generic_dispatch.rs` reads them).
++/// One compiled site's words, zero at start (`generic_dispatch.rs` reads the
++/// first four).
 +#[repr(C)]
 +pub struct ReadSite {
-+    /// Reads that found another layout or an answer that cannot be kept.
++    /// Reads that found one layout too many or an answer that cannot be kept.
 +    misses: u32,
++    first: Way,
++    /// Only with [`READ_CACHE_WAYS`]; else the site ends before them.
++    more: [Way; 3],
++}
++/// One layout's answer. `epoch` 0: empty.
++#[repr(C, packed(4))]
++#[derive(Clone, Copy)]
++struct Way {
 +    word: u32,
 +    epoch: usize,
 +    at: usize,
 +    /// All ones when `at` is an offset in the receiver (the `own` arm).
 +    receiver: usize,
 +}
-+const _: () = assert!(std::mem::size_of::<ReadSite>() == 32);
++const _: () = assert!(std::mem::offset_of!(ReadSite, more) == 32);
++
++impl Way {
++    /// The answer for a receiver on `word`, or the hole.
++    #[inline(always)]
++    unsafe fn answer(&self, obj: *const ObjectHeader, word: u32, epoch: usize) -> u64 {
++        if self.word != word || self.epoch != epoch {
++            return TAG_HOLE;
++        }
++        *((self.at + (obj as usize & self.receiver)) as *const u64)
++    }
++}
 +
 +/// Where an absent key's value is read.
 +#[unsafe(no_mangle)]
@@ -454,6 +490,7 @@ index 00000000000..a6527ba11a3
 +}
 +
 +/// A place a kept answer is read from.
++#[derive(Clone, Copy)]
 +enum Place {
 +    Fixed(usize),
 +    Receiver(usize),
@@ -500,7 +537,7 @@ index 00000000000..a6527ba11a3
 +        Err(false) => return None,
 +        Err(true) => {}
 +    }
-+    let absent = (READ_CACHE & READ_CACHE_ABSENT != 0)
++    let absent = (READ_CACHE & (READ_CACHE_ABSENT | READ_CACHE_TABLE) != 0)
 +        .then_some(Place::Fixed(std::ptr::addr_of!(PERRY_ABSENT_VALUE) as usize));
 +    let next = match inherited::link_of(dir, obj, r) {
 +        inherited::Next::End => return absent,
@@ -516,7 +553,7 @@ index 00000000000..a6527ba11a3
 +        Found::Hit(e) if (*e).act == act::DATA_INLINE => e,
 +        _ => return None,
 +    };
-+    if READ_CACHE & READ_CACHE_INHERITED == 0 {
++    if READ_CACHE & (READ_CACHE_INHERITED | READ_CACHE_TABLE) == 0 {
 +        return None;
 +    }
 +    let holder = chain_glue::obj_of((*e).holder);
@@ -556,26 +593,86 @@ index 00000000000..a6527ba11a3
 +    hash: u64,
 +    site: *mut ReadSite,
 +) -> f64 {
-+    let value = perry_probe_get(dir, obj_biased, key_bits, hash);
-+    if owns_sites() {
-+        let obj = (obj_biased as usize).wrapping_add(perry_abi::RECEIVER_HANDLE_FLOOR)
-+            as *const ObjectHeader;
-+        let found = place(dir, obj, key_bits, hash);
-+        let word = (*obj).parent_class_id;
-+        // The same layout under a new epoch is no sign of a mixed site.
-+        if found.is_none() || (*site).word != word {
-+            (*site).misses = (*site).misses.saturating_add(1).min(READ_SITE_MISSES);
-+        }
-+        if let Some(found) = found {
-+            (*site).epoch = crate::agent_ptrs::read_epoch_for_keeping();
-+            (*site).word = word;
-+            ((*site).at, (*site).receiver) = match found {
-+                Place::Fixed(at) => (at, 0),
-+                Place::Receiver(at) => (at, usize::MAX),
-+            };
++    let obj =
++        (obj_biased as usize).wrapping_add(perry_abi::RECEIVER_HANDLE_FLOOR) as *const ObjectHeader;
++    if READ_CACHE & READ_CACHE_LEAF != 0 && (*site).misses >= READ_SITE_MISSES {
++        return perry_probe_get(dir, obj_biased, key_bits, hash);
++    }
++    let word = (*obj).parent_class_id;
++    let epoch = crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr();
++    if READ_CACHE & READ_CACHE_LEAF != 0 {
++        let value = (*std::ptr::addr_of!((*site).first)).answer(obj, word, epoch);
++        if value != TAG_HOLE {
++            return f64::from_bits(value);
 +        }
 +    }
-+    value
++    if READ_CACHE & READ_CACHE_WAYS != 0 {
++        for way in &*std::ptr::addr_of!((*site).more) {
++            let value = way.answer(obj, word, epoch);
++            if value != TAG_HOLE {
++                return f64::from_bits(value);
++            }
++        }
++    }
++    learn(dir, obj_biased, key_bits, hash, site)
++}
++
++/// Find the answer and keep where it was. Out of line: the leaf above keeps no
++/// saved registers on its hits.
++#[inline(never)]
++unsafe fn learn(
++    dir: *const u8,
++    obj_biased: i64,
++    key_bits: u64,
++    hash: u64,
++    site: *mut ReadSite,
++) -> f64 {
++    let obj =
++        (obj_biased as usize).wrapping_add(perry_abi::RECEIVER_HANDLE_FLOOR) as *const ObjectHeader;
++    if !owns_sites() {
++        return perry_probe_get(dir, obj_biased, key_bits, hash);
++    }
++    let word = (*obj).parent_class_id;
++    let Some(found) = place(dir, obj, key_bits, hash) else {
++        (*site).misses += u32::from((*site).misses < READ_SITE_MISSES);
++        return perry_probe_get(dir, obj_biased, key_bits, hash);
++    };
++    let epoch = crate::agent_ptrs::read_epoch_for_keeping();
++    let (at, receiver) = match found {
++        Place::Fixed(at) => (at, 0),
++        Place::Receiver(at) => (at, usize::MAX),
++    };
++    let fresh = Way {
++        word,
++        epoch,
++        at,
++        receiver,
++    };
++    let first = std::ptr::addr_of_mut!((*site).first);
++    let mut to = first;
++    // The same layout under a new epoch is no sign of a mixed site.
++    if (*first).word != word {
++        let mut free = (*first).epoch != epoch;
++        if READ_CACHE & READ_CACHE_WAYS != 0 && !free {
++            let more = std::ptr::addr_of_mut!((*site).more).cast::<Way>();
++            to = more.add((*site).misses as usize % 3);
++            for i in 0..3 {
++                if (*more.add(i)).epoch != epoch || (*more.add(i)).word == word {
++                    (to, free) = (more.add(i), true);
++                    break;
++                }
++            }
++        }
++        if !free || READ_CACHE & READ_CACHE_WAYS == 0 {
++            (*site).misses += u32::from((*site).misses < READ_SITE_MISSES);
++        }
++    }
++    *to = fresh;
++    let value = fresh.answer(obj, word, epoch);
++    if value == TAG_HOLE {
++        return perry_probe_get(dir, obj_biased, key_bits, hash);
++    }
++    f64::from_bits(value)
 +}
 +
 +/// The table arm: kept answers of one agent by (layout word, key), for a key
@@ -637,7 +734,6 @@ index 00000000000..a6527ba11a3
 +    key_bits: u64,
 +    hash: u64,
 +) -> f64 {
-+    let value = inherited::inherited_get(dir, obj, r, key_bits, hash);
 +    if let Some(Place::Fixed(at)) = place(dir, obj, key_bits, hash) {
 +        let word = (*obj).parent_class_id;
 +        row_of(word, hash).set(Row {
@@ -646,8 +742,10 @@ index 00000000000..a6527ba11a3
 +            at,
 +            word,
 +        });
++        // `place` has found a value there.
++        return *(at as *const f64);
 +    }
-+    value
++    inherited::inherited_get(dir, obj, r, key_bits, hash)
 +}
 +const _: () = assert!(READ_EPOCH_NONE != 0);
 +
@@ -656,14 +754,13 @@ index 00000000000..a6527ba11a3
 +mod tests;
 diff --git a/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs b/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs
 new file mode 100644
-index 00000000000..7c2ae9b845e
+index 00000000000..a53d3c938c7
 --- /dev/null
 +++ b/crates/perry-runtime/src/object/layout_probe/read_site_tests.rs
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,173 @@
 +//! A site's kept answer: it is used while true and void after each change.
 +//! With arm 0 no answer is kept, and only the values are checked.
 +use super::*;
-+use crate::codegen_abi::READ_CACHE_TABLE;
 +
 +fn on_a_fresh_thread(body: impl FnOnce() + Send + 'static) {
 +    std::thread::Builder::new()
@@ -694,25 +791,18 @@ index 00000000000..7c2ae9b845e
 +}
 +
 +fn empty() -> ReadSite {
-+    ReadSite {
-+        misses: 0,
-+        word: 0,
-+        epoch: 0,
-+        at: 0,
-+        receiver: 0,
-+    }
++    // SAFETY: a site is plain words, zero at start.
++    unsafe { std::mem::zeroed() }
 +}
 +
 +/// What the compiled check does, as a value and whether the site answered.
 +unsafe fn read(site: &mut ReadSite, obj: usize, key: &str) -> (f64, bool) {
 +    let o = obj as *const ObjectHeader;
-+    if site.misses < READ_SITE_MISSES
-+        && site.word == (*o).parent_class_id
-+        && site.epoch == crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr()
-+    {
-+        let value = *((site.at + (obj & site.receiver)) as *const f64);
-+        if value.to_bits() != TAG_HOLE {
-+            return (value, true);
++    if site.misses < READ_SITE_MISSES {
++        let epoch = crate::agent_ptrs::read(AGENT_PTR_READ_EPOCH).addr();
++        let value = site.first.answer(o, (*o).parent_class_id, epoch);
++        if value != TAG_HOLE {
++            return (f64::from_bits(value), true);
 +        }
 +    }
 +    let (bits, hash) = atom(key);
@@ -758,6 +848,41 @@ index 00000000000..7c2ae9b845e
 +        // An own key takes another layout.
 +        set(o, "far", 7.0);
 +        assert_eq!(read(&mut inherited, o, "far").0, 7.0);
++    });
++}
++
++/// Four layouts at one site, then a change of their prototype.
++#[test]
++fn a_site_answers_for_several_layouts() {
++    on_a_fresh_thread(|| unsafe {
++        let _no_move = crate::gc::GcSuppressScope::new();
++        let _ = crate::object::js_get_global_this();
++        let p = crate::object::js_object_alloc(0, 4) as usize;
++        set(p, "up", 1.0);
++        let objects: Vec<usize> = (0..6)
++            .map(|i| {
++                let o = create(p);
++                set(o, &format!("own{i}"), 0.0);
++                o
++            })
++            .collect();
++        let mut site = empty();
++        for round in 0..4 {
++            for &o in &objects[..4] {
++                assert_eq!(read(&mut site, o, "up").0, 1.0, "round {round}");
++            }
++        }
++        if READ_CACHE & READ_CACHE_WAYS != 0 {
++            assert_eq!(site.misses, 0);
++            assert!(site.more.iter().all(|w| w.epoch != 0));
++        }
++        set(p, "other", 0.0);
++        set(p, "up", 2.0);
++        for _ in 0..8 {
++            for &o in &objects {
++                assert_eq!(read(&mut site, o, "up").0, 2.0);
++            }
++        }
 +    });
 +}
 +
