@@ -1,0 +1,34 @@
+name: code that runs once, tests on the newest main (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/run-once-rebased-0101']
+permissions:
+  contents: read
+jobs:
+  units:
+    strategy:
+      fail-fast: false
+      matrix: { rev: [5a7fc47c484c3c2255cc9d8bd5cce4c276df3d0c, c1f01457c3cc97329f74dea6d20d170e136a9308] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env: { CARGO_INCREMENTAL: '0', CARGO_BUILD_JOBS: '4' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1, ref: '${{ matrix.rev }}' }
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - shell: bash
+        run: |
+          set +e; mkdir -p results
+          cargo test --locked --profile perry-dev -p perry-codegen --no-fail-fast > results/units.log 2>&1; echo "units exit $?"; grep -E '^test .*FAILED|^error' results/units.log; awk '/^test result/{p+=$4;f+=$6}END{print "units", p, f}' results/units.log
+          cargo build-perry --locked --release > results/build.log 2>&1 || tail -30 results/build.log
+          scripts/gc_call_effects/sidecars.sh target/release; export PERRY_BIN=$PWD/target/release/perry PERRY_RUNTIME_DIR=$PWD/target/release
+          t=(--test realm_reach_births); [ -f crates/perry/tests/run_once_code_small.rs ] && t+=(--test run_once_code_small)
+          cargo test --locked --release -p perry "${t[@]}" --no-fail-fast > results/perry.log 2>&1; echo "perry exit $?"; grep -E '^test |^error|panicked' results/perry.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'units-${{ matrix.rev }}', path: results/, retention-days: 14 }
