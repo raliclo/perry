@@ -260,16 +260,16 @@
     {
       "path": "crates/perry-runtime/src/object/layout_probe/computed.rs",
       "function": "append_admitted",
-      "body_sha256": "f4d78a8769ce20fc5ebff224c750a890c6677ba83be1c1d658ba69ca44a33b6c",
-      "claim": "Reviewed 2026-11-15 (introduced by 4d4391a1b0, #14679): the first statement returns false for every key whose tag is not exactly STRING_TAG (an inline string included) before the header read; false decides nothing and the complete store asks again by name. Re-audited 2026-11-23 against f8450e5d3d..9a1ed5a85e: the first statement still returns false unless the key's tag is exactly STRING_TAG, before string_data reads the header; the later changes add receiver flag declines only.",
+      "body_sha256": "7012e81c0c10df8de69d95f301f16aa24b0a80d283a273665f0b4e79fc192577",
+      "claim": "Reviewed 2026-11-15 (introduced by 4d4391a1b0, #14679): the first statement returns false for every key whose tag is not exactly STRING_TAG (an inline string included) before the header read; false decides nothing and the complete store asks again by name. Re-audited 2026-11-23 against f8450e5d3d..9a1ed5a85e: the first statement still returns false unless the key's tag is exactly STRING_TAG, before string_data reads the header; the later changes add receiver flag declines only. Re-audited 2027-01-01: a receiver of a family layout no longer declines; the first statement is unchanged and still precedes the header read.",
       "rule": "mask-cast",
       "support_files": []
     },
     {
       "path": "crates/perry-runtime/src/object/layout_probe/computed.rs",
       "function": "append_admitted",
-      "body_sha256": "f4d78a8769ce20fc5ebff224c750a890c6677ba83be1c1d658ba69ca44a33b6c",
-      "claim": "Reviewed 2026-11-15 (introduced by 4d4391a1b0, #14679): the first statement returns false for every key whose tag is not exactly STRING_TAG (an inline string included) before the header read; false decides nothing and the complete store asks again by name. Re-audited 2026-11-23 against f8450e5d3d..9a1ed5a85e: the first statement still returns false unless the key's tag is exactly STRING_TAG, before string_data reads the header; the later changes add receiver flag declines only.",
+      "body_sha256": "7012e81c0c10df8de69d95f301f16aa24b0a80d283a273665f0b4e79fc192577",
+      "claim": "Reviewed 2026-11-15 (introduced by 4d4391a1b0, #14679): the first statement returns false for every key whose tag is not exactly STRING_TAG (an inline string included) before the header read; false decides nothing and the complete store asks again by name. Re-audited 2026-11-23 against f8450e5d3d..9a1ed5a85e: the first statement still returns false unless the key's tag is exactly STRING_TAG, before string_data reads the header; the later changes add receiver flag declines only. Re-audited 2027-01-01: a receiver of a family layout no longer declines; the first statement is unchanged and still precedes the header read.",
       "rule": "heap-tag-only",
       "support_files": []
     },
@@ -524,7 +524,7 @@
     "crates/perry-runtime/src/array/join.rs": "68f958899daa554a42678614fe16b061f61cbac9788d4dff7c8ffe1d75f444bc",
     "crates/perry-runtime/src/dgram/listeners.rs": "926230bb1d69e31fb51a579930c99cff2df195814584c8d3f91a6a0b39a67a4a",
     "crates/perry-codegen/src/expr/rest_fields.rs": "24091eaad7503a41772c030590e0db04235be4d99aa7ed73969ad934e0cc067c",
-    "crates/perry-runtime/src/object/layout_probe/computed.rs": "13bc4928b29b57f8edcf6a791a06cee33754b6a08c9a8d08de90029be318b517",
+    "crates/perry-runtime/src/object/layout_probe/computed.rs": "0ab3c92bd0abe52187d9ac90e0dfe705836113b43fe1f0865242c31228390c67",
     "crates/perry-runtime/src/object/property_key.rs": "c8b9c6dd4ae653a397eaa0d81dbe94d0f4c39a90c43d055a64c7b4089724df00",
     "crates/perry-runtime/src/object/key_add_edge.rs": "bf72ea3ad60f2ea7d4462eea637b847d0ccd4f43311d8a0375a7332e5739cb8a",
     "crates/perry-runtime/src/object/layout_probe.rs": "37dce816253799c2d43a5d7c24bdf1a7ead0ac298934b519a786c5aa5c211273",
