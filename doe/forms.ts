@@ -1,0 +1,67 @@
+// forms.ts FORM KIND SIZE ROUNDS: loops over the characters of a page, as web servers run them.
+const [form, kind, sizeText, roundsText] = process.argv.slice(2);
+const size = Number(sizeText), rounds = Number(roundsText);
+const pieces: Record<string, string> = {
+  ascii: '<div class="row">text &amp; more</div>\n',
+  mixed: '<p class="r">\u8fb2\u5834 caf\u00e9 text and more text</p>\n',
+  cjk: "\u8fb2\u5834\u7684\u8cc7\u6599\u5f88\u591a\u3002",
+};
+// A 52-bit FNV-1a style hash in four 16-bit limbs.
+const limbs = (text: any) => {
+  const n = text.length;
+  let p = 0, a = 0x2325, b = 0x8422, c = 0x9ce4, d = 0xcbf2, x = 0, y = 0, z = 0, w = 0;
+  while (p < n) {
+    a ^= text.charCodeAt(p++);
+    x = a * 435; y = b * 435; z = c * 435; w = d * 435;
+    z += a << 8; w += b << 8;
+    y += x >>> 16; a = x & 65535;
+    z += y >>> 16; b = y & 65535;
+    d = (w + (z >>> 16)) & 65535; c = z & 65535;
+  }
+  return (d & 15) * 281474976710656 + c * 4294967296 + b * 65536 + (a ^ (d >> 4));
+};
+// A cache key: h * 33 + unit, in 32 bits.
+const key33 = (text: any) => {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) & 0xffffffff;
+  return h >>> 0;
+};
+// A Bloom filter's 32-bit mix.
+const mix32 = (text: any) => {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) { h = Math.imul(h ^ text.charCodeAt(i), 0x5bd1e995); h ^= h >>> 13; h = Math.imul(h, 0x5bd1e995); }
+  return h >>> 0;
+};
+// HTML escaping: a switch on each unit, slices at the few that need it.
+const escape = (text: any) => {
+  let out = "", last = 0, i = 0;
+  for (; i < text.length; i++) {
+    let e: string;
+    switch (text.charCodeAt(i)) {
+      case 34: e = "&quot;"; break;
+      case 38: e = "&amp;"; break;
+      case 60: e = "&lt;"; break;
+      case 62: e = "&gt;"; break;
+      default: continue;
+    }
+    if (last !== i) out += text.slice(last, i);
+    last = i + 1; out += e;
+  }
+  return (last !== i ? out + text.slice(last, i) : out).length;
+};
+// A binary string to bytes.
+const bytes = (text: any) => {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+  return out[0] + out[out.length - 1] + out.length;
+};
+const forms: Record<string, (s: any) => number> = { limbs, key33, mix32, escape, bytes };
+let text = "";
+while (text.length < size) text += pieces[kind];
+text = JSON.parse(JSON.stringify(text.slice(0, size)));
+const f = forms[form];
+let sum = 0;
+const start = process.hrtime.bigint();
+for (let r = 0; r < rounds; r++) sum = (sum + f(text)) % 1000000007;
+const ms = Number(process.hrtime.bigint() - start) / 1e6;
+console.log(JSON.stringify({ c: sum, ms }));
