@@ -11,20 +11,20 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_BUILD_JOBS: '4'
   CARGO_INCREMENTAL: '0'
-  BASE: 7bbdb1077fa
-  NEW: 5a44141fbba
+  BASE: 5b36ad20c04d6b3c41136d07418d0866c3109546
+  NEW: e6180b1fc8078e24032195e2c704f2e516829e8e
   KITS: '52938515704'
 jobs:
   suites:
     strategy:
       fail-fast: false
       matrix:
-        include: [{ side: base, set: ir }, { side: new, set: ir }, { side: new, set: 1 }, { side: new, set: 2 }, { side: new, set: 3 }, { side: new, set: 4 }]
+        include: [{ side: base, set: ir }, { side: new, set: ir }, { side: base, set: rest }, { side: new, set: rest }]
     runs-on: ubuntu-24.04
     timeout-minutes: 345
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false, fetch-depth: 40 }
+        with: { persist-credentials: false, fetch-depth: 80 }
       - run: git checkout -q ${{ matrix.side == 'base' && env.BASE || env.NEW }}
       - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
       - uses: ./.github/actions/setup-llvm23
@@ -39,7 +39,7 @@ jobs:
         run: |
           set +e; mkdir -p results
           ir=$(grep -rlE 'PERRY_SAVE_LL|--trace|PERRY_LL' crates/perry/tests/*.rs | xargs -n1 basename | sed 's/\.rs$//' | sort -u)
-          if [ ${{ matrix.set }} = ir ]; then t=$ir; else t=$(python3 scripts/ci/ci_cargo_test_shard.py --package perry --shard ${{ matrix.set == 'ir' && 1 || matrix.set }} --total-shards 4 | grep -vxF "$ir"); fi
+          if [ ${{ matrix.set }} = ir ]; then t=$ir; else t="async_resource_own_bind builtin_call_without_provider bun_embedded_compression bun_text_modules child_output_late_iterator class_field_miss_one_path class_proto_relink container_module_dispatch cteval_capture debug_symbols_inline_frames facts_budget_production facts_whole_default gc_array_prototype_hole_read_6981 gc_copy_minor_under_heap_limit gc_ta_view_accumulator_unroot_8619 import_meta_require_value issue_10210_static_getter_call issue_10236_worker_path_await_helper issue_10893_getter_call issue_10914_namespaced_process_stdin issue_13667_unresolved_bare_import_new issue_5207_codesplit_chunk_set issue_5207_registry_object_dynamic_import issue_5234_wasm_esm_import issue_5247_property_read_source_location issue_5247_runtime_error_source_location issue_5247_value_call_source_location issue_5253_construct_reference_source_location issue_5437_heritage_local_shadows_module_class issue_5716_slugify_source_e2e issue_5898_array_pop_prototype issue_5898_array_shift_exotic issue_5902_sloppy_property_update issue_6185_thread_owner_tagged_dispatch issue_6185_thread_worker_closure_guards issue_6559_dyn_function_interpreter issue_6559_real_libs_e2e issue_7845_deep_recursive_consumers issue_8138_typed_array_method_availability issue_8512_opencode_process_lifecycle issue_8516_package_instance_identity issue_8587_prebuilt_stdlib_http_isolation issue_8654_imported_static_field_cell issue_8905_regexp_package_boundary issue_8907_macos_http_link issue_8962_imported_class_private_brand issue_9052_for_lexical_declarators issue_9086_collection_iterator_methods issue_9098_collection_iterator_close issue_9249_array_prototype_define_property issue_9587_promise_executor_evacuation issue_9589_idle_reclaim_heap_descends issue_9601_bun_spawn issue_9607_bun_ant issue_9611_llhttp_differential issue_9644_idle_compaction_releases_blocks issue_dynamic_native_module_object_exports issue_worker_threads_cross_thread_delivery json_stringify_handle_band keyadd_store_ic llvm_unit_checkpoints loop_lexical_tdz minsize_inline_policy namespace_function_values native_link_cache node_api_host_e2e object_cache_seed_sidecar proven_set_method_call realm_live_prototypes rest_tiers_off_arm runtime_decoupled statepoint_linear_size_12023 thread_file_level_variables updater_module"; fi
           (cargo build-perry --release -p perry-runtime -p perry-stdlib && scripts/gc_call_effects/sidecars.sh target/release && PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh) > results/build.log 2>&1 || tail -30 results/build.log
           export PERRY_RUNTIME_DIR=$PWD/target/release CARGO_BUILD_JOBS=2
           rm -rf target/debug/incremental
@@ -50,36 +50,43 @@ jobs:
         if: always()
         with: { name: 'suites-${{ matrix.side }}-${{ matrix.set }}', path: results/, retention-days: 14 }
 
-  loops:
-    strategy:
-      fail-fast: false
-      matrix:
-        on: [{ arch: x64, os: ubuntu-24.04 }, { arch: arm64, os: ubuntu-24.04-arm }]
-    runs-on: ${{ matrix.on.os }}
-    timeout-minutes: 60
-    env: { PERRY_NO_AUTO_OPTIMIZE: '1', PERRY_NO_CACHE: '1', GH_TOKEN: '${{ github.token }}' }
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
-        with: { persist-credentials: false, fetch-depth: 40 }
+        with: { persist-credentials: false, fetch-depth: 80 }
+      - run: git checkout -q "$NEW"
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - shell: bash
+        run: |
+          mkdir -p results; set +e
+          cargo test --locked --profile perry-dev -p perry-codegen --no-fail-fast > results/units.log 2>&1; echo "exit $?" | tee results/units.exit
+          grep -E '^test .*FAILED|^test result' results/units.log | sort | uniq -c | tail -40
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: results/, retention-days: 14 }
+
+  flake:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env: { PERRY_NO_AUTO_OPTIMIZE: '1', GH_TOKEN: '${{ github.token }}' }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 1 }
       - uses: ./.github/actions/setup-llvm23
       - uses: ./.github/actions/perry/actions/setup-node
         with: { node-version-file: .node-version }
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - shell: bash
         run: |
-          set +e; mkdir -p results; bash doe/hw-info.sh results/hw-info.json
-          for s in base new; do
-            gh run download "$KITS" -R "$GITHUB_REPOSITORY" -n kit-${{ matrix.on.arch }}-$s -D kit-$s; mkdir p-$s; zstd -dc kit-$s/perry.tar.zst | tar -C p-$s -xf -
-            mkdir -p results/$s; PERRY_RUNTIME_DIR=$PWD/p-$s PERRY_SAVE_LL=$PWD/results/$s p-$s/perry compile --facts off --no-cache doe/loops.ts -o results/$s/loops
-            objdump -d --no-show-raw-insn results/$s/loops | awk '/^[0-9a-f]+ <(main|perry_closure_|perry_fn_).*>:/{p=1} /^$/{p=0} p' > results/$s/loops.s
-          done
-          sudo apt-get install -y -q valgrind > /dev/null
-          for s in base new; do for l in array text callback property; do echo "$s $l $(valgrind --tool=none --log-file=/dev/null true; valgrind --tool=callgrind --callgrind-out-file=/dev/null results/$s/loops 1 $l 2>&1 | grep -oE 'Collected : [0-9]+')"; done; done | tee results/instr.txt
-          if [ ${{ matrix.on.arch }} = x64 ]; then
-            for i in $(seq 12); do for s in base new; do
-              PERRY_BIN=$PWD/p-$s/perry PERRY_RUNTIME_DIR=$PWD/p-$s python3 scripts/parity.py run node-suite/http/server/http-server-registration-order --jobs 1 --report results/reg-$s-$i.json 2>&1 | tail -1 | sed "s/^/$s /"
-            done; done | sort | uniq -c | tee results/reg.txt
-          fi
+          set +e; mkdir -p results
+          for s in base new; do gh run download "$KITS" -R "$GITHUB_REPOSITORY" -n kit-x64-$s -D kit-$s; mkdir p-$s; zstd -dc kit-$s/perry.tar.zst | tar -C p-$s -xf -; done
+          for i in $(seq 30); do for s in base new; do
+            PERRY_BIN=$PWD/p-$s/perry PERRY_RUNTIME_DIR=$PWD/p-$s python3 scripts/parity.py run node-suite --filter http-server-registration-order --jobs 1 --report results/$s-$i.json > results/$s-$i.log 2>&1
+            echo "$s $(python3 -c 'import json,sys; print([r["status"] for r in json.load(open(sys.argv[1]))["results"]])' results/$s-$i.json)"
+          done; done | sort | uniq -c | tee results/reg.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'loops-${{ matrix.on.arch }}', path: results/, retention-days: 14 }
+        with: { name: flake, path: results/, retention-days: 14 }
