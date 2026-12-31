@@ -801,6 +801,25 @@ mod tests {
     }
 
     #[test]
+    fn an_http_server_reaches_the_prototype_of_its_unique_headers() {
+        for source in [
+            "import { createServer } from 'node:http'; createServer({});",
+            "import * as http from 'node:http'; http.createServer({});",
+            "import http from 'http'; new http.Server({});",
+            "import https from 'node:https'; https.createServer({});",
+            "import { Server } from 'node:https'; new Server({});",
+        ] {
+            let plan = RealmPlan::from_reach(&reach(source)).unwrap();
+            assert!(
+                plan.runtime_layouts.contains_key("%Layout:SET_PROTOTYPE%"),
+                "{source}"
+            );
+        }
+        let plan = RealmPlan::from_reach(&reach("console.log('hi');")).unwrap();
+        assert!(!plan.runtime_layouts.contains_key("%Layout:SET_PROTOTYPE%"));
+    }
+
+    #[test]
     fn a_filehandle_reaches_the_streams_its_methods_mint() {
         // FileHandle.createReadStream/createWriteStream mint fs.ReadStream and
         // fs.WriteStream, whose constructor chains end at EventEmitter.
