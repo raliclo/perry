@@ -586,6 +586,17 @@ pub(crate) unsafe fn function_put_plan(
     }
 }
 
+/// May a receiver that lacks `key` (a property atom) and inherits from `proto`
+/// take it as a plain data property? `false` also when the layouts cannot say.
+///
+/// # Safety
+/// `proto` is a live object, `key` a live value.
+pub(crate) unsafe fn prototype_admits_add(proto: *const ObjectHeader, key: u64) -> bool {
+    let dir = super::super::ordinary_dir_addr();
+    computed_key(key)
+        .is_some_and(|(bits, hash)| link_admits_add(dir, POINTER_TAG | proto as u64, bits, hash))
+}
+
 /// [`chain_admits_add`] for a receiver that is not an ordinary object (a
 /// function), from its [[Prototype]] `link`: `TAG_NULL` ends the chain, an
 /// ordinary object is the walk's first hop. GC leaf.
