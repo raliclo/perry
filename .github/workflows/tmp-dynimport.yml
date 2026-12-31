@@ -1,0 +1,81 @@
+name: classes of modules loaded with import(), base against fix (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/dynimport-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, fix]
+        part: [language, node, unit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 3 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -3
+      - run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: The base has the tests without the change
+        if: ${{ matrix.arm == 'base' }}
+        run: git checkout d7ffdc5e4c404bd9d7f9884248e98aba7a6c82c2 -- crates && git status --short | cat
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Unit tests
+        if: ${{ matrix.part == 'unit' }}
+        shell: bash
+        run: |
+          set +e; mkdir -p results
+          cargo test --locked --profile perry-dev -p perry-codegen --lib --no-fail-fast > results/unit-codegen.log 2>&1
+          cargo test --locked --profile perry-dev -p perry --bin perry --no-fail-fast -- object_cache dynamic_imports > results/unit-perry.log 2>&1
+          grep -hE '^test result|^error|FAILED|a_namespace_built' results/unit-*.log; [ "$(grep -lE '^test result' results/unit-*.log | wc -l)" = 2 ]
+      - name: Build
+        if: ${{ matrix.part != 'unit' }}
+        run: |
+          cargo build-perry --locked --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+      - name: One program for each parent
+        if: ${{ matrix.part == 'language' }}
+        shell: bash
+        run: |
+          set +e; mkdir -p results; export PERRY_RUNTIME_DIR="$PWD/target/perry-dev" PERRY_NO_AUTO_OPTIMIZE=1; cd tmp-dynimport
+          for f in *_m.mjs; do n=${f%_m.mjs}; rm -f x.out
+            timeout 300 ../target/perry-dev/perry compile $f -o x.out > x.log 2>&1 || tail -5 x.log
+            node $f > x.node 2>&1; timeout 60 ./x.out > x.perry 2>&1
+            if cmp -s x.node x.perry; then echo "$n same"; else echo "$n OTHER"; diff x.node x.perry; fi; done | tee ../results/table.txt
+          [ "$(grep -cE 'same|OTHER' ../results/table.txt)" = 22 ]
+      - name: Parity
+        if: ${{ matrix.part != 'unit' }}
+        shell: bash
+        run: |
+          set +e; mkdir -p results; npm ci --ignore-scripts --no-audit --no-fund || exit 1
+          export PERRY_BIN="$PWD/target/perry-dev/perry" PERRY_RUNTIME_DIR="$PWD/target/perry-dev"
+          if [ '${{ matrix.part }}' = language ]; then S="tests/parity/language/class tests/parity/language/module"
+          else S="tests/parity/node-suite/events tests/parity/node-suite/stream tests/parity/node-suite/module"; fi
+          python3 scripts/parity.py run $S --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -40 results/parity.log
+          [ -s results/parity.json ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: tests-${{ matrix.arm }}-${{ matrix.part }}
+          path: results/
+          retention-days: '14'
