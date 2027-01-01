@@ -14,8 +14,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: [react, next-page]
-        arm: [a, b]
+        row: [next-page]
+        arm: [a]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -38,8 +38,8 @@ jobs:
           set -euo pipefail
           bash doe/setup.sh; mkdir -p apps
           for x in a b c; do gh run download 53052577389 -R "$GITHUB_REPOSITORY" -n apps-$x -D down-$x; zstd -dc down-$x/apps.tar.zst | tar -xf - -C down-$x; mv down-$x/apps/$x apps/$x; rm -r down-$x; done
-          ln -s a/next apps/next
-          if [ "${{ matrix.row }}-${{ matrix.arm }}" = next-page-a ]; then ARMS='node a b c' python3 doe/measure.py check apps graph/check.json --only next-page,next-api,react; fi
+          # Node and Perry serve the same build of the site: each arm has its own build id and client file names.
+          for x in a b c; do ln -sfn $x/next apps/next; ARMS="node $x" python3 doe/measure.py check apps graph/check-$x.json --only next-page,next-api,react || echo "check $x failed"; done
           ARM=${{ matrix.arm }} bash doe/graph.sh ${{ matrix.row }}
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()

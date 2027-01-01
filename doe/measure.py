@@ -167,8 +167,8 @@ def check():
         p, out = launch(arm, load), []
         for i in range(97):
             status, head, body = get(4700, LOADS[load][4].replace("#", str(i)))
-            # The same fields in any order; React gives every request its own random key, and each arm has its own build of the client files.
-            out.append(f"{status} {sorted((k.lower(), v) for k, v in head if k.lower() not in ('date', 'x-request-id'))} " + re.sub(r"-[0-9a-f]{16}\.js", "-HASH.js", re.sub(r'"[A-Za-z0-9_-]{21,22}"', '"KEY"', body.decode())))
+            # The same fields in any order; React gives every request its own random key.
+            out.append(f"{status} {sorted((k.lower(), v) for k, v in head if k.lower() not in ('date', 'x-request-id'))} " + re.sub(r'"[A-Za-z0-9_-]{21,22}"', '"KEY"', body.decode()))
         stop(p); return out
     for l in loads:
         want = answers("node", l)
