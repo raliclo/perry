@@ -1,0 +1,67 @@
+name: resident memory tests, main and change on one machine (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/string-units-rss-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  rss:
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 3 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt,clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: HW_INFO
+        run: |
+          mkdir -p results
+          { lscpu; free -m; uname -r; cat /sys/kernel/mm/transparent_hugepage/enabled /sys/kernel/mm/transparent_hugepage/shmem_enabled; } | tee results/hw.txt
+      - name: Both test programs
+        run: |
+          set -e
+          build() { cargo test --locked -p perry-runtime --lib --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "perry_runtime") | .executable' | tail -1; }
+          cp "$(build)" "$RUNNER_TEMP/change"
+          git checkout -q HEAD~2 -- crates; git diff --stat HEAD | tail -1
+          cp "$(build)" "$RUNNER_TEMP/main"
+          git checkout -q HEAD -- crates
+          sha256sum "$RUNNER_TEMP/change" "$RUNNER_TEMP/main"; if cmp -s "$RUNNER_TEMP/change" "$RUNNER_TEMP/main"; then exit 1; fi
+      - name: In turn
+        working-directory: crates/perry-runtime
+        run: |
+          set +e; R="$GITHUB_WORKSPACE/results"
+          for i in $(seq 20); do for arm in main change; do
+            for t in gc::give_back::tests::growth_while_memory_is_owed_adds_nothing gc::tests::native_payload_buffer::payload_buffer_churn_keeps_bytes_and_rss_flat; do
+              "$RUNNER_TEMP/$arm" "$t" --exact > out.txt 2>&1; c=$?
+              echo "alone $i $arm ${t##*::} $c $(grep -E 'resident,|RSS drifted' out.txt)" | tee -a "$R/turns.txt"
+            done; done; done
+          for i in 1 2 3; do for arm in main change; do
+            "$RUNNER_TEMP/$arm" > "$R/full-$arm-$i.log" 2>&1
+            echo "full $i $arm $(grep -E '^test .*FAILED|^test result: .*filtered|resident,|RSS drifted' "$R/full-$arm-$i.log" | tr '\n' '|')" | tee -a "$R/turns.txt"
+          done; done
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: rss-${{ matrix.machine }}
+          path: results/
+          retention-days: '14'
+
