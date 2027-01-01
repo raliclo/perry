@@ -1,0 +1,124 @@
+name: compile time of the compiler, by commit and LLVM bottle (fork only)
+
+# Does a compile take longer because of Perry's commit or because of the LLVM libraries linked into it?
+# Arms: commits of upstream main x the Homebrew bottle of LLVM 23.
+# o = 08a6331a48c, n = efcc7ae7e7e, r = edc011326f5, m = f9d80ec4c0a
+# 7 = 23.1.7_1 and 8 = 23.1.8, both for macOS 15; g = 23.1.8 with the static libraries made for macOS 27.
+on:
+  push:
+    branches: ['doe/compile-time-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_UPGRADE: '1'
+concurrency:
+  group: doe-compile-time
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [o7, o8, n7, n8, ng, r7, r8, m7, m8]
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          TOKEN: ${{ github.token }}
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          case $ARM in
+            o*) sha=08a6331a48c329940054fa0764ffe9fabc5d85d1;;
+            n*) sha=efcc7ae7e7e157083231ff73ecf65ab57f0886b9;;
+            r*) sha=edc011326f5ebbeb103ff8706a8d8e1b99dfada5;;
+            m*) sha=f9d80ec4c0ad5b94768025aecc1d6cb0c771063b;;
+          esac
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$sha" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$sha"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe; mkdir -p results; bash doe/hw-info.sh results/hw-info.json
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - name: LLVM of this arm
+        shell: bash
+        env:
+          ARM: ${{ matrix.arm }}
+        run: |
+          set -euo pipefail
+          blob() { curl -fsSL --retry 3 -H 'Authorization: Bearer QQ==' "https://ghcr.io/v2/homebrew/core/llvm/blobs/sha256:$1" -o "$2"; echo "$1  $2" | shasum -a 256 -c; }
+          cd "$RUNNER_TEMP"
+          case $ARM in
+            *7) f=llvm--23.1.7_1.arm64_sequoia.bottle.tar.gz; blob c93fada41d7af629c53e6db771d2f64e77ff1a8c9b1b19fdb59bab5003c329a8 $f;;
+            *) f=llvm--23.1.8.arm64_sequoia.bottle.tar.gz; blob a5ff1288cd2bcfbc23d809ff2622aaf34f4ed73fbf9f9d433d128cc50732a164 $f;;
+          esac
+          brew install z3; brew uninstall --ignore-dependencies llvm 2>/dev/null || true
+          brew install "./$f"
+          p=$(brew --prefix llvm)
+          if [ "$ARM" = ng ]; then
+            blob a20be28c43c1ceb0ce2424c8b2b663cf9ae903d354ad42c9abbe96e02c95efa7 g.tar.gz; mkdir g; tar -xzf g.tar.gz -C g
+            chmod -R u+w "$p/lib/"; cp g/llvm/23.1.8/lib/libLLVM*.a "$p/lib/"
+          fi
+          "$p/bin/llvm-config" --version; ls -l "$p"/lib/libLLVM{Core,CodeGen,Analysis,Support}.a
+          echo "LLVM_SYS_231_PREFIX=$p" >> "$GITHUB_ENV"
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --release; scripts/gc_call_effects/sidecars.sh target/release
+          size -m target/release/perry | grep -E '__text|Segment __TEXT'; strings -a target/release/perry | grep 'LLVM version 23'
+          mkdir -p up/kit; cp target/release/perry target/release/*.a target/release/*.gc-effects up/kit; cp results/hw-info.json up
+          tar -C up -cf - . | zstd -T0 -6 -o kit.tar.zst; ls -l kit.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'kit-${{ matrix.arm }}', path: kit.tar.zst, retention-days: '30' }
+
+  measure:
+    needs: build
+    if: '!cancelled()'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { set: react, arms: 'o7 o8 n7 n8 ng r7 r8 m7 m8', rounds: 2 }
+          - { set: next-old, arms: 'o8 o7', rounds: 1 }
+          - { set: next-new, arms: 'n8 n7', rounds: 1 }
+    runs-on: macos-15
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do git fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; mkdir -p results; bash doe/hw-info.sh results/hw-info.json
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: Kits and programs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for a in ${{ matrix.arms }}; do
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "kit-$a" -D "down-$a" || { echo "::warning::no kit $a"; continue; }
+            mkdir -p "arm/$a"; zstd -dc "down-$a/kit.tar.zst" | tar -xf - -C "arm/$a"; rm -r "down-$a"
+          done
+          bash doe/apps.sh app > apps.log 2>&1 || { tail -40 apps.log; exit 1; }
+      - name: Compile
+        shell: bash
+        run: |
+          set -uo pipefail
+          bad=0; if [ "${{ matrix.set }}" = react ]; then dir=app; entry=react.cjs; else dir=app/next; entry=server.js; fi
+          for r in $(seq ${{ matrix.rounds }}); do
+            order="${{ matrix.arms }}"; [ $((r % 2)) = 0 ] && order=$(echo $order | tr ' ' '\n' | tail -r | tr '\n' ' ')
+            for a in $order; do [ -d "arm/$a/kit" ] || continue; doe/compile-once.sh "$a-$r" "arm/$a/kit" "$dir" "$entry" results || bad=1; done
+          done
+          python3 -I doe/phase.py results/*-[0-9].log | tee results/phases.txt; exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'result-${{ matrix.set }}', path: results/, retention-days: '90' }
