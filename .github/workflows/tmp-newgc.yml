@@ -1,0 +1,367 @@
+# Temporary, this fork only: the work order of PerryTS/perry#19213 on Windows x64 and Linux arm64.
+name: new collector on Windows and arm64 (temporary)
+on:
+  push:
+    branches: [tmp/newgc-win-0101]
+permissions:
+  contents: read
+concurrency:
+  group: newgc-win-0101
+  cancel-in-progress: true
+env:
+  OLD: edc011326f5ebbeb103ff8706a8d8e1b99dfada5
+  NEW: f9d80ec4c0ad5b94768025aecc1d6cb0c771063b
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    name: build (${{ matrix.os }}, ${{ matrix.arm }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, arm64]
+        arm: [new, old]
+    steps:
+      - name: Checkout of the tested upstream commit, and the scripts of this branch
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git init -q .
+          sha=${{ matrix.arm == 'old' && env.OLD || env.NEW }}
+          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$sha"
+          git checkout -q --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          git fetch -q --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git archive FETCH_HEAD newgc-ci | tar x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Step 0, scripts/dev_build.sh
+        run: |
+          set -euo pipefail
+          bash newgc-ci/machine.sh
+          npm ci --ignore-scripts --no-audit --no-fund
+          if [ "$RUNNER_OS" = Windows ]; then
+            OPENSSL_SRC_PERL=$(bash scripts/build/windows_openssl_perl.sh); export OPENSSL_SRC_PERL
+            echo "first perl: $(where.exe perl | head -1); used: $OPENSSL_SRC_PERL"
+            echo "OPENSSL_SRC_PERL=$OPENSSL_SRC_PERL" >> "$GITHUB_ENV"
+          else
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+          fi
+          df -h .
+          time scripts/dev_build.sh --no-incremental
+      - name: The wasm host and the instrumented archives, which some cases link
+        run: |
+          set -euo pipefail
+          lib=lib ext=.a; [ "$RUNNER_OS" != Windows ] || { lib=; ext=.lib; }
+          touch "target/perry-dev/${lib}perry_wasm_host$ext"
+          scripts/dev_build.sh
+          test -s "target/perry-dev/${lib}perry_wasm_host$ext"
+          source_python() { ROOT=$PWD; source scripts/build/python3_on_windows.sh; }; source_python
+          PERRY_INSTR_PACKAGES=runtime scripts/build/instr_runtime.sh "" perry-dev
+          df -h .; ls -l target/perry-dev
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: kit-${{ matrix.os }}-${{ matrix.arm }}
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 3
+          path: |
+            target/perry-dev/perry
+            target/perry-dev/perry.exe
+            target/perry-dev/*perry_*.a
+            target/perry-dev/perry_*.lib
+            target/perry-dev/*.gc-effects
+  gate:
+    name: gate (${{ matrix.os }}, ${{ matrix.arm }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 330
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, arm64]
+        arm: [new]
+    steps:
+      - name: Checkout of the tested upstream commit, and the scripts of this branch
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git init -q .
+          sha=${{ matrix.arm == 'old' && env.OLD || env.NEW }}
+          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$sha"
+          git checkout -q --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          git fetch -q --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git archive FETCH_HEAD newgc-ci | tar x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Machine
+        run: bash newgc-ci/machine.sh | tee machine.txt
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-${{ matrix.os }}-${{ matrix.arm }}
+          path: target/perry-dev
+      - name: Use the kit
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          chmod +x "target/perry-dev/perry$exe"
+          { echo "PERRY_BIN=target/perry-dev/perry$exe"; echo "PERRY_RUNTIME_DIR=target/perry-dev"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
+          ls -l target/perry-dev
+      - name: Step 1, the page-heap gate
+        run: |
+          set -uo pipefail
+          work=$RUNNER_TEMP/pheap-gate; [ "$RUNNER_OS" != Windows ] || work=/tmp/pheap-gate
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          mkdir -p gate; cp machine.txt gate
+          rc=0
+          bash scripts/gc/pheap_gate.sh --self-test 2>&1 | tee gate/self-test.log || rc=1
+          time bash scripts/gc/pheap_gate.sh "target/perry-dev/perry$exe" "$work" 2>&1 | tee gate/gate.log || rc=1
+          if grep -qE 'rc=124|timed out' gate/gate.log; then
+            RUN_TIMEOUT=3600 bash scripts/gc/pheap_gate.sh "target/perry-dev/perry$exe" "$work" 2>&1 | tee gate/gate-3600.log
+          fi
+          for f in "$work"/*.err "$work"/*.out "$work"/*.log "$work"/*.expected*; do [ ! -f "$f" ] || head -c 200000 "$f" > "gate/$(basename "$f")"; done
+          exit $rc
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: gate-${{ matrix.os }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            gate
+  parity:
+    name: parity (${{ matrix.os }}, ${{ matrix.arm }}, ${{ matrix.suite }} ${{ matrix.shard }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 170
+    needs: build
+    strategy:
+      fail-fast: false
+      max-parallel: 7
+      matrix:
+        include:
+          - {os: windows, arm: new, suite: language, shard: 1, of: 2}
+          - {os: windows, arm: old, suite: language, shard: 1, of: 2}
+          - {os: windows, arm: new, suite: language, shard: 2, of: 2}
+          - {os: windows, arm: old, suite: language, shard: 2, of: 2}
+          - {os: windows, arm: new, suite: node-suite, shard: 1, of: 5}
+          - {os: windows, arm: old, suite: node-suite, shard: 1, of: 5}
+          - {os: windows, arm: new, suite: node-suite, shard: 2, of: 5}
+          - {os: windows, arm: old, suite: node-suite, shard: 2, of: 5}
+          - {os: windows, arm: new, suite: node-suite, shard: 3, of: 5}
+          - {os: windows, arm: old, suite: node-suite, shard: 3, of: 5}
+          - {os: windows, arm: new, suite: node-suite, shard: 4, of: 5}
+          - {os: windows, arm: old, suite: node-suite, shard: 4, of: 5}
+          - {os: windows, arm: new, suite: node-suite, shard: 5, of: 5}
+          - {os: windows, arm: old, suite: node-suite, shard: 5, of: 5}
+          - {os: arm64, arm: new, suite: language, shard: 1, of: 1}
+          - {os: arm64, arm: old, suite: language, shard: 1, of: 1}
+          - {os: arm64, arm: new, suite: node-suite, shard: 1, of: 3}
+          - {os: arm64, arm: old, suite: node-suite, shard: 1, of: 3}
+          - {os: arm64, arm: new, suite: node-suite, shard: 2, of: 3}
+          - {os: arm64, arm: old, suite: node-suite, shard: 2, of: 3}
+          - {os: arm64, arm: new, suite: node-suite, shard: 3, of: 3}
+          - {os: arm64, arm: old, suite: node-suite, shard: 3, of: 3}
+    steps:
+      - name: Checkout of the tested upstream commit, and the scripts of this branch
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git init -q .
+          sha=${{ matrix.arm == 'old' && env.OLD || env.NEW }}
+          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$sha"
+          git checkout -q --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          git fetch -q --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git archive FETCH_HEAD newgc-ci | tar x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Machine
+        run: bash newgc-ci/machine.sh | tee machine.txt
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-${{ matrix.os }}-${{ matrix.arm }}
+          path: target/perry-dev
+      - name: Use the kit
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          chmod +x "target/perry-dev/perry$exe"
+          { echo "PERRY_BIN=target/perry-dev/perry$exe"; echo "PERRY_RUNTIME_DIR=target/perry-dev"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
+          ls -l target/perry-dev
+      - name: Step 2, programs against Node
+        run: |
+          set -uo pipefail
+          py() { if [ "$RUNNER_OS" = Windows ]; then python "$@"; else python3 "$@"; fi; }
+          mkdir -p report; cp machine.txt report
+          py scripts/parity.py run ${{ matrix.suite }} --alone --shard ${{ matrix.shard }}/${{ matrix.of }} --report report/${{ matrix.suite }}-${{ matrix.shard }}.json 2>&1 | tee report/run.log
+          rc=${PIPESTATUS[0]}
+          test -f report/${{ matrix.suite }}-${{ matrix.shard }}.json && [ "$rc" -le 1 ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: parity-${{ matrix.os }}-${{ matrix.arm }}-${{ matrix.suite }}-${{ matrix.shard }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            report
+  programs:
+    name: programs (${{ matrix.os }}, ${{ matrix.arm }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 240
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, arm64]
+        arm: [new, old]
+    steps:
+      - name: Checkout of the tested upstream commit, and the scripts of this branch
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git init -q .
+          sha=${{ matrix.arm == 'old' && env.OLD || env.NEW }}
+          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$sha"
+          git checkout -q --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          git fetch -q --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git archive FETCH_HEAD newgc-ci | tar x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Machine
+        run: bash newgc-ci/machine.sh | tee machine.txt
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-${{ matrix.os }}-${{ matrix.arm }}
+          path: target/perry-dev
+      - name: Use the kit
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          chmod +x "target/perry-dev/perry$exe"
+          { echo "PERRY_BIN=target/perry-dev/perry$exe"; echo "PERRY_RUNTIME_DIR=target/perry-dev"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
+          ls -l target/perry-dev
+      - name: Steps 3 and 4, stress (new collector only)
+        if: matrix.arm == 'new'
+        run: |
+          set -uo pipefail
+          py() { if [ "$RUNNER_OS" = Windows ]; then python "$@"; else python3 "$@"; fi; }
+          mkdir -p programs; cp machine.txt programs
+          py newgc-ci/stress.py programs/stress 100 2>&1 | tee programs/stress.log
+          exit ${PIPESTATUS[0]}
+      - name: Step 4 with the old collector, and step 5
+        if: ${{ !cancelled() }}
+        run: |
+          set -uo pipefail
+          py() { if [ "$RUNNER_OS" = Windows ]; then python "$@"; else python3 "$@"; fi; }
+          mkdir -p programs; cp machine.txt programs
+          if [ ${{ matrix.arm }} = old ]; then
+            for i in 1 2; do
+              "$PERRY_BIN" compile newgc-ci/shifted$i.ts -o programs/shifted$i.exe > programs/shifted$i.log 2>&1
+              for n in 1 2 3 4 5; do ./programs/shifted$i.exe; echo "shifted$i rc=$?"; done
+            done 2>&1 | tee programs/shifted.log
+            rm -f programs/*.exe programs/*.pdb
+          fi
+          py newgc-ci/memory.py programs/memory ${{ matrix.arm }} 2>&1 | tee programs/memory.log
+          exit ${PIPESTATUS[0]}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: programs-${{ matrix.os }}-${{ matrix.arm }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            programs
+  recheck:
+    name: recheck (${{ matrix.os }}, ${{ matrix.arm }})
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 170
+    needs: [build, parity]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows, arm64]
+        arm: [new, old]
+    steps:
+      - name: Checkout of the tested upstream commit, and the scripts of this branch
+        run: |
+          set -euo pipefail
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          git init -q .
+          sha=${{ matrix.arm == 'old' && env.OLD || env.NEW }}
+          git fetch -q --no-tags --depth 1 https://github.com/PerryTS/perry.git "$sha"
+          git checkout -q --force --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$sha"
+          git fetch -q --no-tags --depth 1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git archive FETCH_HEAD newgc-ci | tar x
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: npm ci
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Machine
+        run: bash newgc-ci/machine.sh | tee machine.txt
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          name: kit-${{ matrix.os }}-${{ matrix.arm }}
+          path: target/perry-dev
+      - name: Use the kit
+        run: |
+          exe=; [ "$RUNNER_OS" != Windows ] || exe=.exe
+          chmod +x "target/perry-dev/perry$exe"
+          { echo "PERRY_BIN=target/perry-dev/perry$exe"; echo "PERRY_RUNTIME_DIR=target/perry-dev"; echo "PYTHONUTF8=1"; } >> "$GITHUB_ENV"
+          ls -l target/perry-dev
+      - uses: ./.github/actions/perry/actions/download-artifact
+        with:
+          pattern: parity-${{ matrix.os }}-*
+          path: reports
+      - name: Cases that are worse with the new collector, again and alone
+        run: |
+          set -uo pipefail
+          py() { if [ "$RUNNER_OS" = Windows ]; then python "$@"; else python3 "$@"; fi; }
+          mkdir -p recheck; cp machine.txt recheck
+          py newgc-ci/candidates.py reports ${{ matrix.os }} recheck/candidates.json | tee recheck/candidates.txt
+          [ -f recheck/candidates.json ] || exit 1
+          py newgc-ci/recheck.py recheck/candidates.json recheck/runs 5 6000 2>&1 | tee recheck/recheck.log
+          exit ${PIPESTATUS[0]}
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: ${{ !cancelled() }}
+        with:
+          name: recheck-${{ matrix.os }}-${{ matrix.arm }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            recheck
