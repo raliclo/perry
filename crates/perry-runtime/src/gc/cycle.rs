@@ -701,6 +701,7 @@ impl GcCycleState {
     pub(super) fn new_full(trigger: GcTriggerSnapshot) -> Self {
         crate::snap_funnel!(Gc);
         super::allocation_pacing::begin_full();
+        crate::closure::forget_captured_singletons();
         // R-BASELINE-MARKED: old bit-births are counted from this snapshot on.
         let _ = super::barrier::take_cycle_old_bit_birth_bytes();
         // Build the lazy stack-map index HERE, not only at the entry points.
@@ -791,6 +792,7 @@ impl GcCycleState {
     ) -> Self {
         // Same invariant as `new_full`; see the note there.
         super::roots::ensure_stack_maps_built();
+        crate::closure::forget_captured_singletons();
         let malloc_sweep_due = copied_minor_malloc_sweep_due(trigger.kind);
         let trigger_kind = trigger.kind;
         // Allocate-black for the WHOLE cycle — see `new_full` above for why the

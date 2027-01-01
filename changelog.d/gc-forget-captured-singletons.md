@@ -1,0 +1,1 @@
+GC: an async function that has returned no longer keeps the last value it awaited. The cache of closures with captures is a garbage collection root and held up to 64 closures of each function literal, and with each step closure its awaited result; a collection now forgets the cache before it reads the roots.

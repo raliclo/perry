@@ -1166,6 +1166,15 @@ pub fn scan_singleton_closure_roots_mut(visitor: &mut crate::gc::RuntimeRootVisi
     });
 }
 
+/// A collection starts: forget the cached closures with captures. The cache is a root, so an
+/// entry kept its captures alive for as long as the program ran: the step closure of an async call
+/// holds that activation's cells, and with them the last value it awaited. A minor forgets them
+/// too, or it would promote those values before a full one could free them. A closure still in use
+/// has its own references; the next evaluation of a forgotten literal makes a fresh one.
+pub(crate) fn forget_captured_singletons() {
+    SINGLETON_CAPTURED_CLOSURES.with(|s| s.borrow_mut().clear());
+}
+
 #[cfg(test)]
 pub(crate) fn test_clear_singleton_closure_caches() {
     perry_closure_forget_singletons_v1();

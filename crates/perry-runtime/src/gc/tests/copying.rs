@@ -1897,7 +1897,7 @@ fn test_copying_minor_rewrites_singleton_closure_caches() {
     assert_eq!(unsafe { *capture_slot }, capture_bits);
 
     activate_malloc_registry_for_tests();
-    js_shadow_slot_set(0, 0);
+    js_shadow_slot_set(0, ptr_bits(captured as usize));
     let _ = gc_collect_minor();
 
     let no_capture_after = crate::closure::test_singleton_closure_cache_entry(no_capture_func)
@@ -1912,49 +1912,79 @@ fn test_copying_minor_rewrites_singleton_closure_caches() {
         "no-capture singleton should remain a cache hit across copied-minor"
     );
 
-    let after_entries =
-        crate::closure::test_captured_singleton_closure_cache_entries(captured_func);
-    assert_eq!(after_entries.len(), 1);
-    let captured_after = after_entries[0].1;
-    assert_eq!(
-        crate::arena::classify_heap_space(captured_after as usize),
-        crate::arena::active_survivor_space()
+    assert!(
+        crate::closure::test_captured_singleton_closure_cache_entries(captured_func).is_empty(),
+        "a collection forgets the closures with captures"
     );
+    let captured_after =
+        (js_shadow_slot_get(0) & POINTER_MASK) as *mut crate::closure::ClosureHeader;
     assert_ne!(
         captured_after, captured,
-        "captured singleton closure should be rewritten after copied-minor"
+        "LIVE SUBJECT: the closure in use moved"
     );
-
-    let capture_after_slot = unsafe {
-        (captured_after as *mut u8).add(std::mem::size_of::<crate::closure::ClosureHeader>())
-            as *mut u64
-    };
-    let capture_after_bits = unsafe { *capture_after_slot };
-    let capture_after = (capture_after_bits & POINTER_MASK) as usize;
+    let capture_after_bits = crate::closure::js_closure_get_capture_bits(captured_after, 0);
     assert_ne!(
-        capture_after, captured_value,
-        "captured young value should move out of eden"
-    );
-    assert_eq!(
-        crate::arena::classify_heap_space(capture_after),
-        crate::arena::active_survivor_space()
+        capture_after_bits, capture_bits,
+        "a closure in use keeps its capture, rewritten"
     );
 
-    assert_eq!(after_entries[0].1, captured_after);
-    assert_eq!(
-        after_entries[0].0,
-        vec![capture_after_bits],
-        "captured-cache key should be rewritten to the moved capture"
-    );
-
-    let rewritten_captures = [capture_after_bits];
-    assert_eq!(
+    let captures = [capture_after_bits];
+    let evaluate = || {
         crate::closure::js_closure_alloc_with_captures_singleton(
             captured_func,
             1,
-            rewritten_captures.as_ptr(),
-        ),
-        captured_after,
-        "future cache lookups should hit with the rewritten capture key"
+            captures.as_ptr(),
+        )
+    };
+    let fresh = evaluate();
+    assert_ne!(
+        fresh, captured_after,
+        "the next evaluation makes a fresh one"
     );
+    assert_eq!(
+        crate::closure::js_closure_get_capture_bits(fresh, 0),
+        capture_after_bits
+    );
+    assert_eq!(evaluate(), fresh, "and the cache hits again from there");
+}
+
+/// The cache is a root. What its closures hold must die with them: the step
+/// closure of an async call holds the last value it awaited.
+#[test]
+fn a_cached_closure_does_not_keep_its_captures_past_a_collection() {
+    struct ForgetAfter;
+    impl Drop for ForgetAfter {
+        fn drop(&mut self) {
+            crate::closure::test_clear_singleton_closure_caches();
+        }
+    }
+    for full in [false, true] {
+        let _guard = CopyingNurseryTestGuard::new(1);
+        let _forget = ForgetAfter;
+        crate::closure::test_clear_singleton_closure_caches();
+        gc_register_mutable_root_scanner(crate::closure::scan_singleton_closure_roots_mut);
+        let info: *const crate::closure::JsFunctionInfo = &TEST_CAPTURED_SINGLETON_INFO;
+        let value = crate::object::js_object_alloc(0, 0);
+        let weak = crate::weakref::js_weakref_new(f64::from_bits(ptr_bits(value as usize)));
+        js_shadow_slot_set(0, ptr_bits(weak as usize));
+        let captures = [ptr_bits(value as usize)];
+        crate::closure::js_closure_alloc_with_captures_singleton(info, 1, captures.as_ptr());
+        assert_eq!(
+            crate::closure::test_captured_singleton_closure_cache_entries(info).len(),
+            1,
+            "LIVE SUBJECT: the closure is cached"
+        );
+        if full {
+            gc_collect_full_mark_sweep_with_trigger(GcTriggerSnapshot::capture(
+                GcTriggerKind::Direct,
+            ));
+        } else {
+            let _ = gc_collect_minor();
+        }
+        assert_eq!(
+            crate::weakref::js_weakref_deref(f64::from_bits(js_shadow_slot_get(0))).to_bits(),
+            crate::value::TAG_UNDEFINED,
+            "full={full}: only the cache held the value"
+        );
+    }
 }
