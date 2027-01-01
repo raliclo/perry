@@ -1,0 +1,48 @@
+name: the LLVM action of macOS, used as it is (temporary)
+on:
+  push:
+    branches: ['tmp/macos-llvm-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+jobs:
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        before: [nothing, old-bottle]
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          for i in 1 2 3; do git fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; bash doe/hw-info.sh hw-info.json
+      - name: The slow bottle is installed already
+        if: matrix.before == 'old-bottle'
+        shell: bash
+        run: |
+          set -euo pipefail; cd "$RUNNER_TEMP"; f=llvm--23.1.7_1.arm64_sequoia.bottle.tar.gz
+          curl -fsSL --retry 3 -H 'Authorization: Bearer QQ==' https://ghcr.io/v2/homebrew/core/llvm/blobs/sha256:c93fada41d7af629c53e6db771d2f64e77ff1a8c9b1b19fdb59bab5003c329a8 -o "$f"
+          HOMEBREW_NO_AUTO_UPDATE=1 brew install z3; HOMEBREW_NO_AUTO_UPDATE=1 brew install "./$f"; "$(brew --prefix llvm)/bin/llvm-config" --version
+      - uses: ./.github/actions/setup-llvm23
+      - name: What the action gave
+        shell: bash
+        run: '"$LLVM_SYS_231_PREFIX/bin/llvm-config" --version; ls -l "$LLVM_SYS_231_PREFIX"/lib/libLLVM{Core,CodeGen,Support}.a'
+      - uses: ./.github/actions/perry/actions/setup-node
+        if: matrix.before == 'nothing'
+        with: { node-version: '26.12.1' }
+      - name: Build Perry with it and compile a program
+        if: matrix.before == 'nothing'
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly-2026-11-15 --profile minimal
+          cargo build-perry --locked --release; scripts/gc_call_effects/sidecars.sh target/release; ls -l target/release/perry
+          (cd doe/kit && npm ci --ignore-scripts --no-audit --no-fund); mkdir results
+          for i in 1 2; do doe/compile-once.sh "fixed-$i" target/release doe/kit react.cjs results; done; python3 -I doe/phase.py results/*.log
