@@ -1,0 +1,53 @@
+name: characters outside ASCII in integer loops, tests (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/string-units-unit-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [main, change]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 5 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rustfmt,clippy
+      - uses: ./.github/actions/setup-llvm23
+      - name: Main has the tree before the change
+        if: ${{ matrix.arm == 'main' }}
+        run: |
+          git rm -rq --cached crates; rm -rf crates; git checkout -q HEAD~2 -- crates; git diff HEAD --stat -- crates | tail -3
+      - name: Unit tests
+        shell: bash
+        run: |
+          set +e; mkdir -p results
+          for p in perry-runtime perry-codegen; do
+            cargo test --locked -p $p --lib --no-fail-fast > results/$p.log 2>&1
+            grep -E '^(error|test result|test .*FAILED)' results/$p.log
+          done
+          [ "$(grep -c '^test result.*filtered out' results/perry-codegen.log)" -ge 1 ]
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: unit-${{ matrix.arm }}
+          path: results/
+          retention-days: '14'
