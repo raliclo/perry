@@ -11,6 +11,8 @@ and special tools; you do not need them to start.
   apt.llvm.org, or the official Windows archive. If `llvm-config --version` does not print 23, set
   `LLVM_SYS_231_PREFIX` to the directory of LLVM 23. On Windows always set it. LLVM 22 is refused,
   because it compiles some loops wrongly.
+  From Homebrew take 23.1.8 or later (`brew update && brew upgrade llvm`): the static libraries of
+  its earlier 23.1 versions are not optimized, and a Perry built with them compiles half as fast.
 - **A C compiler and linker**: Xcode command line tools, `build-essential`, or the C++ build tools
   of Visual Studio.
 - **libclang**, for the build of SQLite: `libclang-dev` (Debian, Ubuntu), `clang-devel` (Fedora),

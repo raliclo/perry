@@ -17,7 +17,7 @@ description: >
 #           llvm-config.exe and none of the static libraries llvm-sys links
 #           against — and it has no 23.x pin at all.
 #
-# Every arm asserts LLVM 23.x >= 23.1.0. Every 23.1 release carries the WASI
+# Every arm asserts LLVM 23.x >= 23.1.0, macOS >= 23.1.8. Every 23.1 release carries the WASI
 # fix (LLVM #194184) and the LoopUnroll integer SUB-reduction fix (LLVM
 # #210957), which release/22.x lacks. llvm-sys 231 requires LLVM 23
 # specifically, and a runner image moving its formula on must fail loudly
@@ -171,11 +171,17 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "$PREFIX" ]; then
+          # The formula list of a runner image can be weeks old.
+          brew update --quiet || echo "::warning::brew update failed"
           brew install llvm@23 2>/dev/null || brew install llvm
           PREFIX="$(brew --prefix llvm@23 2>/dev/null || brew --prefix llvm)"
         fi
-        "$PREFIX/bin/llvm-config" --version | awk -F. '$1 == 23 && $2+0 >= 1 { ok=1 } END { exit !ok }' \
-          || { echo "::error::macOS LLVM must be 23.x >= 23.1.0"; exit 1; }
+        # The static libraries of Homebrew's bottles before 23.1.8 are compiled at -O0
+        # (only a late rebuild of 23.1.7 is not): a perry linked with them works, but
+        # takes twice as long to compile a program.
+        version="$("$PREFIX/bin/llvm-config" --version)"
+        awk -F. '$1 == 23 && ($2 > 1 || ($2 == 1 && $3+0 >= 8)) { ok=1 } END { exit !ok }' <<< "$version" \
+          || { echo "::error::macOS LLVM must be 23.x >= 23.1.8, found $version"; exit 1; }
         echo "LLVM_SYS_231_PREFIX=$PREFIX" >> "$GITHUB_ENV"
 
     - name: Static lld (macOS, built from the matching LLVM release)

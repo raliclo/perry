@@ -595,9 +595,25 @@ cp -R "$ROOT/llvm/." "$(cat "$ROOT/dest")"
 
                     result = shell(brew, env={**env, 'PREFIX': out.get('prefix', '')})
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                    self.assertEqual('install llvm@23' in (root / 'brew').read_text(), used == 'brew')
+                    calls = [line.split()[0] for line in (root / 'brew').read_text().splitlines()]
+                    self.assertEqual(calls, ['update', 'install', '--prefix'] if used == 'brew' else [])
                     prefix = root / 'llvm' if used == 'brew' else temp / 'llvm23'
                     self.assertEqual((root / 'env').read_text(), f'LLVM_SYS_231_PREFIX={prefix}\n')
+
+    @unittest.skipIf(os.name == 'nt', 'runs the shell steps of a Linux or macOS runner')
+    def test_macos_llvm_is_one_with_optimized_libraries(self):
+        brew = llvm_step('LLVM 23 (macOS, brew)')
+        for version, good in (('23.1.7', False), ('23.1.8', True), ('23.1.10', True),
+                              ('23.2.0', True), ('22.1.8', False), ('24.1.8', False)):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                config = Path(tmp) / 'bin/llvm-config'
+                config.parent.mkdir()
+                config.write_text(f'#!/bin/bash\necho {version}\n')
+                config.chmod(0o755)
+                result = shell(brew, env={'PATH': os.environ['PATH'], 'PREFIX': tmp,
+                                          'GITHUB_ENV': str(Path(tmp) / 'env')})
+                self.assertEqual(result.returncode == 0, good, result.stdout + result.stderr)
+                self.assertEqual((Path(tmp) / 'env').exists(), good)
 
     @unittest.skipIf(os.name == 'nt', 'runs the shell steps of a Linux or macOS runner')
     def test_intel_llvm_comes_only_from_a_release_run_of_main(self):
