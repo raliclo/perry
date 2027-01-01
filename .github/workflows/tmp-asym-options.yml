@@ -1,0 +1,75 @@
+name: asym options (temporary)
+
+# Temporary, fork-only. No result of it is a release. Public code only.
+on:
+  push:
+    branches: ['tmp/asym-options-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  BASE: f9d80ec4c0ad5b94768025aecc1d6cb0c771063b
+  FIX: d31428a8fa0e5967951fbda4a560ee092039bd2f
+jobs:
+  arm:
+    strategy: { fail-fast: false, matrix: { arm: [base, fix] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - name: Checkout
+        shell: bash
+        env: { CHECKOUT_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 4 origin "$BASE" "$FIX" "$GITHUB_SHA" && break; sleep 20; done
+          case ${{ matrix.arm }} in base) sha=$BASE;; fix) sha=$FIX;; esac
+          git checkout -q --detach "$sha"; git log --oneline -1
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy --component rustfmt
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --release
+          PATH="$LLVM_SYS_231_PREFIX/bin:$PATH" scripts/gc_call_effects/sidecars.sh target/release
+          mkdir -p kit results; find target/release -maxdepth 1 -type f ! -name '*.d' ! -name '*.rlib' -exec cp {} kit/ \;
+          df -h . | tail -1
+      - name: Own cases and the other rows against Node
+        shell: bash
+        run: |
+          set +e; bad=0; export PERRY_BIN="$PWD/kit/perry" PERRY_RUNTIME_DIR="$PWD/kit"; c=tests/parity/node-suite/crypto
+          own="$c/kem/rsa-ec.ts $c/key-object/der-cut-short.ts $c/asymmetric/public-key-in-private-call.ts"
+          git checkout -q "$FIX" -- $own; mkdir -p probe; git show "$GITHUB_SHA:rows.ts" > probe/rows.ts
+          npm ci --ignore-scripts --no-audit --no-fund > /dev/null || exit 1
+          for f in $own probe/rows.ts; do n=$(basename $f .ts); node --no-warnings $f > results/$n.node 2>&1
+            kit/perry compile $f -o $n.bin > results/$n.log 2>&1; r=$?; b=0
+            for i in 1 2 3 4; do timeout 120 ./$n.bin > results/$n.perry 2>&1; cmp -s results/$n.node results/$n.perry || b=$((b+1)); done
+            echo "$n: compile rc=$r, $b of 4 runs differ from Node, $(wc -l < results/$n.node) lines"; [ $b = 0 ] || { diff results/$n.node results/$n.perry | head -40; [ ${{ matrix.arm }}-$n = fix-rows ] || [ ${{ matrix.arm }} = base ] || bad=1; }; done
+          exit $bad
+      - name: Neighbouring cases
+        if: always()
+        shell: bash
+        run: |
+          set +e; export PERRY_BIN="$PWD/kit/perry" PERRY_RUNTIME_DIR="$PWD/kit"
+          python3 scripts/parity.py run node-suite/crypto --mode fast --jobs 3 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log; test -s results/parity.json
+      - name: Clippy and unit tests
+        if: always()
+        shell: bash
+        run: |
+          set +e; export RUST_TEST_THREADS=4
+          t() { n=$1; shift; "$@" > results/$n.log 2>&1; r=$?; echo "$n rc=$r"; grep -hE "^test result|^test .*FAILED|^error" results/$n.log | sort | uniq -c | head -30; }
+          cargo fmt --all --check; echo "fmt rc=$?"
+          t unit-stdlib cargo test --locked --release --no-fail-fast -p perry-stdlib
+          git fetch -q --no-tags --depth 1 origin "$BASE"; python3 scripts/check/check_comment_ratio.py --vs "$BASE" | tail -2
+          bash scripts/check/check_file_size.sh | tail -3; python3 scripts/check/check_test_registration.py | tail -1
+          true
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'arm-${{ matrix.arm }}', path: results/, retention-days: '14' }
