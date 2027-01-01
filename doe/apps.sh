@@ -8,6 +8,7 @@ for p in server react pg pgwire; do
   "$perry" compile --facts off $p.cjs -o $p --define 'process.env.NODE_ENV="production"' > $p.log 2>&1 || { tail -30 $p.log; exit 1; }
 done
 cd "$root"; "$perry" compile --facts off doe/idle-server.ts -o "$out/idle-server" > /dev/null
+for p in kept rows; do cp doe/$p.ts "$out"; "$perry" compile --facts off doe/$p.ts -o "$out/$p" > /dev/null; done
 for f in benchmarks/gates/gc_ratchet/probes/*.ts benchmarks/gc/*.ts benchmarks/json/*.ts benchmarks/apps/*.ts benchmarks/arrays/{grow,map-string-keys,sort-objects,splice}.ts benchmarks/classes/{create,object-spread}.ts benchmarks/strings/{concat,split-join,template}.ts; do
   n=$(basename "$(dirname "$f")")-$(basename "$f" .ts); [ "${n#probes-}" = "$n" ] || n=${n#probes-}
   cp "$f" "$out/programs/$n.ts"; "$perry" compile --facts off "$f" -o "$out/programs/$n" > "$out/programs/$n.log" 2>&1 || { echo "::warning::$n does not compile"; tail -5 "$out/programs/$n.log"; }

@@ -1,6 +1,6 @@
 name: a server that is idle for seconds, a designed experiment (temporary)
 
-# One build, four masks of the change (doe/README.md). Fork only.
+# One build, six masks of the change (doe/README.md). Fork only.
 on:
   push:
     branches: ['doe/idle-minor-0101']
@@ -67,7 +67,7 @@ jobs:
         env: { POSTGRES_HOST_AUTH_METHOD: trust }
         ports: ['5432:5432']
         options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
-    env: { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC, ARMS: 'node base note tune both' }
+    env: { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC, ARMS: 'node base both full all' }
     steps:
       - *checkout
       - *hw
@@ -83,10 +83,10 @@ jobs:
         run: python3 doe/measure.py check apps results/check.json --shard ${{ matrix.block }}
       - name: Time
         if: '!cancelled() && steps.ready.outcome == ''success'''
-        run: ARMS='base note tune both' python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 40
+        run: ARMS='base both full all' python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 40
       - name: Instructions
         if: '!cancelled() && steps.ready.outcome == ''success'''
-        run: ARMS='base note tune both' python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 30
+        run: ARMS='base both full all' python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 30
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with: { name: 'loads-${{ matrix.block }}', path: results/, retention-days: '30' }
@@ -115,8 +115,9 @@ jobs:
     steps:
       - *checkout
       - *hw
+      - *node
       - *apps
-      - run: zstd -dc down/apps.tar.zst | tar -xf - && python3 doe/idle.py apps/idle-server results/idle 450
+      - run: zstd -dc down/apps.tar.zst | tar -xf - && python3 doe/kept.py apps results/kept.json && python3 doe/idle.py apps/idle-server results/idle 60
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with: { name: idle, path: results/, retention-days: '30' }
@@ -157,8 +158,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p results; set +e
-          PERRY_DOE_IDLE_MINOR=3 cargo test --locked --profile perry-dev -p perry-runtime --lib idle_minor_pacing > results/red.log 2>&1; r=$?; grep -E '^test |panicked' results/red.log
-          [ $r != 0 ] && grep -q 'an_idle_minor_right_after_a_minor_leaves_the_nursery_policy_alone .*FAILED' results/red.log && grep -q 'an_untraced_promotion_does_not_resize_the_nursery .*FAILED' results/red.log
+          PERRY_DOE_IDLE_MINOR=15 cargo test --locked --profile perry-dev -p perry-runtime --lib -- idle_minor_pacing a_cached_closure_does_not_keep > results/red.log 2>&1; r=$?; grep -E '^test |panicked' results/red.log
+          [ $r != 0 ] && grep -q 'an_idle_minor_right_after_a_minor_leaves_the_nursery_policy_alone .*FAILED' results/red.log && grep -q 'a_cached_closure_does_not_keep_its_captures_past_a_collection .*FAILED' results/red.log && grep -q 'an_untraced_promotion_does_not_resize_the_nursery .*FAILED' results/red.log
       - name: All tests of the runtime
         if: '!cancelled()'
         shell: bash
@@ -174,7 +175,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mask: ['3', '0']
+        mask: ['15', '0']
         part: ['language typescript npm perry', 'node-suite --shard 1/2', 'node-suite --shard 2/2']
     runs-on: ubuntu-24.04
     timeout-minutes: 340

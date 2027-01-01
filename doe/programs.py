@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""programs.py time|count DIR OUT.json SHARD/OF: whole runs of the allocation-heavy programs, one build, four masks.
+"""programs.py time|count DIR OUT.json SHARD/OF: whole runs of the allocation-heavy programs, one build, six masks.
 time: 7 rounds in random order, user+system time, peak RSS, collections, output against base. count: Callgrind, once per mask."""
 import concurrent.futures, glob, json, os, random, re, subprocess, sys, tempfile, time
 phase, home, out, shard = sys.argv[1:5]; k, of = map(int, shard.split("/"))
-MASK = {"base": "3", "note": "2", "tune": "1", "both": "0"}
+MASK = {"base": "15", "note": "14", "tune": "13", "both": "12", "full": "8", "all": "0"}
 names = sorted(os.path.basename(f)[:-3] for f in glob.glob(home + "/*.ts") if os.path.exists(f[:-3])); names = names[k - 1::of]
 def size(n):
     m = re.search(r"^// sizes: \d+ (\d+)", open(f"{home}/{n}.ts").read(), re.M); return [m[1]] if m else []
@@ -17,7 +17,7 @@ if phase == "time":
     base = {}
     for r in range(-1, 7):
         for n in names:
-            for arm in ["base", *random.Random(n).sample(["note", "tune", "both"], 3)] if r < 0 else random.sample(list(MASK), 4):
+            for arm in ["base", *random.Random(n).sample(["note", "tune", "both", "full", "all"], 5)] if r < 0 else random.sample(list(MASK), 6):
                 status, o, e, u = run(n, arm, **({"PERRY_GC_LOG": "1"} if r < 0 else {})); row = dict(program=n, arm=arm, round=r, status=status, cpu_ms=(u.ru_utime + u.ru_stime) * 1000, rss_mb=u.ru_maxrss / 1024)
                 if r < 0:
                     base.setdefault(n, plain(o)); row["same"] = plain(o) == base[n]

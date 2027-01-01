@@ -629,7 +629,9 @@ fn gc_collect_minor_with_diagnostics<const DIAGNOSTICS: bool>(
     if open_full.is_none() {
         clear_mark_seeds();
     }
-    crate::closure::forget_captured_singletons();
+    if doe_mask() & 8 == 0 {
+        crate::closure::forget_captured_singletons();
+    }
     let copying_outcome = match copying {
         CopyingFastPath::Allowed => {
             #[cfg(perry_gc_instruments)]

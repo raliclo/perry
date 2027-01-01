@@ -18,3 +18,4 @@ tests/parity/language/object/representation/gc-stress.ts
 tests/parity/node-suite/globals/weakref-finalization-gc.ts
 tests/parity/node-suite/globals/weakref-finalization.ts
 tests/parity/node-suite/events/emitter/weak-immortal-target.ts
+tests/parity/language/async/gc/awaited-value-dies-after-the-call.ts

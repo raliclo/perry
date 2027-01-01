@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """summary.py DIR: every result of one run of the experiment, change against base."""
 import collections, glob, json, statistics as st, sys
-d = sys.argv[1]; A = ["note", "tune", "both"]; load = lambda p: [r for f in sorted(glob.glob(f"{d}/**/{p}", recursive=True)) for r in json.load(open(f))]
+d = sys.argv[1]; A = ["note", "tune", "both", "full", "all"]; load = lambda p: [r for f in sorted(glob.glob(f"{d}/**/{p}", recursive=True)) for r in json.load(open(f))]
 print("## Idle server: MB (median of 3, highest)")
 g = collections.defaultdict(list)
 for r in load("idle.json"): g[r["series"], r["arm"]].append(r)
-for (s, a), rs in sorted(g.items()): print(s, f"{a:7}", *(f"{k} {st.median(x[k] for x in rs):.1f}/{max(x[k] for x in rs):.1f}" for k in ("rss_max", "rss_median", "rss_end", "old_max", "jumps", "largest_free")), rs[0]["kinds"])
+for (s, a), rs in sorted(g.items()): print(s, f"{a:7}", *(f"{k} {st.median(x[k] for x in rs):.1f}/{max(x[k] for x in rs):.1f}" for k in ("rss_max", "rss_median", "rss_end", "old_max", "jumps", "largest_free", "rests")), rs[0]["kinds"])
 print("\n## Programs: instructions, percent against base")
 c = {(r["program"], r["arm"]): r.get("instructions") for r in load("pcount*.json")}
 for n in sorted({n for n, _ in c}):

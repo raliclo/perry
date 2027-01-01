@@ -628,8 +628,9 @@ pub(super) fn note_young_survival(young_bytes: usize, live_bytes: usize) {
     }
 }
 
-/// The experiment's switch: 1 records every reading, 2 resizes after an untraced promotion.
-pub(super) fn doe_mask() -> u32 {
+/// The experiment's switch: 1 records every reading, 2 resizes after an untraced promotion,
+/// 4 keeps the cached closures in a full collection, 8 in a minor.
+pub(crate) fn doe_mask() -> u32 {
     static MASK: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MASK.get_or_init(|| {
         std::env::var("PERRY_DOE_IDLE_MINOR")

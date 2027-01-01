@@ -1,14 +1,15 @@
-// A server that is idle for seconds: every PAUSE ms a refresh reads one JSON answer per series, keeps the points of the last
-// refreshes and drops everything else; between two refreshes nothing happens. Usage: idle-server REFRESHES PAUSE SERIES
+// A server that is idle for seconds: it reads JSON answers, keeps one point in EVERY of the last SERIES of them and drops the rest;
+// after every collection it rests PAUSE ms. Usage: idle-server RESTS PAUSE SERIES EVERY
 import http from "node:http";
 
-const refreshes = Number(process.argv[2] ?? "450");
-const pause = Number(process.argv[3] ?? "4000");
-const series = Number(process.argv[4] ?? "8");
-const POINTS = 600, KEPT = 3;
+const limit = Number(process.argv[2] ?? "60");
+const pause = Number(process.argv[3] ?? "3600");
+const series = Number(process.argv[4] ?? "12");
+const every = Number(process.argv[5] ?? "4");
+const POINTS = 600;
 
 type Point = { at: number; value: number; label: string };
-const kept: Point[][][] = [];
+const kept: Point[][] = [];
 let served = 0;
 const server = http.createServer((req, res) => {
   served++;
@@ -21,25 +22,33 @@ function answer(seed: number): string {
   return `{"rows":[${rows.join(",")}]}`;
 }
 
-let done = 0, sum = 0, peak = 0;
+let done = 0, rests = 0, sum = 0, peak = 0, used = 0;
 function refresh(): void {
-  const all: Point[][] = [];
-  for (let s = 0; s < series; s++) {
-    const read = JSON.parse(answer(done * 31 + s)) as { rows: Point[] };
-    const points: Point[] = [];
-    for (const r of read.rows) {
-      sum = (sum + r.value) % 1000003;
-      if (r.at % 4 === 0) points.push({ at: r.at, value: r.value, label: r.label });
-    }
-    all.push(points);
+  const read = JSON.parse(answer(done * 31)) as { rows: Point[] };
+  const points: Point[] = [];
+  for (const r of read.rows) {
+    sum = (sum + r.value) % 1000003;
+    if (r.at % every === 0) points.push({ at: r.at, value: r.value, label: r.label });
   }
-  kept.push(all);
-  if (kept.length > KEPT) kept.shift();
+  kept.push(points);
+  if (kept.length > series) kept.shift();
   done++;
-  const rss = process.memoryUsage().rss / 1048576;
-  if (rss > peak) peak = rss;
-  if (done % 5 === 0 || done === refreshes) console.log(`refresh ${done} rss ${rss.toFixed(1)} peak ${peak.toFixed(1)} sum ${sum}`);
-  if (done < refreshes) setTimeout(refresh, pause);
-  else server.close();
 }
-server.listen(0, "127.0.0.1", refresh);
+// Works until memory was collected, then rests: the idle collection finds a nursery with survivors only.
+function work(): void {
+  const now = process.memoryUsage();
+  const rss = now.rss / 1048576;
+  if (rss > peak) peak = rss;
+  if (now.heapUsed < used) {
+    used = now.heapUsed;
+    rests++;
+    console.log(`rest ${rests} rss ${rss.toFixed(1)} peak ${peak.toFixed(1)}`);
+    if (rests >= limit) { server.close(); return; }
+    setTimeout(work, pause);
+    return;
+  }
+  refresh();
+  used = process.memoryUsage().heapUsed;
+  setTimeout(work, 20);
+}
+server.listen(0, "127.0.0.1", work);

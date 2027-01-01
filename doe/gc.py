@@ -10,12 +10,12 @@ def run(cmd, env, t):
     except subprocess.TimeoutExpired: return 'timeout', '', ''
 os.makedirs('gcbin', exist_ok=True); res = {}; bad = 0
 for path in CASES:
-    name = os.path.basename(path)[:-3]; exe = os.path.abspath(f'gcbin/{name}'); r = res[name] = {'3': [], '0': []}
+    name = os.path.basename(path)[:-3]; exe = os.path.abspath(f'gcbin/{name}'); r = res[name] = {'15': [], '0': []}
     build = {**clean, 'PERRY_RUNTIME_DIR': kit, 'PERRY_GC_INSTRUMENTS': '1', 'PERRY_GC_MOVING_LOOP_POLLS': '1', 'PERRY_NO_AUTO_OPTIMIZE': '1', 'PERRY_NO_CACHE': '1'}
     c = run([f'{kit}/perry', 'compile', path, '-o', exe], build, 900)
     if c[0] != 0: r['0'].append(f'compile {c[0]} {(c[1] + c[2])[-600:]}'); bad += 1; print('BAD', name, r); continue
     node = run(['node', '--expose-gc', path], clean, 300); ran = {}
-    for mask in ('3', '0'):
+    for mask in ('15', '0'):
         env = {**clean, 'PERRY_DOE_IDLE_MINOR': mask}; p = run([exe], env, 300); ran[mask] = 0
         if p[:2] != node[:2]: r[mask].append(f'without collections: not as Node, exit {p[0]}')
         for seed, rate in ((1, '1'), (2, '1'), (3, '0.3'), (4, '0.05')):
@@ -24,6 +24,6 @@ for path in CASES:
             if g[0] != 0: r[mask].append(f'seed {seed}: exit {g[0]} {g[2][-300:]}')
             elif g[1] != p[1]: r[mask].append(f'seed {seed}: other output')
             elif n == 0: r[mask].append(f'seed {seed}: no collection')
-    worse = len(r['0']) > len(r['3']); bad += worse; json.dump(res, open(out, 'w'), indent=1)
-    print('BAD' if worse else 'ok ' if not r['0'] else 'as main', name, ran, *([r] if r['0'] or r['3'] else []), flush=True)
+    worse = len(r['0']) > len(r['15']); bad += worse; json.dump(res, open(out, 'w'), indent=1)
+    print('BAD' if worse else 'ok ' if not r['0'] else 'as main', name, ran, *([r] if r['0'] or r['15'] else []), flush=True)
 sys.exit(bool(bad))

@@ -34,9 +34,9 @@ LOADS = {
     "wire-100-rows":  (1, P, "pgwire", "100", "", 5000, (50, 400), (1000, 300)),
     "wire-1000-rows": (2, P, "pgwire", "1000", "", 600, (10, 80), (150, 50)),
 }
-ARMS = os.environ.get("ARMS", "node base note tune both").split()
-# One build; the mask takes parts of the change out again. 3 is main, 0 the whole change.
-MASK = {"base": "3", "note": "2", "tune": "1", "both": "0"}
+ARMS = os.environ.get("ARMS", "node base both full all").split()
+# One build; the mask takes parts of the change out again. 15 is the base commit, 0 both changes.
+MASK = {"base": "15", "note": "14", "tune": "13", "both": "12", "full": "8", "all": "0"}
 loads = [l for l in LOADS if (not a.only or l in a.only.split(",")) and (not a.shard or LOADS[l][0] == a.shard)]
 rng, began = random.Random(f"{a.seed} {a.phase}"), time.time()
 TICK = os.sysconf("SC_CLK_TCK")
