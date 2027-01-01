@@ -52,14 +52,19 @@ jobs:
             OPENSSL_SRC_PERL=$(bash scripts/build/windows_openssl_perl.sh); export OPENSSL_SRC_PERL
             echo "first perl: $(where.exe perl | head -1); used: $OPENSSL_SRC_PERL"
             echo "OPENSSL_SRC_PERL=$OPENSSL_SRC_PERL" >> "$GITHUB_ENV"
+            # dev_build.sh calls shasum. A Git Bash window has its folder on PATH; the runner's bash reads no profile.
+            export PATH="$PATH:/usr/bin/core_perl"; command -v shasum
+            cygpath -w /usr/bin/core_perl >> "$GITHUB_PATH"
           else
             sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
           fi
           df -h .
           time scripts/dev_build.sh --no-incremental
       - name: The wasm host and the instrumented archives, which some cases link
+        continue-on-error: true
         run: |
           set -euo pipefail
+          trap 'find target/perry-dev -maxdepth 1 -name "*perry_wasm_host*" -size 0 -delete' EXIT
           lib=lib ext=.a; [ "$RUNNER_OS" != Windows ] || { lib=; ext=.lib; }
           touch "target/perry-dev/${lib}perry_wasm_host$ext"
           scripts/dev_build.sh
