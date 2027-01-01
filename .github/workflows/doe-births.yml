@@ -1,46 +1,237 @@
-name: births, the page answers again and the call graph of two arms (fork only)
+name: births, results and late keys of plain objects against main (fork only)
 
-# A count, not a test and not a release: on the programs that run 53052577389 built.
+# A repeatable measurement, not a test and not a release. How to run it: doe/README.md.
 on:
   push:
     branches: ['doe/births-0101']
 permissions:
   contents: read
   actions: read
+env:
+  # The one line to edit: a branch or a commit of this fork to measure against main. 'main' measures main twice (A/A): the noise.
+  SECOND_REF: '19e8b7910df109f1d00cc914d0dbc636d455addd'
+  # A third arm on top of the second.
+  THIRD_REF: '2c2de314df4d8c90b90b43838a06065a0de45fe2'
+  ARMS: 'node a b c'
+  # Empty, or the id of an earlier run whose programs are measured again without a build.
+  REUSE_RUN: ''
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
 concurrency:
-  group: doe-births-graph
+  group: doe-births-measure
 jobs:
-  graph:
-    strategy:
-      fail-fast: false
-      matrix:
-        row: [next-page]
-        arm: [a]
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    outputs:
+      build: ${{ steps.p.outputs.build }}
+      a: ${{ steps.p.outputs.a }}
+      b: ${{ steps.p.outputs.b }}
+      run: ${{ steps.p.outputs.run }}
     steps:
-      - name: Checkout this commit
+      - &checkout
+        name: Checkout this commit
+        shell: bash
         env:
           CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ matrix.of.sha || github.sha }}
         run: |
           set -euo pipefail
           git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
           auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
-          git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA"; git checkout -q --detach "$GITHUB_SHA"
-      - name: HW_INFO
-        run: mkdir -p graph && bash doe/hw-info.sh graph/hw-info.json
-      - uses: ./.github/actions/perry/actions/setup-node
-        with: { node-version: '26.12.1' }
-      - name: Count
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
+      - id: p
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash doe/setup.sh; mkdir -p apps
-          for x in a b c; do gh run download 53052577389 -R "$GITHUB_REPOSITORY" -n apps-$x -D down-$x; zstd -dc down-$x/apps.tar.zst | tar -xf - -C down-$x; mv down-$x/apps/$x apps/$x; rm -r down-$x; done
-          # Node and Perry serve the same build of the site: each arm has its own build id and client file names.
-          for x in a b c; do ln -sfn $x/next apps/next; ARMS="node $x" python3 doe/measure.py check apps graph/check-$x.json --only next-page,next-api,react || echo "check $x failed"; done
-          ARM=${{ matrix.arm }} bash doe/graph.sh ${{ matrix.row }}
+          sha() { gh api "repos/$1/commits/$2" --jq .sha; }
+          if [ -n "$REUSE_RUN" ]; then
+            gh run download "$REUSE_RUN" -R "$GITHUB_REPOSITORY" -n arms -D old; a=$(jq -r .a old/arms.json); b=$(jq -r .b old/arms.json); build='[]'
+          elif [ "$SECOND_REF" = main ]; then a=$(sha PerryTS/perry main); b=$a; build="[{\"arm\":\"a\",\"sha\":\"$a\"}]"
+          else
+            # Against the commit of main that the branch starts from, so that only the branch differs.
+            b=$(sha "$GITHUB_REPOSITORY" "$SECOND_REF"); a=$(gh api "repos/PerryTS/perry/compare/main...${GITHUB_REPOSITORY_OWNER}:$b" --jq .merge_base_commit.sha)
+            c=$(sha "$GITHUB_REPOSITORY" "$THIRD_REF"); build="[{\"arm\":\"a\",\"sha\":\"$a\"},{\"arm\":\"b\",\"sha\":\"$b\"},{\"arm\":\"c\",\"sha\":\"$c\"}]"
+          fi
+          mkdir arms; printf '{"a":"%s","b":"%s","node":"26.12.1"}\n' "$a" "$b" | tee arms/arms.json
+          { echo "a=$a"; echo "b=$b"; echo "build=$build"; echo "run=${REUSE_RUN:-$GITHUB_RUN_ID}"; } | tee -a "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: arms, path: arms/, retention-days: '90' }
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        of: ${{ fromJSON(needs.plan.outputs.build) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - *checkout
+      - &hw
+        name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - &node
+        uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: The fix that the Next sample needs, on every arm (PerryTS/perry#19207)
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth 2 "https://github.com/${GITHUB_REPOSITORY}.git" 494de2d931d1a2db679d7e0619d5d2376b609050
+          git diff FETCH_HEAD^ FETCH_HEAD | git apply; git status --short | head
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack the compiler
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p kit; (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'kit-${{ matrix.of.arm }}', path: kit/, retention-days: '14' }
+      - name: Compile the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/apps.sh apps/${{ matrix.of.arm }} "$PWD/target/release"
+          mkdir up; tar -cf - apps/${{ matrix.of.arm }} | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'apps-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
+
+  measure:
+    needs: [plan, build]
+    if: always() && needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    strategy:
+      fail-fast: false
+      matrix:
+        block: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env: { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC }
+    steps:
+      - *checkout
+      - *hw
+      - *node
+      - name: The programs
+        id: ready
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+          A: ${{ needs.plan.outputs.a }}
+          B: ${{ needs.plan.outputs.b }}
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; mkdir apps
+          get() { gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n apps-$1 -D down-$1; zstd -dc down-$1/apps.tar.zst | tar -xf - -C down-$1; if [ -d down-$1/apps/$1 ]; then mv down-$1/apps/$1 apps/$1; else mv down-$1/apps apps/$1; fi; rm -r down-$1; }
+          # Run 52977155180 compiled its Next server in apps/next.
+          ln -s a/next apps/next
+          get a; get c; if [ "$A" = "$B" ]; then cp -R apps/a apps/b; else get b; fi
+          for arm in a b c; do cp doe/kit/wire/*.bin apps/$arm/wire/; done
+          docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
+          printf '{"a":"%s","b":"%s","node":"26.12.1"}\n' "$A" "$B" > results/arms.json
+          mkdir wire; node apps/a/record.cjs wire; cmp wire/100.bin doe/kit/wire/100.bin; cmp wire/1000.bin doe/kit/wire/1000.bin
+      - name: Answers
+        # Node and Perry serve the same build of the site: each arm has its own build id and client file names.
+        run: |
+          bad=0; for x in a b c; do NODE_HOME=$x ARMS="node $x" python3 doe/measure.py check apps results/check-$x.json --shard ${{ matrix.block }} || bad=1; done; exit $bad
+      - name: Time
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 6 --minutes 40 --only react,next-page,next-api,http-web,http-json,wire-100-rows
+      - name: Instructions
+        if: '!cancelled() && steps.ready.outcome == ''success'''
+        run: python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 25
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
-        with: { name: 'graph-${{ matrix.row }}-${{ matrix.arm }}', path: graph/, retention-days: '90' }
+        with: { name: 'block-${{ matrix.block }}', path: results/, retention-days: '90' }
+
+  cases:
+    needs: build
+    if: '!cancelled()'
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [a, c]
+        part: ['language typescript npm perry', 'node-suite --shard 1/2', 'node-suite --shard 2/2']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - &full
+        uses: actions/checkout@v4
+        with: { persist-credentials: false, fetch-depth: 0, filter: 'blob:none' }
+      - &third
+        run: git checkout -q "$THIRD_REF" && git log --oneline -3
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - uses: actions/download-artifact@v4
+        with: { name: 'kit-${{ matrix.side }}', path: kit }
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Cases
+        shell: bash
+        run: |
+          set +e; mkdir -p results target/release; zstd -dc kit/perry.tar.zst | tar -C target/release -xf -
+          export PERRY_BIN=$PWD/target/release/perry PERRY_RUNTIME_DIR=$PWD/target/release
+          timeout 19000 python3 scripts/parity.py run ${{ matrix.part }} --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; echo "exit $?"; tail -4 results/parity.log
+          [ -s results/parity.json ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "cases-${{ matrix.side }}-${{ strategy.job-index }}", path: results/, retention-days: 14 }
+
+  units:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - *full
+      - *third
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - name: Tests of the runtime, the layouts and the compiler
+        shell: bash
+        run: |
+          mkdir -p results; set +e
+          cargo test --locked --profile perry-dev -p perry-codegen -p perry-abi -p perry-realm-gen -p perry-ffi --no-fail-fast > results/units.log 2>&1; echo "units exit $?" | tee results/units.exit
+          python3 scripts/ci/runtime_test_batches.py > results/runtime.log 2>&1; echo "runtime exit $?" | tee results/runtime.exit
+          cargo build-perry --locked --release > results/build.log 2>&1 || tail -30 results/build.log
+          scripts/gc_call_effects/sidecars.sh target/release
+          PERRY_RUNTIME_DIR=$PWD/target/release timeout 7000 cargo test --locked --release -p perry --no-fail-fast --test realm_reach_births > results/perry.log 2>&1; echo "perry exit $?" | tee results/perry.exit
+          grep -E '^test .*FAILED|^test result: F|^error|panicked' results/*.log | sort | uniq -c | tail -60
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: units, path: results/, retention-days: 14 }
+
+  lint:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - *full
+      - *third
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component rust-src,clippy,rustfmt
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - shell: bash
+        env: { BASE_SHA: '${{ needs.plan.outputs.a }}', SKIP_COMPILE_GATES: '1' }
+        run: |
+          set +e; mkdir -p results; python3 -c 'import yaml' || pip install -q pyyaml; npm ci --ignore-scripts --no-audit --no-fund > /dev/null 2>&1
+          RUSTFLAGS='-D warnings' cargo check --locked -p perry-abi -p perry-ffi -p perry-runtime -p perry --all-targets > results/warnings.log 2>&1; echo "warnings exit $?"
+          cargo clippy --locked -p perry-abi -p perry-ffi -p perry-runtime > results/clippy.log 2>&1; echo "clippy exit $?"
+          bash scripts/run_lint_gates.sh > results/lint.log 2>&1; rc=$?; echo "lint exit $rc"; ugrep -n FAIL results/lint.log || grep -n FAIL results/lint.log; exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: lint, path: results/, retention-days: 14 }

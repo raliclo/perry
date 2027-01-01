@@ -63,7 +63,7 @@ def late(what):
 def command(arm, load):
     """The command line and the folder of one arm."""
     _, kind, prog, mode, *_ = LOADS[load]
-    home = os.path.abspath(os.path.join(a.apps, "a" if arm == "node" or a.node_only else arm)); js = arm == "node" or a.node_only
+    home = os.path.abspath(os.path.join(a.apps, os.environ.get("NODE_HOME", "a") if arm == "node" or a.node_only else arm)); js = arm == "node" or a.node_only
     if prog == "next": cwd = home + "/next"; return (["node", "server.js"] if js else [cwd + "/server-perry"]), cwd
     return (["node", f"{prog}.cjs"] if js else [f"{home}/{prog}"]) + ([mode] if kind == P else []), home
 
