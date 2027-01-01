@@ -1,0 +1,53 @@
+name: review of asym options (temporary)
+
+# Temporary, fork-only. No result of it is a release. Public code only.
+on:
+  push:
+    branches: ['tmp/review-asym-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  FIX: e16e10b4f74c91b6b27624940337038ad6410c56
+jobs:
+  both-ways:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        shell: bash
+        env: { CHECKOUT_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 4 origin "$FIX" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$FIX"; git log --oneline -1
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --release
+          PATH="$LLVM_SYS_231_PREFIX/bin:$PATH" scripts/gc_call_effects/sidecars.sh target/release
+          mkdir -p kit results probe; find target/release -maxdepth 1 -type f ! -name '*.d' ! -name '*.rlib' -exec cp {} kit/ \;
+      - name: Both ways
+        shell: bash
+        run: |
+          set +e; export PERRY_RUNTIME_DIR="$PWD/kit"; npm ci --ignore-scripts --no-audit --no-fund > /dev/null
+          git show "$GITHUB_SHA:both.ts" > probe/both.ts; n() { node --no-warnings probe/both.ts; }; node --version
+          kit/perry compile probe/both.ts -o both.bin > results/compile.log 2>&1; echo "compile rc=$?"
+          MODE=make n; MODE=seal FILE=node.json n; MODE=seal FILE=perry.json timeout 600 ./both.bin; echo "perry seal rc=$?"
+          for w in "node perry.json" "perry node.json" "perry perry.json"; do set -- $w; echo "== $1 opens $2"; if [ $1 = node ]; then MODE=open FILE=$2 n; else MODE=open FILE=$2 timeout 600 ./both.bin; fi; echo "rc=$?"; done 2>&1 | tee results/open.txt
+          MODE=diff n > results/diff.node 2>&1; MODE=diff timeout 600 ./both.bin > results/diff.perry 2>&1; echo "diff rc=$?"
+          wc -l results/diff.*; diff results/diff.node results/diff.perry | cut -c1-200 > results/diff.txt; grep -c '^[<>]' results/diff.txt; head -80 results/diff.txt
+          PERRY_GC_SCHEDULE_ALLOC_KB=0 PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=1 MODE=open FILE=node.json timeout 900 ./both.bin 2>&1 | tail -15 | tee results/stress.txt
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'both-ways', path: results/, retention-days: '7' }
