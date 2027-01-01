@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # graph.sh ROW: Callgrind with callers and instruction addresses, only over the counted part, for one row of measure.py.
 set -euo pipefail
-row=$1; out=$PWD/graph; mkdir -p "$out"; home=$PWD/apps/a; port=4700
+row=$1; out=$PWD/graph; mkdir -p "$out"; home=$PWD/apps/${ARM:-a}; port=4700
 export NODE_ENV=production HOSTNAME=127.0.0.1 PORT=$port TZ=UTC WIRE=$home/wire PERRY_GC_IDLE_RECLAIM=0
 vg=(valgrind --tool=callgrind --instr-atstart=no --dump-instr=yes --compress-strings=yes --compress-pos=yes "--callgrind-out-file=$out/$row.cg")
 case $row in
