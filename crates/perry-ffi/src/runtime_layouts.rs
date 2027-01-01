@@ -60,6 +60,7 @@ runtime_layout_refs!(
     RECORD_F13_0,
     RECORD_F17_0,
     RECORD_F20_0,
+    RECORD_F28_0,
     RECORD_F37_0,
     RECORD_F327_0,
     RECORD_F328_0,

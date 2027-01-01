@@ -306,6 +306,23 @@ server.listen(0, "127.0.0.1", async () => {
 }
 
 #[test]
+fn encode_into_reaches_its_result_from_the_global_and_from_util() {
+    for source in [
+        "const e: any = new TextEncoder();\n",
+        "import util from \"node:util\";\nconst e: any = new util.TextEncoder();\n",
+        "import { TextEncoder as T } from \"node:util\";\nconst e: any = new T();\n",
+    ] {
+        case(
+            &format!(
+                "{source}console.log(JSON.stringify(e.encodeInto(\"abc\", new Uint8Array(2))));\n"
+            ),
+            "{\"read\":2,\"written\":2}\n",
+            "RECORD_F28_0",
+        );
+    }
+}
+
+#[test]
 fn http2_compat_responses_and_server_close_reach_their_layouts() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (stdout, defined, _) = compile_and_run(
@@ -427,6 +444,7 @@ fn a_program_without_the_builtins_emits_none_of_their_layouts() {
         "TIMEOUT",
         "ITERATOR_RESULT_DONE_FIRST",
         "OUTGOING_MESSAGE_PROTOTYPE",
+        "RECORD_F28_0",
         "RECORD_F418_0",
         "STREAM_PROTOTYPE",
         "EVENT_EMITTER_PROTOTYPE",

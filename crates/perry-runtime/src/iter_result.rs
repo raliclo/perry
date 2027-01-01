@@ -25,18 +25,19 @@ pub(crate) unsafe fn build_iter_result_ordered(
         && crate::gc::barrier_scalar_child_skips(second.bits())
     {
         let object = crate::object::layout_desc::perry_alloc_layout(desc);
-        return init_iter_result(object, first.bits(), second.bits());
+        return init_pair(object, first.bits(), second.bits());
     }
     let scope = crate::gc::RuntimeHandleScope::new();
     let first = scope.root_nanbox_u64(first.bits());
     let second = scope.root_nanbox_u64(second.bits());
     let object = crate::object::layout_desc::perry_alloc_layout(desc);
-    init_iter_result(object, first.get_nanbox_u64(), second.get_nanbox_u64())
+    init_pair(object, first.get_nanbox_u64(), second.get_nanbox_u64())
 }
 
-/// Initialize a just-born, unpublished ITERATOR_RESULT layout object.
+/// Initialize a just-born, unpublished object of a record layout with two plain
+/// keys (ITERATOR_RESULT, the result of `encodeInto`).
 #[inline(always)]
-unsafe fn init_iter_result(
+pub(crate) unsafe fn init_pair(
     object: *mut crate::object::ObjectHeader,
     first: u64,
     second: u64,

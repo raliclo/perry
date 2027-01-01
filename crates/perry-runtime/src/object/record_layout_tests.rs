@@ -13,6 +13,7 @@ fn static_layout_records_are_present_without_an_inline_floor() {
         RECORD_F13_0::desc(),
         RECORD_F17_0::desc(),
         RECORD_F20_0::desc(),
+        RECORD_F28_0::desc(),
         RECORD_F37_0::desc(),
         RECORD_F327_0::desc(),
         RECORD_F328_0::desc(),
