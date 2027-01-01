@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # 'selftest': only the scripts, with Node in every arm. 'all': everything.
-      STAGE: 'selftest'
+      STAGE: 'all'
       # Empty, or the id of an earlier run whose programs are measured again without a build.
       REUSE_RUN: ''
     outputs:
