@@ -9,13 +9,19 @@ time     CPU time, requests a second and latency; every round runs every arm of 
 memory   resident memory idle, at its peak, and 30 s after the load
 count    instructions: perf stat where the machine has counters, else Callgrind (difference of two run lengths)
 profile  perf record by CPU time; samples by function
+hold     resident memory idle, at its peak, at the end of the load, 60 s and 10 min after it
+idle     a small service and the Next sample with one request every 4 s, all arms side by side, read every 10 s
+stall    the longest times without any answer at 10 connections; runs without the collector's log, and runs with it
+rows     kit/rows.ts: 140 times 10,000 rows, each time dropped; peak memory
+
+Arms: node; a, the old collector (edc011326f5); b, the new one (d43aaf0f40b). Variants of the same programs by environment: VARIANTS.
 
 The measured process has a whole physical core for itself, the load program another CPU, the database (PGCPU) the last.
 """
 import argparse, collections, concurrent.futures, http.client, json, os, queue, random, re, shutil, signal, subprocess, sys, time
 
 ap = argparse.ArgumentParser()
-ap.add_argument("phase", choices=["check", "time", "memory", "count", "profile"]); ap.add_argument("apps"); ap.add_argument("out")
+ap.add_argument("phase", choices=["check", "time", "memory", "count", "profile", "hold", "idle", "stall", "rows"]); ap.add_argument("apps"); ap.add_argument("out")
 ap.add_argument("--rounds", type=int, default=5); ap.add_argument("--seed", type=int, default=1); ap.add_argument("--shard", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=60); ap.add_argument("--only", default=""); ap.add_argument("--node-only", action="store_true"); ap.add_argument("--scale", type=float, default=1)
 a = ap.parse_args()
@@ -24,20 +30,26 @@ a = ap.parse_args()
 S, P = "server", "program"
 LOADS = {
     "http-fixed":     (1, S, "server", "fixed", "/", 80000, (300, 2000), (3000, 1500)),
-    "http-json":      (1, S, "server", "json", "/api/echo?q=#", 50000, (300, 2000), (3000, 1500)),
-    "http-web":       (2, S, "server", "web", "/api/echo?q=#", 40000, (300, 1500), (3000, 1500)),
-    "next-api":       (1, S, "next", "", "/api/echo?q=#", 6000, (30, 300), (600, 300)),
-    "next-db":        (2, S, "next", "", "/api/db?q=#", 5000, (30, 300), (600, 300)),
-    "next-page":      (3, S, "next", "", "/item/#", 2000, (30, 100), (400, 150)),
-    "react":          (3, P, "react", "page", "", 3000, (30, 200), (500, 200)),
-    "pg-select1":     (2, P, "pg", "one", "", 40000, (300, 2000), (3000, 1500)),
+    "http-json":      (1, S, "server", "json", "/api/echo?q=#", 50000, (300, 20000), (3000, 1500)),
+    "small":          (1, S, "small", "", "/list?q=#", 50000, (300, 20000), (3000, 1500)),
+    "http-web":       (2, S, "server", "web", "/api/echo?q=#", 40000, (300, 8000), (3000, 1500)),
+    "next-api":       (1, S, "next", "", "/api/echo?q=#", 6000, (30, 1500), (600, 300)),
+    "next-db":        (2, S, "next", "", "/api/db?q=#", 5000, (30, 1500), (600, 300)),
+    "next-page":      (3, S, "next", "", "/item/#", 2000, (30, 250), (400, 150)),
+    "react":          (3, P, "react", "page", "", 3000, (30, 1000), (500, 200)),
+    "pg-select1":     (2, P, "pg", "one", "", 40000, (300, 15000), (3000, 1500)),
     "pg-1-row":       (2, P, "pg", "rows1", "", 25000, (300, 1500), (3000, 1500)),
-    "pg-100-rows":    (3, P, "pg", "rows100", "", 4000, (50, 300), (600, 200)),
-    "pg-1000-rows":   (3, P, "pg", "rows1000", "", 500, (10, 60), (100, 40)),
+    "pg-100-rows":    (3, P, "pg", "rows100", "", 4000, (50, 1000), (600, 200)),
+    "pg-1000-rows":   (3, P, "pg", "rows1000", "", 500, (10, 120), (100, 40)),
     "wire-100-rows":  (1, P, "pgwire", "100", "", 5000, (50, 400), (1000, 300)),
     "wire-1000-rows": (2, P, "pgwire", "1000", "", 600, (10, 80), (150, 50)),
 }
-ARMS = ["node", "a", "b"]
+ARMS = os.environ.get("ARMS", "node a b").split()
+VARIANTS = {
+    "a482": {"PERRY_GC_HEAP_LIMIT": "482"}, "b482": {"PERRY_GC_HEAP_LIMIT": "482"},     # the budget that both collectors take on a machine with 964 MB
+    "b1": {"PHEAP_YOUNG": "1"},                                                       # new: always the smallest young window, 2 MB
+    "a64": {"PERRY_GC_SCAVENGE_NURSERY_MB": "64"}, "b64": {"PHEAP_YOUNG": "32"},        # controls: both collect less often (64 MB between two young collections)
+}
 loads = [l for l in LOADS if (not a.only or l in a.only.split(",")) and (not a.shard or LOADS[l][0] == a.shard)]
 rng, began = random.Random(f"{a.seed} {a.phase}"), time.time()
 TICK = os.sysconf("SC_CLK_TCK")
@@ -63,16 +75,16 @@ def late(what):
 def command(arm, load):
     """The command line and the folder of one arm."""
     _, kind, prog, mode, *_ = LOADS[load]
-    home = os.path.abspath(os.path.join(a.apps, "a" if arm == "node" or a.node_only else arm)); js = arm == "node" or a.node_only
+    home = os.path.abspath(os.path.join(a.apps, "a" if arm == "node" or a.node_only else arm[0])); js = arm == "node" or a.node_only
     if prog == "next": cwd = home + "/next"; return (["node", "server.js"] if js else [cwd + "/server-perry"]), cwd
     return (["node", f"{prog}.cjs"] if js else [f"{home}/{prog}"]) + ([mode] if kind == P else []), home
 
 
-def launch(arm, load, args=(), tool=(), port=4700, cpu=SERVER, node_flags=(), out=None, **more):
+def launch(arm, load, args=(), tool=(), port=4700, cpu=SERVER, node_flags=(), out=None, errors=None, **more):
     cmd, cwd = command(arm, load)
     if cmd[0] == "node": cmd = [shutil.which("node"), *node_flags, *cmd[1:]]
-    env = {**os.environ, "NODE_ENV": "production", "HOSTNAME": "127.0.0.1", "PORT": str(port), "MODE": LOADS[load][3], "TZ": "UTC", "WIRE": cwd + "/wire", **more}
-    p = subprocess.Popen(["taskset", "-c", cpu, *tool, *cmd, *map(str, args)], cwd=cwd, env=env, stdout=out or subprocess.PIPE if LOADS[load][1] == P else subprocess.DEVNULL, stderr=open(f"/tmp/err-{port}", "w"), text=True)
+    env = {**os.environ, "NODE_ENV": "production", "HOSTNAME": "127.0.0.1", "PORT": str(port), "MODE": LOADS[load][3], "TZ": "UTC", "WIRE": cwd + "/wire", **VARIANTS.get(arm, {}), **more}
+    p = subprocess.Popen(["taskset", "-c", cpu, *tool, *cmd, *map(str, args)], cwd=cwd, env=env, stdout=out or subprocess.PIPE if LOADS[load][1] == P else subprocess.DEVNULL, stderr=errors or open(f"/tmp/err-{port}", "w"), text=True)
     if LOADS[load][1] == S: ready(p, port, LOADS[load][4].replace("#", "0"), 900 if tool else 60)
     return p
 
@@ -112,7 +124,16 @@ def memory(p):
 def steal(): return int(open("/proc/stat").readline().split()[8]) / TICK
 
 
-def drive(load, n, port=4700, conns=10):
+def parts(p):
+    t = open(f"/proc/{p.pid}/status").read(); return {k: int(m[1]) / 1024 for k in ("RssAnon", "RssFile", "VmSwap", "VmHWM", "VmRSS") if (m := re.search(rf"{k}:\s+(\d+) kB", t))} | {"threads": int(re.search(r"Threads:\s+(\d+)", t)[1])}
+
+
+def gaps(rows):
+    """Times without any answer, from h2load's log: every one of 4 ms or more as (start in s since 1970, ms)."""
+    done = sorted(s + t for s, _, t in rows); return [(x / 1e6, (y - x) / 1000) for x, y in zip(done, done[1:]) if y - x >= 4000]
+
+
+def drive(load, n, port=4700, conns=10, want_gaps=False):
     """n requests over keep-alive connections: requests a second, p50 and p99 in ms, and how many failed."""
     path = LOADS[load][4]; uris, log = f"/tmp/uris-{load}-{port}", f"/tmp/log-{port}"
     with open(uris, "w") as f: f.writelines(f"http://127.0.0.1:{port}{path.replace('#', str(i))}\n" for i in range(97 if "#" in path else 1))
@@ -122,13 +143,13 @@ def drive(load, n, port=4700, conns=10):
     good = sorted(t for _, status, t in rows if status == 200)
     if not good: raise Failed(f"no answer at all: {r.stdout[-500:]} {r.stderr[-500:]}")
     span = (max(s + t for s, _, t in rows) - min(s for s, _, _ in rows)) / 1e6
-    return {"rps": len(good) / span, "p50": good[len(good) // 2] / 1000, "p99": good[int(len(good) * 0.99)] / 1000, "bad": n - len(good)}
+    return {"rps": len(good) / span, "p50": good[len(good) // 2] / 1000, "p99": good[int(len(good) * 0.99)] / 1000, "bad": n - len(good), **({"p999": good[int(len(good) * 0.999)] / 1000, "max": good[-1] / 1000, "span_s": span, "gaps": gaps(rows)} if want_gaps else {})}
 
 
-def until(p, word):
+def until(p, word, port=4700):
     for line in p.stdout:
         if line.strip() == word: return
-    raise Failed(f"{' '.join(p.args)[-200:]} ended before '{word}' ({p.wait()}): {open('/tmp/err-4700').read()[-800:]}")
+    raise Failed(f"{' '.join(p.args)[-200:]} ended before '{word}' ({p.wait()}): {open(f'/tmp/err-{port}').read()[-800:]}")
 
 
 def one(arm, load, n, port=4700, around=None, **more):
@@ -184,7 +205,7 @@ def timing():
     for r in range(a.rounds):
         for l in rng.sample(loads, len(loads)):
             if late(f"round {r} of {l}"): continue
-            for arm in rng.sample(ARMS, 3):
+            for arm in rng.sample(ARMS, len(ARMS)):
                 def f():
                     s = steal(); p, row = one(arm, l, size(l)); stop(p); return {**row, "round": r, "steal_s": steal() - s}
                 record({"load": l, "arm": arm, "round": r}, f)
@@ -243,7 +264,7 @@ def counting():
         def f(): t = time.time(); low = run(0); high = run(n); return {"how": "callgrind", "user_instructions": (high - low) / (n - (LOADS[l][1] == P)), "warm": warm, "counted": n, "took_s": round(time.time() - t)}
         try: record({"load": l, "arm": arm}, f)
         finally: ports.put(port)
-    with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(lambda x: job(*x), [(l, arm) for l in loads for arm in ARMS]))
+    with concurrent.futures.ThreadPoolExecutor(3) as pool: list(pool.map(lambda x: job(*x), [(l, arm) for l in loads for arm in ARMS if arm != "node"]))
 
 
 def profiling():
@@ -266,7 +287,90 @@ def profiling():
             record({"load": l, "arm": arm}, f)
 
 
-{"check": check, "time": timing, "memory": memories, "count": counting, "profile": profiling}[a.phase]()
+def holding():
+    for r in range(a.rounds):
+        held = []
+        for i, (l, arm) in enumerate(x for l in rng.sample(loads, len(loads)) for x in [(l, arm) for arm in rng.sample(ARMS, len(ARMS))]):
+            if late(f"round {r} of {l} {arm}"): continue
+            port = 4800 + i
+            def f():
+                n = size(l)
+                if LOADS[l][1] == S: p = launch(arm, l, port=port); time.sleep(2); idle = parts(p); drive(l, n, port); drive(l, n, port)
+                else: p = launch(arm, l, (n, n), port=port, HOLD="900"); until(p, "ready", port); time.sleep(1.5); idle = parts(p); until(p, "stop", port)
+                held.append((p, time.time(), {"load": l, "arm": arm, "round": r, "idle": idle, "end": parts(p), "cpu_end": sum(cpu(p))}))
+            record({"load": l, "arm": arm, "round": r, "error_only": True}, lambda: f())
+        for at, key in ((60 * a.scale, "after60"), (600 * a.scale, "after600")):
+            for p, t, row in held:
+                time.sleep(max(0, t + at - time.time()))
+                try: row[key] = parts(p); row["cpu_" + key] = sum(cpu(p))
+                except (OSError, TypeError) as e: row["error"] = f"ended before {key}: {e}"
+        for p, _, row in held: result["rows"].append(row); p.kill(); p.wait()
+        save()
+
+
+def idling():
+    """Three copies of each arm and start (at once idle, or after a burst of requests), side by side: nearly no CPU is used, so they do not disturb each other."""
+    procs, port, end = [], 4900, 1200 * a.scale
+    plan = [(l, start, arm) for l, arms in (("small", ARMS), ("next-api", [x for x in ARMS if x in ("node", "a", "b")])) for start in ("quiet", "burst") for arm in arms for _ in range(3)]
+    for l, start, arm in rng.sample(plan, len(plan)):
+        port += 1
+        def f():
+            p = launch(arm, l, port=port)
+            if start == "burst": drive(l, int((20000 if l == "small" else 1500) * max(a.scale, 0.01)), port)
+            procs.append((p, port, LOADS[l][4], {"load": l, "start": start, "arm": arm, "first": parts(p), "at": [], "answers": 0, "bad": 0}))
+        record({"load": l, "arm": arm, "start": start}, f)
+    begin = time.time(); cpu0 = {port: sum(cpu(p)) for p, port, *_ in procs}; n = 0; seen = 0
+    while (now := time.time() - begin) < end:
+        turn = now // 4
+        for k, (p, port, path, row) in enumerate(procs):
+            time.sleep(max(0, begin + turn * 4 + 3.9 * k / len(procs) - time.time()))
+            try: t = time.time(); status, _, body = get(port, path.replace("#", str(n % 97)), 30); row["answers"] += 1; row["bad"] += status != 200; row["slowest_ms"] = max(row.get("slowest_ms", 0), (time.time() - t) * 1000)
+            except OSError as e: row["bad"] += 1; row["last_error"] = str(e)
+        n += 1
+        if time.time() - begin >= seen: seen += 10; [row["at"].append([round(time.time() - begin), *(round(parts(p)[k], 1) for k in ("VmRSS", "RssAnon"))]) for p, _, _, row in procs if p.poll() is None]
+        time.sleep(max(0, begin + (turn + 1) * 4 - time.time()))
+    for p, port, _, row in procs:
+        try: row.update(last=parts(p), cpu_s=sum(cpu(p)) - cpu0[port])
+        except (OSError, TypeError) as e: row["error"] = f"ended early: {e}"
+        result["rows"].append(row); stop(p)
+
+
+def stalls():
+    """One run: a warm-up, about 15 s at 10 connections, then 15 s with one request every 250 ms. 'log' runs write the collector's log with the time of each line."""
+    os.makedirs("results/gclog", exist_ok=True)
+    amount = {"small": 300000, "http-json": 300000, "next-api": 9000, "next-db": 8000, "next-page": 2000}
+    plan = [(l, arm, log) for l in loads for arm, log in [(x, False) for x in ARMS] + [(x, True) for x in os.environ.get("LOG_ARMS", "a b a64 b64").split()]]
+    for r in range(a.rounds):
+        for l, arm, log in rng.sample(plan, len(plan)):
+            if late(f"round {r} of {l} {arm} {log}"): continue
+            def f():
+                n, name = max(40, int(amount[l] * a.scale)), f"results/gclog/{l}-{arm}-{r}.log"; stamp = None
+                if log:
+                    stamp = subprocess.Popen(["taskset", "-c", PGCPU, "python3", "-I", "doe/stamp.py", name], stdin=subprocess.PIPE)
+                    p = launch(arm, l, errors=stamp.stdin, PERRY_GC_LOG="1", PHEAP_CMARK_LOG="1"); stamp.stdin.close()
+                else: p = launch(arm, l)
+                drive(l, n // 3, 4700); t0 = time.time(); u = sum(cpu(p)); got = drive(l, n, 4700, want_gaps=True); u = sum(cpu(p)) - u; t1 = time.time(); probes = []
+                while time.time() < t1 + 15 * a.scale:
+                    t = time.time(); get(4700, LOADS[l][4].replace("#", "1")); probes.append([round(t, 4), round((time.time() - t) * 1000, 2)]); time.sleep(0.25)
+                stop(p)
+                if stamp: stamp.wait(timeout=20)
+                return {**got, "begin": t0, "end": t1, "busy_s": u, "probes": probes}
+            record({"load": l, "arm": arm, "log": log, "round": r}, f)
+
+
+def rowsets():
+    for r in range(a.rounds):
+        for mode, arm in rng.sample([(m, x) for m in ("wrap", "flat") for x in ARMS], 2 * len(ARMS)):
+            js = arm == "node" or a.node_only; home = os.path.abspath(os.path.join(a.apps, "a" if js else arm[0]))
+            def f():
+                t = time.time(); p = subprocess.run(["taskset", "-c", SERVER, "/usr/bin/time", "-f", "TIME %M %U %S", *(["node", home + "/rows.ts"] if js else [home + "/rows"])], capture_output=True, text=True, timeout=600, env={**os.environ, **VARIANTS.get(arm, {}), "MODE": mode})
+                m = re.search(r"TIME (\d+) ([\d.]+) ([\d.]+)", p.stderr)
+                if p.returncode or not m: raise Failed(f"exit {p.returncode}: {p.stderr[-500:]}")
+                return {"text": p.stdout.strip(), "peak_mb": int(m[1]) / 1024, "cpu_s": float(m[2]) + float(m[3]), "took_s": time.time() - t}
+            record({"load": "rows-" + mode, "arm": arm, "round": r}, f)
+
+
+{"hold": holding, "idle": idling, "stall": stalls, "rows": rowsets, "check": check, "time": timing, "memory": memories, "count": counting, "profile": profiling}[a.phase]()
 save()
 bad = [r for r in result["rows"] if r.get("error") or r.get("different") or r.get("bad")]
 print(f"{a.phase}: {len(result['rows'])} rows, {len(bad)} bad, {len(result['skipped'])} skipped, {(time.time() - began) / 60:.1f} minutes")

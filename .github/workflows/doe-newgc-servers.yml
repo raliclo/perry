@@ -1,0 +1,181 @@
+name: servers on the new collector against the old one (fork only)
+
+# A designed experiment, not a test and not a release. What is measured: doe/README.md.
+on:
+  push:
+    branches: ['doe/newgc-servers-0101']
+permissions:
+  contents: read
+  actions: read
+env:
+  # The fix that the Next sample needs, on both arms (PerryTS/perry#19207).
+  FIX: 494de2d931d1a2db679d7e0619d5d2376b609050
+  LOADS: small,http-json,http-web,next-api,next-db,next-page,react,pg-select1,pg-100-rows,pg-1000-rows
+  STALL_LOADS: small,http-json,next-api,next-db,next-page
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+concurrency:
+  group: doe-newgc-servers
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    env:
+      # 'selftest': only the scripts, with Node in every arm. 'all': everything.
+      STAGE: 'selftest'
+      # Empty, or the id of an earlier run whose programs are measured again without a build.
+      REUSE_RUN: ''
+    outputs:
+      stage: ${{ steps.p.outputs.stage }}
+      build: ${{ steps.p.outputs.build }}
+      run: ${{ steps.p.outputs.run }}
+    steps:
+      - id: p
+        run: |
+          [ -n "$REUSE_RUN" ] && build=no || build=yes; [ "$STAGE" = all ] || build=no
+          { echo "stage=$STAGE"; echo "build=$build"; echo "run=${REUSE_RUN:-$GITHUB_RUN_ID}"; } | tee -a "$GITHUB_OUTPUT"
+
+  selftest:
+    needs: plan
+    if: needs.plan.outputs.stage == 'selftest'
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-24.04, ubuntu-24.04-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    services: &pg
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_HOST_AUTH_METHOD: trust }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    env: &pgenv { PGHOST: 127.0.0.1, PGPORT: '5432', PGUSER: postgres, PGDATABASE: postgres, TZ: UTC }
+    steps:
+      - &checkout
+        name: Checkout this commit
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: ${{ matrix.of.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
+      - &hw
+        name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - &node
+        uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version: '26.12.1' }
+      - name: Every phase, short, Node only
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; bash doe/apps.sh apps/a > apps.log 2>&1 || { tail -40 apps.log; exit 1; }
+          bad=0
+          for p in check time hold stall idle rows; do
+            only=$LOADS; [ $p = stall ] && only=$STALL_LOADS
+            python3 doe/measure.py $p apps results/$p.json --node-only --scale 0.03 --rounds 1 --minutes 8 --only $only || bad=1
+          done; ls -la results results/gclog | head -40; exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: 'selftest-${{ runner.arch }}', path: results/, retention-days: '14' }
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'yes'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        of:
+          - { arm: a, sha: edc011326f5ebbeb103ff8706a8d8e1b99dfada5 }
+          - { arm: b, sha: d43aaf0f40b3cf2e485d0f4eafcbcf84a567b339 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - *checkout
+      - *hw
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - *node
+      - name: The fix that the Next sample needs
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch -q --no-tags --depth 2 "https://github.com/${GITHUB_REPOSITORY}.git" "$FIX"
+          git diff FETCH_HEAD^ FETCH_HEAD | git apply; git status --short | head
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: Pack the compiler
+        shell: bash
+        run: |
+          set -euo pipefail; mkdir kit
+          (cd target/release && find . -maxdepth 1 -type f ! -name '*.d') > kit/files.txt
+          tar -C target/release -cf - -T kit/files.txt | zstd -T0 -10 -o kit/perry.tar.zst
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'kit-${{ runner.arch }}-${{ matrix.of.arm }}', path: kit/, retention-days: '14' }
+      - name: Compile the programs
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash doe/apps.sh apps/${{ matrix.of.arm }} "$PWD/target/release"
+          mkdir up; tar -cf - apps/${{ matrix.of.arm }} | zstd -T0 -10 -o up/apps.tar.zst; cp results/hw-info.json up; ls -la up
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        with: { name: 'apps-${{ runner.arch }}-${{ matrix.of.arm }}', path: up/, retention-days: '90' }
+
+  measure:
+    needs: [plan, build]
+    # One build may have failed: the machines of the other kind still measure.
+    if: always() && needs.plan.outputs.stage == 'all' && needs.build.result != 'cancelled'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        part: [cpu, memory]
+        block: [1, 2, 3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 260
+    services: *pg
+    env: *pgenv
+    steps:
+      - *checkout
+      - *hw
+      - *node
+      - name: The programs
+        id: ready
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.run }}
+        run: |
+          set -euo pipefail
+          bash doe/setup.sh; mkdir apps
+          for x in a b; do gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "apps-$RUNNER_ARCH-$x" -D down; zstd -dc down/apps.tar.zst | tar -xf -; rm -r down; done; ls apps/*
+          docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
+      - name: Answers
+        if: matrix.part == 'cpu'
+        run: python3 doe/measure.py check apps results/check.json --only $LOADS
+      - name: Time
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'cpu' }}
+        run: ARMS='node a b b1' python3 doe/measure.py time apps results/time.json --seed ${{ matrix.block }} --rounds 8 --minutes 75 --only $LOADS
+      - name: Rows in an async function
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'cpu' }}
+        run: ARMS='node a b b1' python3 doe/measure.py rows apps results/rows.json --seed ${{ matrix.block }} --rounds 3
+      - name: Instructions
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'cpu' }}
+        run: ARMS='node a b b1' python3 doe/measure.py count apps results/count.json --shard ${{ matrix.block }} --minutes 50 --only $LOADS
+      - name: Nearly idle for 20 minutes
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'memory' }}
+        run: ARMS='node a b a482 b482 b1' python3 doe/measure.py idle apps results/idle.json --seed ${{ matrix.block }}
+      - name: Memory for 10 minutes after a load
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'memory' }}
+        run: ARMS='node a b b1' python3 doe/measure.py hold apps results/hold.json --seed ${{ matrix.block }} --rounds 3 --minutes 80 --only $LOADS
+      - name: Stalls
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'memory' }}
+        run: python3 doe/measure.py stall apps results/stall.json --seed ${{ matrix.block }} --rounds 3 --minutes 80 --only $STALL_LOADS
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with: { name: '${{ runner.arch }}-${{ matrix.part }}-${{ matrix.block }}', path: results/, retention-days: '90' }
