@@ -733,3 +733,16 @@ pub(crate) fn for_in_keys(v: f64) -> f64 {
     let arr = crate::object::js_for_in_keys_value(v);
     crate::value::js_nanbox_pointer(arr as i64)
 }
+
+/// Whether `value` is an object of a program, not of the runtime: every method
+/// it has can be read as a value.
+pub(crate) fn is_ordinary_object(value: f64) -> bool {
+    // The runtime's own families have the class ids from there.
+    let native_ids = crate::object::class_registry::prototype_objects::SYNTHETIC_CLASS_ID_END;
+    crate::value::addr_class::pointer_value_header(value.to_bits())
+        .is_some_and(|header| crate::gc_type_is_object!(header.obj_type))
+        // SAFETY: the header says that it is a live object.
+        && unsafe {
+            (*((value.to_bits() & crate::value::POINTER_MASK) as *const crate::ObjectHeader)).class_id
+        } < native_ids
+}

@@ -516,7 +516,10 @@ pub(crate) fn lookup_with_this(env: f64, name: &str) -> Option<(f64, f64)> {
             throw_if_uninitialized(value, name);
             return Some((value, super::bridge::undefined()));
         }
-        if let Some(bindings) = scope.object_bindings() {
+        let bindings = scope
+            .object_bindings()
+            .filter(|_| !name.starts_with(super::steps::INTERNAL_PREFIX));
+        if let Some(bindings) = bindings {
             let cur_idx = root_push(cur);
             if object_env_has_binding(cur, bindings, name) {
                 let value =

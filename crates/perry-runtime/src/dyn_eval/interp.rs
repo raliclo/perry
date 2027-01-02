@@ -5,7 +5,9 @@
 //! var/let/const (incl. destructuring + defaults), expression statements,
 //! if/else, for / for-of / for-in, while, do-while, switch, break/continue
 //! (with labels), labeled statements, return, throw, try/catch/finally,
-//! blocks, function and class declarations, empty statements.
+//! blocks, function and class declarations, empty statements. The body of an
+//! async function or a generator is a program of steps instead (`steps`,
+//! `coroutine`).
 //! Unsupported statements throw the #6559 diagnostic TypeError naming the
 //! construct (see `bridge::throw_unsupported`).
 
@@ -22,6 +24,7 @@ use super::bridge::{self, throw_unsupported};
 use super::class::{self, ClassParts};
 use super::expr::{assign_name, eval_expr, eval_named, property_key};
 use super::iterate;
+use super::steps::Suspends;
 use super::{
     InterpBody, InterpFn, Prologue, call_depth_enter, call_depth_leave, env, root_get, root_push,
     root_set, roots_len, roots_truncate,
@@ -136,6 +139,18 @@ pub(crate) fn build_interp_fn(parts: InterpFnParts) -> InterpFn {
 }
 
 impl InterpFn {
+    /// The same function, whose body becomes steps when it can suspend.
+    fn suspending(mut self, is_async: bool, is_generator: bool) -> Self {
+        if let Some(kind) = Suspends::of(is_async, is_generator) {
+            let body = std::mem::take(&mut self.body);
+            self.body = match super::steps::build(kind, body) {
+                Ok(program) => InterpBody::Steps(Box::new(program)),
+                Err(what) => throw_unsupported(what),
+            };
+        }
+        self
+    }
+
     /// ECMAScript `length`.
     pub(super) fn length(&self) -> u32 {
         self.params
@@ -144,9 +159,29 @@ impl InterpFn {
             .count() as u32
     }
 
+    /// Where the text starts: the range of a method starts at its name, after
+    /// `async` and `*`.
+    fn modifiers(&self) -> usize {
+        let (start, InterpBody::Steps(program)) = (self.range.start, &self.body) else {
+            return self.range.start;
+        };
+        let before = self.source.get(..start).unwrap_or_default();
+        let words: &[&str] = match program.kind {
+            _ if self.kind != FnKind::Method => &[],
+            Suspends::Async => &["async"],
+            Suspends::Generator => &["*"],
+            Suspends::AsyncGenerator => &["*", "async"],
+        };
+        let rest = words
+            .iter()
+            .try_fold(before, |text, word| text.trim_end().strip_suffix(word));
+        rest.map_or(start, str::len)
+    }
+
     /// What `toString` shows.
     pub(super) fn text(&self) -> &str {
-        let text = self.source.get(self.range.clone()).unwrap_or_default();
+        let text = self.source.get(self.modifiers()..self.range.end);
+        let text = text.unwrap_or_default();
         match text.strip_prefix("static").map(str::trim_start) {
             Some(accessor) if accessor.starts_with("get") || accessor.starts_with("set") => {
                 accessor
@@ -209,6 +244,7 @@ fn prepare_prologue(
     match body {
         InterpBody::Block(stmts) => stmts.visit_with(&mut mentions),
         InterpBody::Expr(expr) => expr.visit_with(&mut mentions),
+        InterpBody::Steps(_) => unreachable!("asked of the text"),
     }
     for value in class.into_iter().flat_map(ClassParts::initializers) {
         value.visit_with(&mut mentions);
@@ -293,7 +329,12 @@ pub(crate) fn alloc_interp_closure(
         super::function_owner::pin_function(fn_id).expect("registered interpreted function");
     let env_idx = root_push(def_env);
     let this_idx = root_push(lexical_this.unwrap_or(f64::from_bits(NO_LEXICAL_THIS)));
+    let suspends = match &prepared.body {
+        InterpBody::Steps(program) => Some(program.kind),
+        _ => None,
+    };
     let info = match prepared.kind {
+        kind if let Some(suspends) = suspends => suspending_info(suspends, kind),
         FnKind::Function | FnKind::BaseClass => {
             crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0))
         }
@@ -329,6 +370,24 @@ pub(crate) fn alloc_interp_closure(
     }
     roots_truncate(env_idx);
     crate::value::js_nanbox_pointer(closure as i64)
+}
+
+/// The record of a function that can suspend: none of them constructs.
+fn suspending_info(suspends: Suspends, kind: FnKind) -> *const crate::closure::JsFunctionInfo {
+    use crate::closure::{FN_ARROW, FN_ASYNC, FN_ASYNC_GENERATOR, FN_GENERATOR};
+    match suspends {
+        Suspends::Async if kind == FnKind::Arrow => {
+            crate::fn_info!(async_thunk, 1; with_rest(0), with_flags(FN_ASYNC | FN_ARROW))
+        }
+        Suspends::Async => crate::fn_info!(async_thunk, 1; with_rest(0), with_flags(FN_ASYNC)),
+        Suspends::Generator => {
+            crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0), with_flags(FN_GENERATOR))
+        }
+        Suspends::AsyncGenerator => {
+            crate::fn_info!(unwind_in_tests interp_thunk, 1; with_rest(0),
+                with_flags(FN_ASYNC | FN_GENERATOR | FN_ASYNC_GENERATOR))
+        }
+    }
 }
 
 /// What [`alloc_interp_closure`] put in a closure.
@@ -381,7 +440,10 @@ pub(super) fn is_derived_constructor(value: f64) -> bool {
 pub(crate) fn function_text(closure: usize) -> Option<String> {
     let closure = crate::value::js_nanbox_pointer(closure as i64);
     let code = code_of(closure);
-    if !std::ptr::eq(code, interp_thunk as *const u8) && !is_derived_constructor(closure) {
+    if !std::ptr::eq(code, interp_thunk as *const u8)
+        && !std::ptr::eq(code, async_thunk as *const u8)
+        && !is_derived_constructor(closure)
+    {
         return None;
     }
     let function = super::lookup_fn(Captures::of(closure).fn_id)?;
@@ -428,6 +490,19 @@ extern "C" fn interp_thunk(
     raw_args: f64,
 ) -> f64 {
     interp_thunk_impl(this, closure, raw_args)
+}
+
+/// The entry of an async function: what its parameters throw rejects. The body
+/// throws nothing, `coroutine` settles the promise.
+extern "C" fn async_thunk(
+    closure: *const crate::closure::ClosureHeader,
+    this: crate::closure::JsThis,
+    raw_args: f64,
+) -> f64 {
+    match crate::exception::catch_thrown(|| interp_thunk_impl(this, closure, raw_args)) {
+        Ok(promise) => promise,
+        Err(error) => super::coroutine::rejected(error.value()),
+    }
 }
 
 fn interp_thunk_impl(
@@ -640,6 +715,11 @@ pub(super) fn invoke(closure: f64, this: f64, constructed: Option<f64>, args: &[
             hoist_declarations(&ctx, stmts, body_env_idx, true);
             let _ = exec_stmts(&ctx, stmts, body_env_idx);
         }
+        InterpBody::Steps(program) => {
+            let started =
+                super::coroutine::start_activation(&ctx, program.kind, closure_idx, body_env_idx);
+            root_set(ret_idx, started);
+        }
     }
 
     let mut result = root_get(ret_idx);
@@ -665,9 +745,6 @@ pub(super) fn exec_body(ctx: &Ctx, stmts: &[ast::Stmt], env_idx: usize) {
 
 /// The prepared function of a `function` expression, declaration or method.
 fn function_id(ctx: &Ctx, function: &ast::Function, kind: FnKind, range: Range<usize>) -> f64 {
-    if function.is_generator || function.is_async {
-        throw_unsupported("generator/async function");
-    }
     fn_id_for_node(ctx, function as *const ast::Function as usize, || {
         build_interp_fn(InterpFnParts {
             params: perry_parser::function_parameter_patterns(function)
@@ -685,6 +762,7 @@ fn function_id(ctx: &Ctx, function: &ast::Function, kind: FnKind, range: Range<u
             class: None,
             range,
         })
+        .suspending(function.is_async, function.is_generator)
     })
 }
 
@@ -716,9 +794,6 @@ pub(super) fn function_expr(ctx: &Ctx, expr: &ast::FnExpr, env_idx: usize) -> f6
 }
 
 pub(super) fn arrow_expr(ctx: &Ctx, arrow: &ast::ArrowExpr, env_idx: usize) -> f64 {
-    if arrow.is_generator || arrow.is_async {
-        throw_unsupported("generator/async arrow function");
-    }
     let fn_id = fn_id_for_node(ctx, arrow as *const ast::ArrowExpr as usize, || {
         build_interp_fn(InterpFnParts {
             params: arrow.params.clone(),
@@ -731,6 +806,7 @@ pub(super) fn arrow_expr(ctx: &Ctx, arrow: &ast::ArrowExpr, env_idx: usize) -> f
             class: None,
             range: text_range(arrow, arrow),
         })
+        .suspending(arrow.is_async, arrow.is_generator)
     });
     let this = root_get(ctx.this_idx);
     alloc_interp_closure(fn_id, root_get(env_idx), Some(this), ctx)
@@ -868,7 +944,7 @@ pub(crate) fn exec_direct_eval_stmts(
 /// sloppy-mode Annex B functions. A binding-free block can execute in its
 /// parent's already-rooted environment. Decide directly from the borrowed AST;
 /// nothing is prepared or retained between executions.
-fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
+pub(super) fn block_needs_environment(may_eval: bool, block: &ast::BlockStmt) -> bool {
     if block.stmts.iter().any(|stmt| {
         matches!(stmt, ast::Stmt::Decl(decl)
             if !matches!(decl, ast::Decl::Var(var) if var.kind == ast::VarDeclKind::Var))
@@ -876,7 +952,7 @@ fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
         return true;
     }
 
-    if !ctx.may_eval {
+    if !may_eval {
         return false;
     }
 
@@ -917,7 +993,7 @@ fn block_needs_environment(ctx: &Ctx, block: &ast::BlockStmt) -> bool {
 }
 
 fn exec_block_scope(ctx: &Ctx, block: &ast::BlockStmt, env_idx: usize) -> Flow {
-    if !block_needs_environment(ctx, block) {
+    if !block_needs_environment(ctx.may_eval, block) {
         return exec_stmts(ctx, &block.stmts, env_idx);
     }
     let mut names = Vec::new();
@@ -984,15 +1060,21 @@ pub(crate) fn exec_stmt(ctx: &Ctx, stmt: &ast::Stmt, env_idx: usize) -> Flow {
 
 fn exec_with(ctx: &Ctx, w: &ast::WithStmt, env_idx: usize) -> Flow {
     let object = eval_expr(ctx, &w.obj, env_idx);
+    let with_idx = root_push(with_scope(object, env_idx));
+    let flow = exec_stmt(ctx, &w.body, with_idx);
+    roots_truncate(with_idx);
+    flow
+}
+
+/// The scope of a `with` body.
+pub(super) fn with_scope(object: f64, env_idx: usize) -> f64 {
     if bridge::is_nullish(object) {
         bridge::throw_type_error("Cannot convert undefined or null to object");
     }
     let object_idx = root_push(crate::object::alloc::js_object_coerce(object));
     let with_env = env::env_new_with(root_get(env_idx), root_get(object_idx));
-    let with_idx = root_push(with_env);
-    let flow = exec_stmt(ctx, &w.body, with_idx);
     roots_truncate(object_idx);
-    flow
+    with_env
 }
 
 fn exec_decl(ctx: &Ctx, decl: &ast::Decl, env_idx: usize) -> Flow {
@@ -1208,18 +1290,22 @@ fn exec_do_while(ctx: &Ctx, w: &ast::DoWhileStmt, env_idx: usize, label: Option<
     }
 }
 
+/// Each iteration has its own `let` bindings. One scope for all is the same to
+/// a loop that makes nothing that could keep them.
+pub(super) fn copies_scope(f: &ast::ForStmt) -> bool {
+    matches!(&f.init, Some(ast::VarDeclOrExpr::VarDecl(v)) if v.kind == ast::VarDeclKind::Let) && {
+        let mut mentions = Mentions::default();
+        f.visit_with(&mut mentions);
+        mentions.closures || mentions.eval
+    }
+}
+
 fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) -> Flow {
     let mut names = Vec::new();
     let mut copies = false;
     if let Some(ast::VarDeclOrExpr::VarDecl(v)) = &f.init {
         let_names(v, &mut names);
-        // Each iteration has its own `let` bindings. One scope for all is the
-        // same to a loop that makes nothing that could keep them.
-        copies = v.kind == ast::VarDeclKind::Let && ctx.makes_closures && {
-            let mut mentions = Mentions::default();
-            f.visit_with(&mut mentions);
-            mentions.closures || mentions.eval
-        };
+        copies = ctx.makes_closures && copies_scope(f);
     }
     let loop_env_idx = root_push(env::env_new_block(root_get(env_idx), &names));
     let next_scope = || {
@@ -1255,7 +1341,7 @@ fn exec_for(ctx: &Ctx, f: &ast::ForStmt, env_idx: usize, label: Option<&str>) ->
     flow
 }
 
-fn bind_for_head(ctx: &Ctx, head: &ast::ForHead, value: f64, env_idx: usize) {
+pub(super) fn bind_for_head(ctx: &Ctx, head: &ast::ForHead, value: f64, env_idx: usize) {
     match head {
         ast::ForHead::VarDecl(v) => {
             let Some(d) = v.decls.first() else {
@@ -1320,9 +1406,6 @@ fn exec_for_in(ctx: &Ctx, f: &ast::ForInStmt, env_idx: usize, label: Option<&str
 }
 
 fn exec_for_of(ctx: &Ctx, f: &ast::ForOfStmt, env_idx: usize, label: Option<&str>) -> Flow {
-    if f.is_await {
-        throw_unsupported("for await");
-    }
     let names = head_names(&f.left);
     let iterable = eval_for_right(ctx, &f.right, &names, env_idx);
     iterate::for_each(iterable, |value| {
