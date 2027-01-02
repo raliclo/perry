@@ -47,7 +47,7 @@ LOADS = {
 ARMS = os.environ.get("ARMS", "node a b").split()
 VARIANTS = {
     "a482": {"PERRY_GC_HEAP_LIMIT": "482"}, "b482": {"PERRY_GC_HEAP_LIMIT": "482"},     # the budget that both collectors take on a machine with 964 MB
-    "b1": {"PHEAP_YOUNG": "1"},                                                       # new: always the smallest young window, 2 MB
+    "b1": {"PHEAP_YOUNG": "1"}, "b4": {"PHEAP_YOUNG": "4"}, "b8": {"PHEAP_YOUNG": "8"},                                                       # new: always the smallest young window, 2 MB
     "a64": {"PERRY_GC_SCAVENGE_NURSERY_MB": "64"}, "b64": {"PHEAP_YOUNG": "32"},        # controls: both collect less often (64 MB between two young collections)
 }
 loads = [l for l in LOADS if (not a.only or l in a.only.split(",")) and (not a.shard or LOADS[l][0] == a.shard)]
@@ -189,7 +189,7 @@ def check():
         for i in range(97):
             status, head, body = get(4700, LOADS[load][4].replace("#", str(i)))
             # The same fields in any order; React gives every request its own random key.
-            out.append(f"{status} {sorted((k.lower(), v) for k, v in head if k.lower() not in ('date', 'x-request-id'))} " + re.sub(r'"[A-Za-z0-9_-]{21,22}"', '"KEY"', body.decode()))
+            out.append(f"{status} {sorted((k.lower(), v) for k, v in head if k.lower() not in ('date', 'x-request-id'))} " + re.sub(r"-[0-9a-f]{16}\.(js|css)", r"-HASH.\1", re.sub(r'"[A-Za-z0-9_-]{21,22}"', '"KEY"', body.decode())))
         stop(p); return out
     for l in loads:
         want = answers("node", l)
@@ -338,7 +338,7 @@ def idling():
 def stalls():
     """One run: a warm-up, about 15 s at 10 connections, then 15 s with one request every 250 ms. 'log' runs write the collector's log with the time of each line."""
     os.makedirs("results/gclog", exist_ok=True)
-    amount = {"small": 300000, "http-json": 300000, "next-api": 9000, "next-db": 8000, "next-page": 2000}
+    amount = {"small": 300000, "http-json": 300000, "http-web": 90000, "next-api": 9000, "next-db": 8000, "next-page": 2000}
     plan = [(l, arm, log) for l in loads for arm, log in [(x, False) for x in ARMS] + [(x, True) for x in os.environ.get("LOG_ARMS", "a b a64 b64").split()]]
     for r in range(a.rounds):
         for l, arm, log in rng.sample(plan, len(plan)):
@@ -352,9 +352,9 @@ def stalls():
                 drive(l, n // 3, 4700); t0 = time.time(); u = sum(cpu(p)); got = drive(l, n, 4700, want_gaps=True); u = sum(cpu(p)) - u; t1 = time.time(); probes = []
                 while time.time() < t1 + 15 * a.scale:
                     t = time.time(); get(4700, LOADS[l][4].replace("#", "1")); probes.append([round(t, 4), round((time.time() - t) * 1000, 2)]); time.sleep(0.25)
-                stop(p)
+                size_mb = parts(p); stop(p)
                 if stamp: stamp.wait(timeout=20)
-                return {**got, "begin": t0, "end": t1, "busy_s": u, "probes": probes}
+                return {**got, "begin": t0, "end": t1, "busy_s": u, "probes": probes, "memory": size_mb}
             record({"load": l, "arm": arm, "log": log, "round": r}, f)
 
 

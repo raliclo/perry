@@ -22,9 +22,9 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       # 'selftest': only the scripts, with Node in every arm. 'all': everything.
-      STAGE: 'all'
+      STAGE: 'follow'
       # Empty, or the id of an earlier run whose programs are measured again without a build.
-      REUSE_RUN: ''
+      REUSE_RUN: '53066164539'
     outputs:
       stage: ${{ steps.p.outputs.stage }}
       build: ${{ steps.p.outputs.build }}
@@ -129,12 +129,12 @@ jobs:
   measure:
     needs: [plan, build]
     # One build may have failed: the machines of the other kind still measure.
-    if: always() && needs.plan.outputs.stage == 'all' && needs.build.result != 'cancelled'
+    if: always() && needs.plan.outputs.stage == 'follow' && needs.build.result != 'cancelled'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
-        part: [cpu, memory]
+        part: [follow]
         block: [1, 2, 3]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 260
@@ -155,6 +155,15 @@ jobs:
           bash doe/setup.sh; mkdir apps
           for x in a b; do gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "apps-$RUNNER_ARCH-$x" -D down; zstd -dc down/apps.tar.zst | tar -xf -; rm -r down; done; ls apps/*
           docker update --cpuset-cpus "$(($(nproc) - 1))" ${{ job.services.postgres.id }}
+      - name: Smaller young windows
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part == 'follow' }}
+        shell: bash
+        run: |
+          set +e; bad=0
+          ARMS='node a b b1' python3 doe/measure.py check apps results/check.json --only next-page,next-api || bad=1
+          ARMS='a b b4 b8' python3 doe/measure.py time apps results/time.json --seed 1${{ matrix.block }} --rounds 7 --minutes 45 --only http-web,next-api,next-page,react,pg-1000-rows || bad=1
+          ARMS='a b b4 b8 b1' LOG_ARMS='a b b4 b8' python3 doe/measure.py stall apps results/stall.json --seed 1${{ matrix.block }} --rounds 3 --minutes 60 --only http-web,next-api,next-db || bad=1
+          exit $bad
       - name: Answers
         if: matrix.part == 'cpu'
         run: python3 doe/measure.py check apps results/check.json --only $LOADS
