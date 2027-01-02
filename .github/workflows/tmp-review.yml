@@ -1,0 +1,66 @@
+name: review, strings in any order (temporary)
+on:
+  push:
+    branches: ['tmp/review-backward-0101']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$GITHUB_SHA"; git log --oneline -1
+      - name: Rust
+        run: rustup toolchain install "$(grep -oE 'nightly-[0-9-]+' rust-toolchain.toml | head -1)" --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: Build
+        run: |
+          cargo build-perry --locked --profile perry-dev
+          scripts/gc_call_effects/sidecars.sh target/perry-dev
+      - name: Programs
+        shell: bash
+        run: |
+          set +e; mkdir -p results; bad=0
+          export PERRY_RUNTIME_DIR="$PWD/target/perry-dev" PERRY_NO_AUTO_OPTIMIZE=1
+          node --version
+          for p in review/fuzz review/time tests/parity/node-suite/string/reads-out-of-order; do
+            n=$(basename $p); node $p.ts > results/$n.node
+            target/perry-dev/perry compile $p.ts -o results/$n.bin > results/$n.compile 2>&1 || { tail -20 results/$n.compile; bad=1; continue; }
+            timeout 900 results/$n.bin > results/$n.perry 2> results/$n.err; echo "$n exit $?"
+          done
+          for n in fuzz reads-out-of-order; do cmp results/$n.node results/$n.perry && echo "SAME $n" || { bad=1; diff results/$n.node results/$n.perry | cut -c1-300 | head -20; }; done
+          for n in reads-out-of-order; do
+            PERRY_GC_SCHEDULE_ALLOC_KB=0 PERRY_GC_SCHEDULE_SEED=1 PERRY_GC_SCHEDULE_RATE=1 timeout 900 results/$n.bin > results/$n.gc 2> results/$n.gcerr; echo "gc $n exit $?"; tail -1 results/$n.gcerr
+            cmp results/$n.node results/$n.gc && echo "SAME gc $n" || bad=1
+          done
+          paste -d'|' results/time.node results/time.perry; rm -f results/*.bin; exit $bad
+      - name: Runtime and codegen tests
+        if: always()
+        shell: bash
+        run: |
+          set +e; bad=0
+          cargo test --locked -p perry-runtime --lib --no-fail-fast > results/rt.log 2>&1 || bad=1
+          cargo test --locked -p perry-codegen --lib --no-fail-fast > results/cg.log 2>&1 || bad=1
+          grep -hE '^(error|test result|test .*FAILED)' results/rt.log results/cg.log; exit $bad
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: review
+          path: results/
+          retention-days: '14'
