@@ -1,0 +1,74 @@
+name: Wide rows of a database, where the time goes (temporary)
+
+# Temporary, fork-only. No result of it is a release.
+on:
+  push:
+    branches: ['doe/tspg-wide-0102']
+permissions:
+  contents: read
+  actions: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_BUILD_JOBS: '4'
+  CARGO_INCREMENTAL: '0'
+  PERRY_NO_AUTO_OPTIMIZE: '1'
+  PERRY_NO_CACHE: '1'
+jobs:
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    steps:
+      - name: Checkout
+        shell: bash
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+          SHA: af1973ceb63a304d8330a676797c5b7ddc03ec5f
+        run: |
+          set -euo pipefail
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 1 origin "$SHA" "$GITHUB_SHA" && break; sleep 20; done
+          git checkout -q --detach "$SHA"; git log --oneline -1; git checkout -q "$GITHUB_SHA" -- doe
+      - name: HW_INFO
+        run: mkdir -p results && bash doe/hw-info.sh results/hw-info.json
+      - name: Rust
+        run: rustup toolchain install nightly-2026-11-15 --profile minimal
+      - uses: ./.github/actions/setup-llvm23
+      - name: Build Perry (release) and the archives
+        run: |
+          cargo build-perry --locked --release
+          scripts/gc_call_effects/sidecars.sh target/release
+      - name: The public repository
+        run: |
+          git init -q ts; cd ts; git remote add origin https://github.com/raliclo/perryts-postgres.git
+          git fetch -q --depth 1 origin e2718216ca8c29d669f812ac387127391af61ac1; git checkout -q --detach FETCH_HEAD; git log --oneline -1
+          cp ../doe/bench-types.ts tests-pg/; mkdir out
+      - uses: ./.github/actions/perry/actions/setup-node
+        with:
+          node-version-file: .node-version
+      - name: The program of main and of Node, and the server
+        run: |
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
+          mkdir tools; (cd tools; npm init -y > /dev/null; npm install --no-audit --no-fund esbuild@0.25.12 > /dev/null)
+          export PERRY_RUNTIME_DIR=$PWD/target/release; cd ts
+          ../tools/node_modules/.bin/esbuild tests-pg/bench-types.ts --bundle --platform=node --external:pg-native --outfile=out/bench-types.cjs --log-level=error
+          PERRY_KEEP_SYMBOLS=1 ../target/release/perry compile tests-pg/bench-types.ts -o out/main
+          PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
+          node out/bench-types.cjs mixed 4 10000 | grep answer > want; out/main mixed 4 10000 | grep answer > got; diff want got && cat got
+      - name: Steps of a row, Node and main in turn
+        run: cd ts; for i in 1 2 3 4 5; do node out/bench-types.cjs steps 60 | sed 's/^/node\t/'; out/main steps 60 | sed 's/^/main\t/'; done | tee ../results/steps.tsv
+      - name: Profile
+        if: always()
+        run: |
+          cd ts; for k in "mixed 8 10000" "pg 10 10000" "steps 20"; do
+            n=${k%% *}; valgrind --tool=callgrind --callgrind-out-file=../results/$n.callgrind out/main $k > ../results/$n.out 2> ../results/$n.err || tail -5 ../results/$n.err
+            for i in no yes; do callgrind_annotate --inclusive=$i --threshold=99 ../results/$n.callgrind | cut -c1-260 | head -200 > ../results/$n.$i.txt; done
+            PHEAP_EXIT_REPORT=1 out/main $k > ../results/$n.heap.txt 2>&1
+          done
+          gzip ../results/*.callgrind; head -70 ../results/mixed.no.txt
+      - uses: ./.github/actions/perry/actions/upload-artifact
+        if: always()
+        with:
+          name: tspg
+          path: results/
+          retention-days: '14'
