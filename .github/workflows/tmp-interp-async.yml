@@ -1,0 +1,100 @@
+name: async functions in run-time code, beside main (temporary)
+
+# Fork only. No result of it is a release.
+on:
+  push:
+    branches: ['tmp/interp-async-0102']
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+  BASE: af1973ceb63a304d8330a676797c5b7ddc03ec5f
+  FIX: 04335467c71d96c535ecfc35c2b2e0f88dd4fd52
+jobs:
+  arm:
+    if: github.repository == 'raliclo/perry'
+    strategy: { fail-fast: false, matrix: { arm: [base, fix] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        shell: bash
+        env: { CHECKOUT_TOKEN: '${{ github.token }}' }
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          git init -q; git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')"
+          for i in 1 2 3; do git -c http.https://github.com/.extraheader="$auth" fetch -q --no-tags --depth 3 origin "$BASE" "$FIX" && break; sleep 20; done
+          case ${{ matrix.arm }} in base) sha=$BASE;; fix) sha=$FIX;; esac
+          git checkout -q --detach "$sha"
+          git checkout -q "$FIX" -- tests/parity/language/async/interpreted-async.ts
+          git log --oneline -2
+      - run: rustup toolchain install nightly-2026-11-15 --profile minimal --component clippy --component rustfmt
+      - uses: ./.github/actions/setup-llvm23
+      - uses: ./.github/actions/perry/actions/setup-node
+        with: { node-version-file: .node-version }
+      - name: Build
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build-perry --locked --profile perry-dev; scripts/gc_call_effects/sidecars.sh target/perry-dev
+          mkdir -p kit results; find target/perry-dev -maxdepth 1 -type f ! -name '*.d' ! -name '*.rlib' -exec cp {} kit/ \;
+      - name: Parity
+        shell: bash
+        run: |
+          set +e; export PERRY_BIN="$PWD/kit/perry" PERRY_RUNTIME_DIR="$PWD/kit"
+          npm ci --ignore-scripts --no-audit --no-fund > /dev/null || exit 1
+          python3 scripts/parity.py run node-suite/vm language --mode fast --jobs 4 --report "$PWD/results/parity.json" > results/parity.log 2>&1; tail -3 results/parity.log; test -s results/parity.json
+      - name: Own case, plain and with forced collections
+        if: always() && matrix.arm == 'fix'
+        shell: bash
+        run: |
+          set +e; export PERRY_RUNTIME_DIR="$PWD/kit"; f=tests/parity/language/async/interpreted-async.ts; bad=0
+          node --no-warnings $f > results/own.node 2>/dev/null
+          kit/perry compile --no-cache $f -o plain.bin > results/own.log 2>&1
+          PERRY_GC_INSTRUMENTS=1 kit/perry compile --no-cache $f -o tools.bin >> results/own.log 2>&1
+          one() { n=$1; b=$2; shift 2; env "$@" timeout 600 ./$b > results/own.$n 2> results/own.$n.err; c=$?; cmp -s results/own.node results/own.$n && [ $c = 0 ] && echo "$n: equal to Node" || { echo "$n: DIFFERS, exit $c"; diff results/own.node results/own.$n | head -6; tail -3 results/own.$n.err; bad=1; }; }
+          for i in 1 2 3; do one plain$i plain.bin A=1; done
+          one slow tools.bin PHEAP_STRESS=everyslow PHEAP_POISON=1 PHEAP_VERIFY=1
+          one alloc tools.bin PHEAP_STRESS=everyalloc PHEAP_POISON=1
+          one entry tools.bin PHEAP_STRESS=everyentry PHEAP_POISON=1
+          one interp tools.bin PERRY_GC_INTERP_SAFEPOINTS=1 PERRY_GC_SCHEDULE_SEED=7 PERRY_GC_SCHEDULE_RATE=0.2 PHEAP_POISON=1
+          exit $bad
+      - name: Unit tests of the runtime
+        if: always()
+        shell: bash
+        run: |
+          set +e; cargo test --locked -p perry-runtime --lib --no-fail-fast > results/unit.log 2>&1; echo "rc=$?"; grep -E '^test result|FAILED|^error' results/unit.log | sort | uniq -c | head -30; grep -hE '^test .* \.\.\. ' results/unit.log | sort > results/unit.txt; true
+      - name: Lint gates
+        if: always()
+        shell: bash
+        run: |
+          set +e; export BASE_SHA="$BASE"; scripts/run_lint_gates.sh > results/lint.log 2>&1; echo "rc=$?" | tee results/lint.rc; tail -25 results/lint.log; true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'arm-${{ matrix.arm }}', path: results/, retention-days: 14 }
+  compare:
+    needs: arm
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: r }
+      - name: Compare by name
+        shell: bash
+        run: |
+          python3 -I - <<'PY'
+          import json, re
+          def par(a): return {x['id']: x['status'] for x in json.load(open(f'r/arm-{a}/parity.json'))['results']}
+          def unit(a): return dict(m.groups() for m in (re.match(r'test (.*) \.\.\. (\w+)', l) for l in open(f'r/arm-{a}/unit.txt')) if m)
+          bad = False
+          for kind, rd in (('parity', par), ('unit', unit)):
+              b = rd('base')
+              for a in ('fix',):
+                  f = rd(a); print(f'{kind} {a}: {len(b)} on base, {len(f)} on the branch')
+                  for i in sorted(b.keys() | f.keys()):
+                      if b.get(i) != f.get(i): w = f.get(i) not in ('pass', 'ok'); bad |= w; print('  WORSE' if w else '  better', i, b.get(i), '->', f.get(i))
+          print('NOT CLEAN' if bad else 'CLEAN'); raise SystemExit(bad)
+          PY
