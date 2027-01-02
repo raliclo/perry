@@ -34,7 +34,7 @@ jobs:
           cargo build-perry --locked --profile perry-dev
           scripts/gc_call_effects/sidecars.sh target/perry-dev
       - name: Instrumented runtime
-        run: bash scripts/build/instr_runtime.sh target/perry-dev
+        run: PERRY_INSTR_PACKAGES=runtime bash scripts/build/instr_runtime.sh "" perry-dev
       - name: Collections at every poll
         shell: bash
         run: |
