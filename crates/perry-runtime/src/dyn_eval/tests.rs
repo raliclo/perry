@@ -416,19 +416,6 @@ fn parse_error_throws_syntax_error() {
 }
 
 #[test]
-fn generator_body_rejected_at_construction() {
-    let result = catch_throw(|| dyn_fn(&["return function* g() { yield 1; }"]));
-    // Lazy or eager, it must throw with the construct named. (Nested fn
-    // expressions are checked at evaluation.)
-    let exc = match result {
-        Err(e) => e,
-        Ok(f) => catch_throw(|| call(f, &[])).expect_err("generator must be rejected"),
-    };
-    let msg = error_message(exc);
-    assert!(msg.contains("generator"), "got: {msg}");
-}
-
-#[test]
 fn a_named_member_is_the_computed_one() {
     for (value, names) in [
         (
@@ -1408,3 +1395,41 @@ fn the_text_decides_what_a_call_sets_up() {
     // A default runs code before later parameters are bound.
     assert!(prologue(&["a = b", "b", ""]).prologue.names.is_none());
 }
+
+fn error_text(error: f64) -> String {
+    format!(
+        "{}: {}",
+        as_str(bridge::get_member(error, "name")),
+        error_message(error)
+    )
+}
+
+/// What the body returns, as text; of a promise what it settles with.
+fn run_settled(body: &str) -> String {
+    settled(|| call(dyn_fn(&[body]), &[]))
+}
+
+fn settled(run: impl FnOnce() -> f64) -> String {
+    use crate::promise::{Promise, PromiseState};
+    let scope = crate::gc::RuntimeHandleScope::new();
+    let value = match catch_throw(run) {
+        Ok(value) => scope.root_nanbox_f64(value),
+        Err(error) => return error_text(error),
+    };
+    if crate::promise::js_value_is_promise(value.get_nanbox_f64()) == 0 {
+        return bridge::to_rust_string(value.get_nanbox_f64());
+    }
+    let promise = || crate::value::js_nanbox_get_pointer(value.get_nanbox_f64()) as *const Promise;
+    crate::promise::js_promise_run_microtasks();
+    // SAFETY: a rooted promise.
+    unsafe {
+        match (*promise()).state {
+            PromiseState::Fulfilled => bridge::to_rust_string((*promise()).value),
+            PromiseState::Rejected => error_text((*promise()).reason),
+            PromiseState::Pending => "pending".to_string(),
+        }
+    }
+}
+
+#[path = "coroutine_tests.rs"]
+mod coroutine_tests;

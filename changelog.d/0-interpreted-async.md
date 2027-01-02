@@ -1,0 +1,1 @@
+Async functions, async arrows, generators, async generators and `for await` run in code that is evaluated at run time. Before, each was a TypeError that named an unsupported construct. An `await` or `yield` inside a destructuring pattern is still one.

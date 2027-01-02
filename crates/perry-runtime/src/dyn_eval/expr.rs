@@ -54,8 +54,9 @@ pub(crate) fn eval_expr(ctx: &Ctx, expr: &ast::Expr, env_idx: usize) -> f64 {
         OptChain(o) => {
             eval_chain(ctx, o, env_idx).map_or_else(bridge::undefined, |(value, _)| value)
         }
-        Await(_) => throw_unsupported("await (async interpreted code)"),
-        Yield(_) => throw_unsupported("yield (generator interpreted code)"),
+        // `steps` takes these out of every function that can have them.
+        Await(_) => throw_unsupported("await outside an async function"),
+        Yield(_) => throw_unsupported("yield outside a generator"),
         Class(c) => {
             let name = c.ident.as_ref().map(|name| &*name.sym);
             class::eval_class(ctx, &c.class, name, name.unwrap_or_default(), env_idx)
@@ -741,7 +742,9 @@ fn callee_text(expr: &ast::Expr) -> String {
         }
     };
     match expr {
-        ast::Expr::Ident(name) => name.sym.to_string(),
+        ast::Expr::Ident(name) if !name.sym.starts_with(super::steps::INTERNAL_PREFIX) => {
+            name.sym.to_string()
+        }
         ast::Expr::This(_) => "this".to_string(),
         ast::Expr::Paren(paren) => callee_text(&paren.expr),
         ast::Expr::Member(m) => member(&m.obj, &m.prop),
@@ -757,7 +760,7 @@ fn callee_text(expr: &ast::Expr) -> String {
 /// (`Object.defineProperty(..)`, `Reflect.set(..)`, `Math.__defineGetter__(..)`)
 /// reads its callee first and calls it as a value, so the callee word names
 /// the built-in the interpreter calls (`bridge::call_function`).
-fn resolves_callee_first(base: f64) -> bool {
+pub(super) fn resolves_callee_first(base: f64) -> bool {
     crate::object::value_is_callable(base)
         // SAFETY: a live operand.
         || unsafe { crate::object::builtin_proto::interp_protected_holder(base) } != 0
@@ -837,7 +840,7 @@ fn attach_realm_static_result(ctx: &Ctx, receiver: f64, method: &str, result: f6
     result.get_nanbox_f64()
 }
 
-fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
+pub(super) fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
     let callee = match &c.callee {
         ast::Callee::Expr(e) => e,
         ast::Callee::Super(_) => return class::super_call(ctx, &c.args, env_idx),
@@ -1003,7 +1006,7 @@ fn eval_call(ctx: &Ctx, c: &ast::CallExpr, env_idx: usize) -> f64 {
 }
 
 /// Evaluate `args` and call the value `callee` that `expr` gave.
-fn call_value(
+pub(super) fn call_value(
     ctx: &Ctx,
     expr: &ast::Expr,
     callee: f64,
@@ -1029,7 +1032,7 @@ fn call_value(
 /// The callee of a call and its `this`. Identifier callees get targeted fallbacks for
 /// a few universal globals in case the compiled binary's `globalThis` bag
 /// doesn't carry them as callable values.
-fn eval_call_callee(ctx: &Ctx, e: &ast::Expr, env_idx: usize) -> (f64, f64) {
+pub(super) fn eval_call_callee(ctx: &Ctx, e: &ast::Expr, env_idx: usize) -> (f64, f64) {
     if let ast::Expr::Ident(i) = e {
         let name: &str = &i.sym;
         if let Some(resolved) = env::lookup_with_this(root_get(env_idx), name) {

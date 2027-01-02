@@ -10,8 +10,8 @@
 //! This module makes those sites work: the generated source is parsed with
 //! the compiler's own parser (`perry_parser::run_time_text`, which also decides
 //! what is a SyntaxError) and run by a scoped tree-walking interpreter over the
-//! SWC AST. What it does not run (generators, async code, tagged templates,
-//! BigInt literals, decorators) throws a diagnostic TypeError that names the
+//! SWC AST. What it does not run (tagged templates, BigInt
+//! literals, decorators) throws a diagnostic TypeError that names the
 //! construct, so gaps surface as clear errors instead of silent
 //! miscomputation.
 //!
@@ -52,6 +52,7 @@ use perry_parser::swc_ecma_ast as ast;
 
 mod bridge;
 mod class;
+mod coroutine;
 mod env;
 mod expr;
 pub(crate) mod function_cell;
@@ -59,6 +60,7 @@ mod function_owner;
 mod interp;
 mod iterate;
 pub(crate) mod module;
+mod steps;
 mod target;
 pub(crate) use class::construct_derived;
 pub(crate) use interp::function_text;
@@ -153,6 +155,14 @@ impl Default for Prologue {
 pub(crate) enum InterpBody {
     Block(Vec<ast::Stmt>),
     Expr(Box<ast::Expr>),
+    /// Either of these of an async function or a generator.
+    Steps(Box<steps::Program>),
+}
+
+impl Default for InterpBody {
+    fn default() -> Self {
+        InterpBody::Block(Vec::new())
+    }
 }
 
 thread_local! {
@@ -738,7 +748,7 @@ fn register_statements(
 fn script_statements(script: &InterpFn) -> &[ast::Stmt] {
     match &script.body {
         InterpBody::Block(statements) => statements,
-        InterpBody::Expr(_) => unreachable!("scripts register a block body"),
+        _ => unreachable!("scripts register a block body"),
     }
 }
 
