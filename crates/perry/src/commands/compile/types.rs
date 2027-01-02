@@ -139,6 +139,15 @@ pub struct CompileArgs {
     #[arg(long, value_name = "PATTERN")]
     pub embed: Vec<String>,
 
+    /// Compile a finished Next.js standalone build: --next PROJECT_DIR -o OUT_DIR
+    #[arg(long)]
+    pub next: bool,
+
+    /// A package whose addon may run and the packages compiled with it, on top
+    /// of package.json. `--next` sets it
+    #[arg(skip)]
+    pub site_addon: Option<(String, Vec<String>)>,
+
     /// Compile everything again instead of reusing earlier results
     #[arg(long)]
     pub no_cache: bool,

@@ -818,6 +818,29 @@ fn assert_compile_package_native_addon_rejected(
     );
 }
 
+/// The addon of `sharp` is in a package of another name, and only the lines for
+/// `sharp` itself make it run.
+#[test]
+fn the_addon_of_sharp_asks_for_sharp() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let package = "@img/sharp-linux-x64";
+    let entry = write_compile_package_fixture(root, package, "");
+    let lib = root.join("node_modules").join(package).join("lib");
+    std::fs::write(lib.join("sharp-linux-x64.node"), "").expect("write addon");
+    let message = collect_compile_package(root, &entry, package)
+        .expect_err("not approved")
+        .to_string();
+    assert!(
+        message.contains(r#""nativeAddons": ["sharp"]"#),
+        "{message}"
+    );
+    assert!(
+        message.contains(r#"["sharp", "@img/colour", "#),
+        "{message}"
+    );
+}
+
 #[test]
 fn compile_package_with_binding_gyp_is_rejected() {
     assert_compile_package_native_addon_rejected(

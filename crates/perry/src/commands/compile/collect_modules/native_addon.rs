@@ -7,6 +7,7 @@ mod imports;
 mod settings;
 pub(in crate::commands::compile) use discovery::collect_declared_addons;
 pub(super) use settings::refuse_unapproved_addon_package;
+pub(in crate::commands::compile) use settings::{addon_packages, refuse_target_without_addons};
 use std::path::PathBuf;
 
 // Parent (`collect_modules`) private imports are visible to this child module.
@@ -135,6 +136,15 @@ fn addon_wrapper(payload_root: &std::path::Path, payload: &str) -> Option<String
                 .is_some_and(|root| declared_dependencies(&root).iter().any(|d| d == payload))
         })
         .map(str::to_string)
+}
+
+/// The package to approve for the addon in `payload`: the one that the program
+/// uses, or `payload` itself.
+fn addon_owner(payload_root: &std::path::Path, payload: &str) -> String {
+    settings::computed_owner(payload)
+        .map(str::to_string)
+        .or_else(|| addon_wrapper(payload_root, payload))
+        .unwrap_or_else(|| payload.to_string())
 }
 
 /// Record the package root of a walked module when it is an allowlisted
@@ -369,13 +379,12 @@ pub(super) fn collect_node_addon_request(
     let (actual_package, version) = package_identity_from_package_json(&package_root)
         .unwrap_or_else(|| (package_root.display().to_string(), "0.0.0".to_string()));
     let Some(owner_package) = approved_owner_package(ctx, &package_root, &actual_package) else {
-        let package =
-            addon_wrapper(&package_root, &actual_package).unwrap_or_else(|| actual_package.clone());
-        settings::refuse_target_without_addons(&package, target)?;
+        let package = addon_owner(&package_root, &actual_package);
+        refuse_target_without_addons(&package, target)?;
         anyhow::bail!(
             "`{actual_package}` is a Node native addon (`{}`).\n{}",
             canonical.display(),
-            settings::lines_to_add(&package, target),
+            settings::lines_to_add(ctx, &package, &actual_package, target),
         );
     };
     let (reach, node_api_imports) = validate_node_api_binary(canonical)?;
@@ -637,11 +646,12 @@ pub(super) fn refuse_compile_package_native_addon(
     };
     let package_name = package_name_from_package_json(&package_root)
         .unwrap_or_else(|| package_root.display().to_string());
-    settings::refuse_target_without_addons(&package_name, target)?;
+    let owner = addon_owner(&package_root, &package_name);
+    refuse_target_without_addons(&owner, target)?;
     anyhow::bail!(
         "package `{package_name}` is in `perry.compilePackages` but uses a Node native addon \
          ({marker}) at {marker_path}.\n{}",
-        settings::lines_to_add(&package_name, target)
+        settings::lines_to_add(ctx, &owner, &package_name, target)
     );
 }
 

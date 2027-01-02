@@ -75,7 +75,8 @@ use import_helpers::{
 };
 use import_meta_require::rewrite_import_meta_require_addons;
 pub(super) use native_addon::{
-    collect_declared_addons, package_has_unsupported_node_addon, wrapper_packages,
+    addon_packages, collect_declared_addons, package_has_unsupported_node_addon,
+    refuse_target_without_addons, wrapper_packages,
 };
 use native_addon::{
     collect_or_refuse_node_addon, note_native_addon_wrapper, platform_package_modules,

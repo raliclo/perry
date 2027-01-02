@@ -39,6 +39,10 @@ impl PackageWildcard {
         })
     }
 
+    pub(super) fn is_universal(&self) -> bool {
+        self.universal
+    }
+
     fn selects(&self, name: &str) -> bool {
         self.universal
             || self.scopes.iter().any(|scope| {

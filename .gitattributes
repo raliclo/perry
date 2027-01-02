@@ -9,3 +9,6 @@ crates/perry-intl-data/cldr/*.txt text eol=lf
 crates/perry-intl-data/dictionaries/*.txt text eol=lf
 crates/perry-intl-data/**/*.idx binary
 crates/perry-intl-data/**/*.cost binary
+
+# Compared with files from npm, which end their lines with LF.
+crates/perry/src/commands/compile/next_site/*.js text eol=lf

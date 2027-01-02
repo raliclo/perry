@@ -907,6 +907,13 @@ pub(super) fn apply_pkg_and_toml_config(
     perry_hir::set_eval_strict_mode(ctx.strict_eval);
     perry_hir::set_unimplemented_strict_mode(ctx.strict_unimplemented);
 
+    // `--next` approves the image library of Next.js where package.json says
+    // nothing about addons or compiled packages.
+    if let Some((addon, packages)) = &args.site_addon {
+        ctx.native_addon_packages.insert(addon.clone());
+        ctx.compile_packages.extend(packages.iter().cloned());
+    }
+
     // Auto-compile default (owner policy): a project that does not pin a
     // `perry.compilePackages` value gets its whole reachable node_modules
     // graph compiled — perry is a compiler, not a supply-chain gate, so

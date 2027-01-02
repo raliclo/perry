@@ -452,6 +452,8 @@ fn compile_args(input: &Path, output: &Path, quiet: bool) -> CompileArgs {
         geisterhand_port: None,
         minimal_stdlib: false,
         no_auto_optimize: false,
+        next: false,
+        site_addon: None,
         debug_symbols: false,
         // The save-to-restart time is what `perry dev` is for.
         debug: true,

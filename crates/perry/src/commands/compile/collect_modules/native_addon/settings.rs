@@ -30,17 +30,57 @@ fn computed_loader(package: &str) -> Option<&'static [&'static str]> {
         .find_map(|(name, requires)| (*name == package).then_some(*requires))
 }
 
-/// The message with the package.json that lets `package` run.
-pub(super) fn lines_to_add(package: &str, target: Option<&str>) -> String {
+/// The package of the table that a platform package belongs to: `sharp` for
+/// `@img/sharp-linux-x64`, whose name does not extend the one of `sharp`.
+pub(super) fn computed_owner(payload: &str) -> Option<&'static str> {
+    COMPUTED_LOADERS.iter().find_map(|(name, requires)| {
+        (requires.iter())
+            .filter_map(|required| required.strip_suffix("{platform}"))
+            .any(|platform| payload.starts_with(platform))
+            .then_some(*name)
+    })
+}
+
+/// `package` and the packages that it requires on `target`.
+pub(in crate::commands::compile) fn addon_packages(
+    package: &str,
+    target: Option<&str>,
+) -> Vec<String> {
     let platform = crate::commands::compile::cjs_wrap::target_node_platform_and_arch(target)
         .map_or("<platform>-<arch>".to_string(), |(platform, arch)| {
             format!("{platform}-{arch}")
         });
-    let compile = std::iter::once(package.to_string())
+    std::iter::once(package.to_string())
         .chain(
             (computed_loader(package).unwrap_or_default().iter())
                 .map(|name| name.replace("{platform}", &platform)),
         )
+        .collect()
+}
+
+/// The message with the package.json that lets `package` run, whose addon is in
+/// `payload`. A list in `compilePackages` ends the default of compiling every
+/// package, so the lines keep that default where it holds.
+pub(super) fn lines_to_add(
+    ctx: &ModuleWalk<'_>,
+    package: &str,
+    payload: &str,
+    target: Option<&str>,
+) -> String {
+    let all = (ctx.config.package_wildcard).is_some_and(|wildcard| wildcard.is_universal());
+    lines(package, payload, all, target)
+}
+
+fn lines(package: &str, payload: &str, all: bool, target: Option<&str>) -> String {
+    let mut names = addon_packages(package, target);
+    if payload != package && computed_owner(payload) != Some(package) {
+        names.push(payload.to_string());
+    }
+    if all {
+        names.insert(0, "*".to_string());
+    }
+    let compile = names
+        .iter()
         .map(|name| format!("\"{name}\""))
         .collect::<Vec<_>>()
         .join(", ");
@@ -58,7 +98,10 @@ pub(super) fn lines_to_add(package: &str, target: Option<&str>) -> String {
     )
 }
 
-pub(super) fn refuse_target_without_addons(package: &str, target: Option<&str>) -> Result<()> {
+pub(in crate::commands::compile) fn refuse_target_without_addons(
+    package: &str,
+    target: Option<&str>,
+) -> Result<()> {
     let target = target.unwrap_or("native");
     // WebAssembly links an addon only from archives that the project declares.
     if target == crate::commands::compile::web_target::WEB
@@ -116,7 +159,7 @@ pub(in super::super) fn refuse_unapproved_addon_package(
     anyhow::bail!(
         "`{name}`, imported by {}, uses a Node native addon.\n{}",
         importer.display(),
-        lines_to_add(&name, target)
+        lines_to_add(ctx, &name, &name, target)
     );
 }
 
@@ -126,18 +169,52 @@ mod tests {
 
     #[test]
     fn the_lines_name_the_package_what_it_requires_and_the_platform_of_the_target() {
-        let argon2 = lines_to_add("argon2", None);
+        let argon2 = lines("argon2", "argon2", false, None);
         assert!(argon2.contains(r#""nativeAddons": ["argon2"]"#), "{argon2}");
         assert!(
             argon2.contains(r#""compilePackages": ["argon2", "@phc/format", "node-gyp-build"]"#),
             "{argon2}"
         );
-        assert!(lines_to_add("sharp", Some("windows-x86_64")).contains("@img/sharp-win32-x64"));
-        let other = lines_to_add("@napi-rs/snappy", None);
+        let sharp = lines(
+            "sharp",
+            "@img/sharp-win32-x64",
+            true,
+            Some("windows-x86_64"),
+        );
+        assert!(sharp.contains(r#""nativeAddons": ["sharp"]"#), "{sharp}");
+        let list =
+            r#"["*", "sharp", "@img/colour", "@img/sharp-win32-x64", "detect-libc", "semver"]"#;
+        assert_eq!(sharp.matches(list).count(), 2, "{sharp}");
+        let split = lines(
+            "@napi-rs/snappy",
+            "@napi-rs/snappy-linux-x64-gnu",
+            false,
+            None,
+        );
+        assert!(
+            split.contains(
+                r#""compilePackages": ["@napi-rs/snappy", "@napi-rs/snappy-linux-x64-gnu"]"#
+            ),
+            "{split}"
+        );
+        let other = lines("@napi-rs/snappy", "@napi-rs/snappy", false, None);
         assert!(
             other.contains(r#""compilePackages": ["@napi-rs/snappy"]"#),
             "{other}"
         );
+    }
+
+    #[test]
+    fn a_platform_package_of_the_table_belongs_to_its_package() {
+        assert_eq!(computed_owner("@img/sharp-linux-x64"), Some("sharp"));
+        for other in [
+            "@img/colour",
+            "@img/sharp",
+            "sharp",
+            "@napi-rs/snappy-linux-x64-gnu",
+        ] {
+            assert_eq!(computed_owner(other), None, "{other}");
+        }
     }
 
     /// The parity cases run each package with the lines of its package.json, so
