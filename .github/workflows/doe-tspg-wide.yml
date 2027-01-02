@@ -49,9 +49,9 @@ jobs:
       - name: The program of main and of Node, and the server
         run: |
           sudo apt-get update -qq; sudo apt-get install -y -qq valgrind > /dev/null
-          mkdir tools; (cd tools; npm init -y > /dev/null; npm install --no-audit --no-fund esbuild@0.25.12 > /dev/null)
+          mkdir bundler; (cd bundler; npm init -y > /dev/null; npm install --no-audit --no-fund esbuild@0.25.12 > /dev/null)
           export PERRY_RUNTIME_DIR=$PWD/target/release; cd ts
-          ../tools/node_modules/.bin/esbuild tests-pg/bench-types.ts --bundle --platform=node --external:pg-native --outfile=out/bench-types.cjs --log-level=error
+          ../bundler/node_modules/.bin/esbuild tests-pg/bench-types.ts --bundle --platform=node --external:pg-native --outfile=out/bench-types.cjs --log-level=error
           PERRY_KEEP_SYMBOLS=1 ../target/release/perry compile tests-pg/bench-types.ts -o out/main
           PG_BIN="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)" node tests-pg/db.mjs start
           node out/bench-types.cjs mixed 4 10000 | grep answer > want; out/main mixed 4 10000 | grep answer > got; diff want got && cat got
@@ -63,9 +63,9 @@ jobs:
           cd ts; for k in "mixed 8 10000" "pg 10 10000" "steps 20"; do
             n=${k%% *}; valgrind --tool=callgrind --callgrind-out-file=../results/$n.callgrind out/main $k > ../results/$n.out 2> ../results/$n.err || tail -5 ../results/$n.err
             for i in no yes; do callgrind_annotate --inclusive=$i --threshold=99 ../results/$n.callgrind | cut -c1-260 | head -200 > ../results/$n.$i.txt; done
-            PHEAP_EXIT_REPORT=1 out/main $k > ../results/$n.heap.txt 2>&1
+            PHEAP_EXIT_REPORT=1 out/main $k > ../results/$n.heap.txt 2>&1 || true
           done
-          gzip ../results/*.callgrind; head -70 ../results/mixed.no.txt
+          cp out/main ../results/; gzip ../results/*.callgrind ../results/main; head -70 ../results/mixed.no.txt
       - uses: ./.github/actions/perry/actions/upload-artifact
         if: always()
         with:
